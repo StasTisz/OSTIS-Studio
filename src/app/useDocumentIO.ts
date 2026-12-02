@@ -1,0 +1,181 @@
+/*
+ * Document input/output hook: the single owner of "which file is open" and "how it is saved".
+ * Web implementation — browser download and `<input type="file">`; the Capacitor build will
+ * swap `triggerDownload` for the Filesystem/Share plugins without touching the callers.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createDocument } from '../core/document.ts';
+import type { ByteEncodingName } from '../core/model.ts';
+import type { EditorController } from '../input/controller.ts';
+import { readGwf } from '../serialization/gwf/read.ts';
+import { writeGwf } from '../serialization/gwf/write.ts';
+import { readScs } from '../serialization/scs/read.ts';
+import { writeScs } from '../serialization/scs/write.ts';
+import { layoutScgDocument } from '../rendering/layout/index.ts';
+import { UTF_8 } from '../serialization/text/encoding.ts';
+import { BUILTIN_SAMPLES, fetchSampleBytes } from './samples.ts';
+
+function triggerDownload(bytes: Uint8Array | string, fileName: string, mimeType: string): void {
+  const payload = typeof bytes === 'string' ? bytes : new Uint8Array(bytes);
+  const blob = new Blob([payload], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export interface DocumentIO {
+  readonly docName: string;
+  readonly saveEncoding: ByteEncodingName;
+  setSaveEncoding(encoding: ByteEncodingName): void;
+  readonly selectedSampleId: string;
+  loadSample(sampleId: string): Promise<void>;
+  openFile(file: File): Promise<void>;
+  newDocument(): void;
+  saveGwf(): void;
+  saveScsFile(): void;
+  downloadScs(text: string): void;
+  /** Hidden file input ref; its `onChange` routes to `openFile`. */
+  readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
+}
+
+export function useDocumentIO(controller: EditorController, showToast: (message: string) => void): DocumentIO {
+  const [docName, setDocName] = useState('sun_system.gwf');
+  const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('windows-1251');
+  const [selectedSampleId, setSelectedSampleId] = useState('sun_system');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Auto-open the Solar System sample on startup so the canvas starts with real SCg content.
+  useEffect(() => {
+    const sample = BUILTIN_SAMPLES[0];
+    if (sample === undefined) return;
+    let cancelled = false;
+    void fetchSampleBytes(sample.url)
+      .then((bytes) => {
+        if (cancelled) return;
+        const { document: loaded } = readGwf(bytes);
+        controller.loadDocument(loaded, true);
+        setDocName(sample.fileName);
+        setSaveEncoding(loaded.encoding);
+      })
+      .catch(() => {
+        // Keep the empty document if the sample fetch fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [controller]);
+
+  const loadGwfBytes = useCallback(
+    (bytes: Uint8Array, fileName: string): void => {
+      const { document: loaded, warnings } = readGwf(bytes);
+      controller.loadDocument(loaded, true);
+      setDocName(fileName);
+      setSaveEncoding(loaded.encoding);
+      showToast(warnings.length > 0 ? `Открыт ${fileName} (предупреждений: ${warnings.length})` : `Открыт ${fileName}`);
+    },
+    [controller, showToast],
+  );
+
+  const loadScsText = useCallback(
+    (text: string, fileName: string): void => {
+      const { document: loaded, warnings } = readScs(text);
+      // SCs carries no coordinates; place the imported elements on the canvas.
+      layoutScgDocument(loaded);
+      controller.loadDocument(loaded, true);
+      setDocName(fileName);
+      setSaveEncoding('utf-8');
+      showToast(
+        warnings.length > 0
+          ? `Импортирован ${fileName} (предупреждений: ${warnings.length})`
+          : `Импортирован ${fileName} (${loaded.elements.size} эл.)`,
+      );
+    },
+    [controller, showToast],
+  );
+
+  const loadSample = useCallback(
+    async (sampleId: string): Promise<void> => {
+      setSelectedSampleId(sampleId);
+      const sample = BUILTIN_SAMPLES.find((s) => s.id === sampleId);
+      if (sample === undefined) return;
+      try {
+        loadGwfBytes(await fetchSampleBytes(sample.url), sample.fileName);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Ошибка загрузки примера');
+      }
+    },
+    [loadGwfBytes, showToast],
+  );
+
+  const openFile = useCallback(
+    async (file: File): Promise<void> => {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (file.name.toLowerCase().endsWith('.scs')) {
+          loadScsText(UTF_8.decode(bytes), file.name);
+        } else {
+          loadGwfBytes(bytes, file.name);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Не удалось прочитать файл');
+      }
+    },
+    [loadGwfBytes, loadScsText, showToast],
+  );
+
+  const newDocument = useCallback((): void => {
+    controller.loadDocument(createDocument({ version: '2.0', encoding: 'utf-8' }), false);
+    setDocName('untitled.gwf');
+    setSaveEncoding('utf-8');
+    showToast('Создан новый документ');
+  }, [controller, showToast]);
+
+  const baseName = useCallback((): string => docName.replace(/\.(gwf|scs)$/i, '') || 'knowledge_base', [docName]);
+
+  const saveGwf = useCallback((): void => {
+    try {
+      const bytes = writeGwf(controller.getDocument(), { encoding: saveEncoding });
+      const outName = `${baseName()}.gwf`;
+      triggerDownload(bytes, outName, 'application/xml');
+      showToast(`Сохранён ${outName} (${saveEncoding})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка сохранения GWF');
+    }
+  }, [baseName, controller, saveEncoding, showToast]);
+
+  const downloadScs = useCallback(
+    (text: string): void => {
+      const name = `${baseName()}.scs`;
+      triggerDownload(text, name, 'text/plain;charset=utf-8');
+      showToast(`Экспортирован ${name}`);
+    },
+    [baseName, showToast],
+  );
+
+  const saveScsFile = useCallback((): void => {
+    try {
+      const { text } = writeScs(controller.getDocument());
+      downloadScs(text);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
+    }
+  }, [controller, downloadScs, showToast]);
+
+  return {
+    docName,
+    saveEncoding,
+    setSaveEncoding,
+    selectedSampleId,
+    loadSample,
+    openFile,
+    newDocument,
+    saveGwf,
+    saveScsFile,
+    downloadScs,
+    fileInputRef,
+  };
+}

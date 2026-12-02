@@ -1,0 +1,8 @@
+dist/
+node_modules/
+references/
+standards/
+backups/
+plans/
+.zwork/
+package-lock.json

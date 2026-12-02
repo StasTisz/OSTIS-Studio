@@ -1,0 +1,81 @@
+144200064 node idtf="" parent=0 pos=(16,26)
+144199408 node idtf="" parent=0 pos=(176,26)
+144176896 node idtf="" parent=0 pos=(442,26)
+144175920 node idtf="" parent=0 pos=(548,26)
+144196712 node idtf="" parent=0 pos=(814,26)
+144196016 node idtf="" parent=0 pos=(920,26)
+144195400 node idtf="" parent=0 pos=(1026,26)
+144194744 node idtf="" parent=0 pos=(176,142)
+144194088 node idtf="" parent=0 pos=(708,26)
+144193432 node idtf="" parent=0 pos=(442,142)
+144192776 node idtf="" parent=0 pos=(16,142)
+144192120 node idtf="" parent=0 pos=(282,142)
+144191464 node idtf="" parent=0 pos=(548,142)
+144190808 node idtf="" parent=0 pos=(708,142)
+144190112 node idtf="" parent=0 pos=(814,142)
+144189456 node idtf="" parent=0 pos=(920,142)
+144188840 node idtf="" parent=0 pos=(1026,142)
+144188144 node idtf="" parent=0 pos=(1132,142)
+144187568 node idtf="" parent=0 pos=(16,258)
+144186872 node idtf="" parent=0 pos=(122,258)
+144186216 node idtf="" parent=0 pos=(228,258)
+144185520 node idtf="" parent=0 pos=(334,258)
+144184904 node idtf="" parent=0 pos=(440,258)
+144184208 node idtf="" parent=0 pos=(546,258)
+144183552 node idtf="" parent=0 pos=(652,258)
+144182896 node idtf="" parent=0 pos=(758,258)
+144182280 node idtf="" parent=0 pos=(864,258)
+144181584 node idtf="" parent=0 pos=(970,258)
+144180968 node idtf="" parent=0 pos=(1076,258)
+144180272 node idtf="" parent=0 pos=(1182,258)
+144179696 node idtf="" parent=0 pos=(16,374)
+144179000 node idtf="" parent=0 pos=(122,374)
+144178384 node idtf="" parent=0 pos=(228,374)
+144177688 node idtf="" parent=0 pos=(334,374)
+144165944 node idtf="" parent=0 pos=(440,374)
+144165144 node idtf="" parent=0 pos=(546,374)
+144175264 node idtf="" parent=0 pos=(706,374)
+144174608 node idtf="" parent=0 pos=(812,374)
+144173952 node idtf="" parent=0 pos=(972,374)
+144173296 node idtf="" parent=0 pos=(16,490)
+144172640 node idtf="" parent=0 pos=(176,490)
+144171984 node idtf="" parent=0 pos=(282,490)
+144171328 node idtf="" parent=0 pos=(442,490)
+144170672 node idtf="" parent=0 pos=(548,490)
+144170016 node idtf="" parent=0 pos=(708,490)
+144169360 node idtf="" parent=0 pos=(814,490)
+144168704 node idtf="" parent=0 pos=(974,490)
+144168048 node idtf="" parent=0 pos=(16,606)
+144167392 node idtf="" parent=0 pos=(176,606)
+144166736 node idtf="" parent=0 pos=(282,606)
+144166080 node idtf="" parent=0 pos=(442,606)
+144163616 node idtf="" parent=0 pos=(548,606)
+144164488 node idtf="" parent=0 pos=(708,606)
+144163760 node idtf="" parent=0 pos=(974,606)
+144162896 node idtf="" parent=0 pos=(16,722)
+144162176 node idtf="" parent=0 pos=(282,722)
+144161456 node idtf="" parent=0 pos=(442,722)
+144160744 node idtf="" parent=0 pos=(814,606)
+144159968 node idtf="" parent=0 pos=(176,722)
+144159344 node idtf="" parent=0 pos=(282,26)
+144158600 node idtf="" parent=0 pos=(548,722)
+144157944 node idtf="" parent=0 pos=(708,722)
+144212840 pair idtf="" parent=0 begin=144200064 end=144199408 dots=(0,0) points=[]
+144212096 pair idtf="" parent=0 begin=144175920 end=144194088 dots=(0,0) points=[]
+144211520 pair idtf="" parent=0 begin=144192120 end=144193432 dots=(0,0) points=[]
+144210776 pair idtf="" parent=0 begin=144192776 end=144194744 dots=(0,0) points=[]
+144210112 pair idtf="" parent=0 begin=144191464 end=144190808 dots=(0,0) points=[]
+144209448 pair idtf="" parent=0 begin=144158600 end=144157944 dots=(0,0) points=[]
+144208112 pair idtf="" parent=0 begin=144159344 end=144176896 dots=(0,0) points=[]
+144207528 pair idtf="" parent=0 begin=144165144 end=144175264 dots=(0,0) points=[]
+144206784 pair idtf="" parent=0 begin=144174608 end=144173952 dots=(0,0) points=[]
+144206200 pair idtf="" parent=0 begin=144173296 end=144172640 dots=(0,0) points=[]
+144205560 pair idtf="" parent=0 begin=144171984 end=144171328 dots=(0,0) points=[]
+144204936 pair idtf="" parent=0 begin=144170672 end=144170016 dots=(0,0) points=[]
+144204384 pair idtf="" parent=0 begin=144169360 end=144168704 dots=(0,0) points=[]
+144203800 pair idtf="" parent=0 begin=144168048 end=144167392 dots=(0,0) points=[]
+144203104 pair idtf="" parent=0 begin=144163616 end=144164488 dots=(0,0) points=[]
+144202528 pair idtf="" parent=0 begin=144166736 end=144166080 dots=(0,0) points=[]
+144201976 pair idtf="" parent=0 begin=144160744 end=144163760 dots=(0,0) points=[]
+144201392 pair idtf="" parent=0 begin=144162896 end=144159968 dots=(0,0) points=[]
+144200672 pair idtf="" parent=0 begin=144162176 end=144161456 dots=(0,0) points=[]

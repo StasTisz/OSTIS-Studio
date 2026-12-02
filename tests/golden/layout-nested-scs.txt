@@ -1,0 +1,69 @@
+1 contour idtf="c_main" parent=0 points=[(0,0) (1264.6000000000001,0) (1264.6000000000001,1031) (0,1031)]
+2 contour idtf="inner" parent=1 points=[(36,52) (803,52) (803,360) (36,360)]
+3 node idtf="a" parent=1 pos=(891,293)
+4 node idtf="b" parent=1 pos=(1076.2,293)
+5 pair idtf="" parent=1 begin=3 end=4 dots=(0,0) points=[(983.6,276)]
+6 node idtf="nrel_rel" parent=1 pos=(983.6,234)
+7 pair idtf="" parent=1 begin=6 end=5 dots=(0,1) points=[]
+8 pair idtf="" parent=1 begin=3 end=4 dots=(0,0) points=[(983.6,310)]
+9 pair idtf="" parent=1 begin=4 end=4 dots=(0,0) points=[(1048.2,237) (1104.2,237)]
+10 node idtf="nrel_self" parent=1 pos=(1076.2,182)
+11 pair idtf="" parent=1 begin=10 end=9 dots=(0,1.5) points=[]
+12 node idtf="lang_ru" parent=1 pos=(1152.2,367)
+13 node idtf="" parent=1 pos=(1076.2,367)
+14 pair idtf="" parent=1 begin=12 end=13 dots=(0,0) points=[]
+15 pair idtf="" parent=1 begin=3 end=13 dots=(0,0) points=[]
+16 node idtf="nrel_main_idtf" parent=1 pos=(999.1838836683086,130)
+17 pair idtf="" parent=1 begin=16 end=15 dots=(0,0.5) points=[]
+18 node idtf="..set_12" parent=1 pos=(52,565)
+19 node idtf="x" parent=1 pos=(271.6,565)
+20 pair idtf="" parent=1 begin=18 end=19 dots=(0,0) points=[]
+21 node idtf="y" parent=1 pos=(271.6,647)
+22 pair idtf="" parent=1 begin=18 end=21 dots=(0,0) points=[]
+23 node idtf="z" parent=1 pos=(271.6,729)
+24 pair idtf="" parent=1 begin=18 end=23 dots=(0,0) points=[]
+25 node idtf="set_holder" parent=1 pos=(271.6,811)
+26 pair idtf="" parent=1 begin=18 end=25 dots=(0,0) points=[]
+27 node idtf="..set_17" parent=1 pos=(457.6,615)
+28 node idtf="v1" parent=1 pos=(677.2,615)
+29 pair idtf="" parent=1 begin=27 end=28 dots=(0,0) points=[]
+30 node idtf="rrel_1" parent=1 pos=(567.4,565)
+31 pair idtf="" parent=1 begin=30 end=29 dots=(0,0.5) points=[]
+32 node idtf="v2" parent=1 pos=(677.2,697)
+33 pair idtf="" parent=1 begin=27 end=32 dots=(0,0) points=[]
+34 pair idtf="" parent=1 begin=29 end=33 dots=(0,0) points=[]
+35 node idtf="nrel_basic_sequence" parent=1 pos=(863.2,565)
+36 pair idtf="" parent=1 begin=35 end=34 dots=(0,0) points=[]
+37 node idtf="v3" parent=1 pos=(677.2,779)
+38 pair idtf="" parent=1 begin=27 end=37 dots=(0,0) points=[]
+39 pair idtf="" parent=1 begin=33 end=38 dots=(0,0) points=[]
+40 pair idtf="" parent=1 begin=35 end=39 dots=(0,0) points=[]
+41 node idtf="vec_holder" parent=1 pos=(677.2,861)
+42 pair idtf="" parent=1 begin=27 end=41 dots=(0,0) points=[]
+43 node idtf="" parent=1 pos=(1076.2,449)
+44 pair idtf="" parent=1 begin=3 end=43 dots=(0,0) points=[]
+45 node idtf="container" parent=1 pos=(1010.6579740462782,78)
+46 pair idtf="" parent=1 begin=45 end=44 dots=(0,0.5) points=[]
+47 node idtf="rrel_item" parent=1 pos=(1114,565)
+48 pair idtf="" parent=1 begin=47 end=46 dots=(0,0) points=[]
+49 node idtf="concept_deep_2" parent=2 pos=(350.8,232)
+50 node idtf="concept_deep_3" parent=2 pos=(622.1,232)
+51 pair idtf="" parent=2 begin=49 end=50 dots=(0,0) points=[]
+52 node idtf="rrel_x" parent=2 pos=(486.45000000000005,182)
+53 pair idtf="" parent=2 begin=52 end=51 dots=(0,0.5) points=[]
+54 node idtf="concept_deep_1" parent=2 pos=(88,232)
+55 pair idtf="" parent=2 begin=54 end=49 dots=(0,0) points=[]
+56 node idtf="lang_ru" parent=2 pos=(690.6,306)
+57 node idtf="" parent=2 pos=(622.1,306)
+58 pair idtf="" parent=2 begin=56 end=57 dots=(0,0) points=[]
+59 pair idtf="" parent=2 begin=49 end=57 dots=(0,0) points=[]
+60 node idtf="nrel_main_idtf" parent=2 pos=(497.5021948023723,130)
+61 pair idtf="" parent=2 begin=60 end=59 dots=(0,0.5) points=[]
+62 node idtf="d" parent=0 pos=(16,1129)
+63 node idtf="e" parent=0 pos=(185.2,1129)
+64 pair idtf="" parent=0 begin=62 end=63 dots=(0,0) points=[]
+65 node idtf="f" parent=0 pos=(354.4,1129)
+66 pair idtf="" parent=0 begin=62 end=65 dots=(0,0) points=[]
+67 pair idtf="" parent=0 begin=63 end=65 dots=(0,0) points=[]
+68 node idtf="lonely_node" parent=0 pos=(475.59999999999997,1129)
+69 node idtf="c" parent=1 pos=(52,977)

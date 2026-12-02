@@ -1,0 +1,264 @@
+/*
+ * Layout working state: scope tree, bus index, incident pairs and the helpers every phase
+ * needs (scope proxies, subtree translation, node extents).
+ */
+
+import { NO_PARENT } from '../../core/document.ts';
+import type { Point, ScgContour, ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
+import { NODE_RADIUS, estimateLinkBox, isVisibleLink } from '../geometry.ts';
+import {
+  CHAR_WIDTH_PX,
+  DEFAULT_COMPONENT_GAP,
+  DEFAULT_CONTOUR_PADDING,
+  DEFAULT_LAYER_GAP_X,
+  DEFAULT_ROW_GAP_Y,
+  MAX_LABEL_EXTENT_PX,
+  type ExtentBox,
+  type LayoutContext,
+  type LayoutOptions,
+  type ResolvedLayoutOptions,
+} from './types.ts';
+
+/** Appends `item` to the list stored under `key`, creating the list on first use. */
+export function addToList<T>(map: Map<string, T[]>, key: string, item: T): void {
+  let list = map.get(key);
+  if (list === undefined) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(item);
+}
+
+export function resolveLayoutOptions(options: LayoutOptions): ResolvedLayoutOptions {
+  return {
+    layerGapX: options.layerGapX ?? DEFAULT_LAYER_GAP_X,
+    rowGapY: options.rowGapY ?? DEFAULT_ROW_GAP_Y,
+    componentGap: options.componentGap ?? DEFAULT_COMPONENT_GAP,
+    contourPadding: options.contourPadding ?? DEFAULT_CONTOUR_PADDING,
+  };
+}
+
+/** Builds the scope tree and indexes; positions start as copies of the document's coordinates. */
+export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): LayoutContext {
+  const nodePositions = new Map<string, Point>();
+  const pairShapes = new Map<string, { points: Point[]; beginDot: number; endDot: number }>();
+  const busPoints = new Map<string, Point[]>();
+  const contourPoints = new Map<string, Point[]>();
+  const origNodePos = new Map<string, Point>();
+
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'node') {
+      origNodePos.set(el.id, { x: el.pos.x, y: el.pos.y });
+      nodePositions.set(el.id, { x: el.pos.x, y: el.pos.y });
+    } else if (el.kind === 'pair') {
+      pairShapes.set(el.id, { points: [], beginDot: 0, endDot: 0 });
+    } else if (el.kind === 'bus') {
+      busPoints.set(
+        el.id,
+        el.points.map((p) => ({ x: p.x, y: p.y })),
+      );
+    } else {
+      contourPoints.set(
+        el.id,
+        el.points.map((p) => ({ x: p.x, y: p.y })),
+      );
+    }
+  }
+
+  // Cycle-safe contour hierarchy: a dangling parent or a parent cycle puts the contour at the top level.
+  const contourIds = new Set<string>();
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'contour') contourIds.add(el.id);
+  }
+
+  const effectiveParent = new Map<string, string>();
+  for (const el of doc.elements.values()) {
+    let parentId = el.parentId;
+    if (parentId !== NO_PARENT && !contourIds.has(parentId)) parentId = NO_PARENT;
+    if (el.kind === 'contour' && parentId !== NO_PARENT) {
+      const seen = new Set<string>([el.id]);
+      let cur: string = parentId;
+      while (cur !== NO_PARENT) {
+        if (seen.has(cur)) {
+          parentId = NO_PARENT;
+          break;
+        }
+        seen.add(cur);
+        const pEl = doc.elements.get(cur);
+        cur = pEl?.kind === 'contour' && contourIds.has(pEl.parentId) ? pEl.parentId : NO_PARENT;
+      }
+    }
+    effectiveParent.set(el.id, parentId);
+  }
+
+  const directNodesByScope = new Map<string, ScgNode[]>();
+  const directContoursByScope = new Map<string, ScgContour[]>();
+  const descendantsByScope = new Map<string, string[]>();
+  for (const el of doc.elements.values()) {
+    const scopeId = effectiveParent.get(el.id) ?? NO_PARENT;
+    if (el.kind === 'node') addToList(directNodesByScope, scopeId, el);
+    else if (el.kind === 'contour') addToList(directContoursByScope, scopeId, el);
+    if (scopeId !== NO_PARENT) addToList(descendantsByScope, scopeId, el.id);
+  }
+
+  // Post-order list of scopes (deepest first), ending with NO_PARENT.
+  const scopeOrder: string[] = [];
+  const visitedScopes = new Set<string>();
+  const visitScope = (contourId: string): void => {
+    if (visitedScopes.has(contourId)) return;
+    visitedScopes.add(contourId);
+    for (const child of directContoursByScope.get(contourId) ?? []) {
+      visitScope(child.id);
+    }
+    scopeOrder.push(contourId);
+  };
+  for (const topContour of directContoursByScope.get(NO_PARENT) ?? []) {
+    visitScope(topContour.id);
+  }
+  for (const cid of contourIds) visitScope(cid);
+  scopeOrder.push(NO_PARENT);
+
+  // Bus index and incident pairs (bus ends resolved to their owner nodes).
+  const busOwner = new Map<string, string>();
+  const hasBus = new Set<string>();
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'bus') {
+      busOwner.set(el.id, el.ownerId);
+      hasBus.add(el.ownerId);
+    }
+  }
+  const ownerOf = (id: string): string => busOwner.get(id) ?? id;
+  const incidentPairs = new Map<string, ScgPair[]>();
+  for (const el of doc.elements.values()) {
+    if (el.kind !== 'pair') continue;
+    const b = ownerOf(el.beginId);
+    const e = ownerOf(el.endId);
+    addToList(incidentPairs, b, el);
+    if (e !== b) addToList(incidentPairs, e, el);
+  }
+
+  // Document insertion rank for deterministic ordering.
+  const orderRank = new Map<string, number>();
+  let rankIdx = 0;
+  for (const id of doc.elements.keys()) orderRank.set(id, rankIdx++);
+
+  return {
+    doc,
+    options: resolveLayoutOptions(options),
+    positions: { nodePositions, pairShapes, busPoints, contourPoints },
+    contourIds,
+    effectiveParent,
+    directNodesByScope,
+    directContoursByScope,
+    descendantsByScope,
+    scopeOrder,
+    busOwner,
+    hasBus,
+    incidentPairs,
+    contourBoxes: new Map(),
+    orderRank,
+    origNodePos,
+  };
+}
+
+/* --------------------------------------------------------------- helpers */
+
+/** The node a pair end refers to: a bus id resolves to its owner, anything else to itself. */
+export function resolveBus(ctx: LayoutContext, id: string): string {
+  return ctx.busOwner.get(id) ?? id;
+}
+
+/** `[NO_PARENT, ..., scope]` — the chain of scopes from the root down to the element's scope. */
+export function ancestorChainOf(ctx: LayoutContext, elementId: string): string[] {
+  const chain: string[] = [];
+  let cur = ctx.effectiveParent.get(elementId) ?? NO_PARENT;
+  while (cur !== NO_PARENT) {
+    chain.push(cur);
+    cur = ctx.effectiveParent.get(cur) ?? NO_PARENT;
+  }
+  chain.push(NO_PARENT);
+  return chain;
+}
+
+/** Maps any element id to its direct-child proxy inside `scopeId`, or `undefined` if outside `scopeId`. */
+export function proxyInScope(ctx: LayoutContext, elementId: string, scopeId: string): string | undefined {
+  const resolved = resolveBus(ctx, elementId);
+  const el = ctx.doc.elements.get(resolved);
+  if (el === undefined || el.kind === 'pair') return undefined;
+  let curId = resolved;
+  let curParent = ctx.effectiveParent.get(curId) ?? NO_PARENT;
+  while (curParent !== scopeId) {
+    if (curParent === NO_PARENT) return undefined;
+    curId = curParent;
+    curParent = ctx.effectiveParent.get(curId) ?? NO_PARENT;
+  }
+  return curId;
+}
+
+/**
+ * Moves an element by `(dx, dy)`; contours take their whole subtree with them. `moved` guards
+ * against visiting an element twice when callers translate overlapping sets.
+ */
+export function translateSubtree(
+  ctx: LayoutContext,
+  elementId: string,
+  dx: number,
+  dy: number,
+  moved = new Set<string>(),
+): void {
+  if ((dx === 0 && dy === 0) || moved.has(elementId)) return;
+  moved.add(elementId);
+  const el = ctx.doc.elements.get(elementId);
+  if (el === undefined) return;
+  const { nodePositions, pairShapes, busPoints, contourPoints } = ctx.positions;
+  if (el.kind === 'node') {
+    const p = nodePositions.get(el.id);
+    if (p !== undefined) nodePositions.set(el.id, { x: p.x + dx, y: p.y + dy });
+  } else if (el.kind === 'pair') {
+    const shape = pairShapes.get(el.id);
+    if (shape !== undefined) {
+      shape.points = shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+    }
+  } else if (el.kind === 'bus') {
+    const pts = busPoints.get(el.id);
+    if (pts !== undefined)
+      busPoints.set(
+        el.id,
+        pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+      );
+  } else {
+    const pts = contourPoints.get(el.id);
+    if (pts !== undefined)
+      contourPoints.set(
+        el.id,
+        pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+      );
+    const box = ctx.contourBoxes.get(el.id);
+    if (box !== undefined) {
+      ctx.contourBoxes.set(el.id, {
+        minX: box.minX + dx,
+        minY: box.minY + dy,
+        maxX: box.maxX + dx,
+        maxY: box.maxY + dy,
+      });
+    }
+    for (const childId of ctx.descendantsByScope.get(el.id) ?? []) {
+      translateSubtree(ctx, childId, dx, dy, moved);
+    }
+  }
+}
+
+/** Space a node needs around its centre: the link card, or the glyph plus its label. */
+export function nodeExtent(node: ScgNode): ExtentBox {
+  if (isVisibleLink(node)) {
+    const box = estimateLinkBox(node);
+    return { left: box.width / 2, right: box.width / 2, top: box.height / 2, bottom: box.height / 2 };
+  }
+  const labelW = node.idtf.length > 0 ? Math.min(MAX_LABEL_EXTENT_PX, node.idtf.length * CHAR_WIDTH_PX + 10) : 0;
+  return {
+    left: NODE_RADIUS + 6,
+    right: Math.max(NODE_RADIUS + 8, NODE_RADIUS + 6 + labelW),
+    top: NODE_RADIUS + 16,
+    bottom: NODE_RADIUS + 8,
+  };
+}

@@ -1,0 +1,106 @@
+85214128 node idtf="день_" parent=0 pos=(626.8030147798712,182)
+87642064 node idtf="" parent=0 pos=(199,727.6573618172117)
+88299848 node idtf="" parent=0 pos=(199,91.65736181721167)
+85212832 node idtf="" parent=0 pos=(566.5,261.57402848387835)
+33784440 node idtf="идентификация*" parent=0 pos=(832.5,26)
+86987896 node idtf="" parent=0 pos=(199,463.65736181721167)
+86988472 node idtf="" parent=0 pos=(199,529.6573618172117)
+87644368 node idtf="" parent=0 pos=(199,595.6573618172117)
+87642640 node idtf="" parent=0 pos=(199,661.6573618172117)
+87642352 node idtf="представление в десятичной системе счисления_" parent=0 pos=(16,839.6573618172117)
+88300424 node idtf="представление в десятичной системе счисления_" parent=0 pos=(330,839.6573618172117)
+88300568 node idtf="идентификация*" parent=0 pos=(376.2366438037085,92.43361031770038)
+88299992 node idtf="" parent=0 pos=(16,91.65736181721167)
+85213408 node idtf="" parent=0 pos=(726.5,176.615695150545)
+33786168 node idtf="период вращения*" parent=0 pos=(368.5444132898104,288.091002789702)
+87642928 node idtf="средний радиус*" parent=0 pos=(408.0834945156762,499.11623163806166)
+33788040 node idtf="Английский язык" parent=0 pos=(278.5,237.65736181721167)
+33787752 node idtf="" parent=0 pos=(199,237.65736181721167)
+33785304 node idtf="Русский язык" parent=0 pos=(282,311.65736181721167)
+33784728 node idtf="" parent=0 pos=(199,311.65736181721167)
+33785160 node idtf="" parent=0 pos=(16,237.65736181721167)
+33786600 node idtf="идентификация*" parent=0 pos=(134.74683539258285,187.65736181721167)
+33784584 node idtf="км_" parent=0 pos=(644.2011077230177,130)
+86988616 node idtf="большая полуось*" parent=0 pos=(377.07861426040284,236.09100278970197)
+86988184 node idtf="" parent=0 pos=(566.5,343.57402848387835)
+86988760 node idtf="" parent=0 pos=(16,326.03236181721167)
+86987464 node idtf="" parent=0 pos=(726.5,334.803195150545)
+86988328 node idtf="день_" parent=0 pos=(644.2011077230177,78)
+86986888 node idtf="сидерический период*" parent=0 pos=(386.3839401366576,184.09100278970197)
+86988040 node idtf="" parent=0 pos=(16,408.03236181721167)
+86987608 node idtf="" parent=0 pos=(566.5,425.57402848387835)
+86987752 node idtf="" parent=0 pos=(726.5,416.803195150545)
+87644080 node idtf="" parent=0 pos=(566.5,507.57402848387835)
+87645088 node idtf="перигелий*" parent=0 pos=(395.18531846032965,410.49883018342445)
+87645376 node idtf="" parent=0 pos=(16,490.03236181721167)
+87644512 node idtf="км_" parent=0 pos=(644.2011077230177,26)
+87643936 node idtf="" parent=0 pos=(726.5,498.803195150545)
+87643504 node idtf="" parent=0 pos=(566.5,589.5740284838784)
+87644800 node idtf="афелий*" parent=0 pos=(402.50816254898376,358.49883018342445)
+87643360 node idtf="км_" parent=0 pos=(644.2011077230177,78)
+87643216 node idtf="" parent=0 pos=(726.5,580.803195150545)
+87643792 node idtf="" parent=0 pos=(16,572.0323618172117)
+82242184 node idtf="" parent=0 pos=(726.5,662.803195150545)
+82238584 node idtf="Меркурий" parent=0 pos=(199,393.65736181721167)
+87642496 node idtf="км_" parent=0 pos=(644.2011077230177,130)
+82241896 node idtf="" parent=0 pos=(16,654.0323618172117)
+82242328 node idtf="" parent=0 pos=(566.5,671.5740284838784)
+110238472 pair idtf="" parent=0 begin=80573472 end=85212832 dots=(0,0) points=[]
+110238792 pair idtf="" parent=0 begin=33786168 end=110238472 dots=(0,0.5) points=[]
+80590984 pair idtf="" parent=0 begin=33586024 end=86267048 dots=(0,0) points=[]
+80595144 pair idtf="" parent=0 begin=33586024 end=86285768 dots=(0,0) points=[]
+80594984 pair idtf="" parent=0 begin=33586024 end=86288328 dots=(0,0) points=[]
+80594824 pair idtf="" parent=0 begin=33586024 end=81547632 dots=(0,0) points=[]
+80595464 pair idtf="" parent=0 begin=33586024 end=81548592 dots=(0,0) points=[]
+80595944 pair idtf="" parent=0 begin=33587944 end=81549712 dots=(0,0) points=[]
+86261768 pair idtf="" parent=0 begin=33587944 end=81547472 dots=(0,0) points=[]
+86268648 pair idtf="" parent=0 begin=33587944 end=86286088 dots=(0,0) points=[]
+86262888 pair idtf="" parent=0 begin=33587944 end=86285448 dots=(0,0) points=[]
+86264968 pair idtf="" parent=0 begin=33587944 end=86284808 dots=(0,0) points=[]
+86261448 pair idtf="" parent=0 begin=33586744 end=86263048 dots=(0,0) points=[]
+86267368 pair idtf="" parent=0 begin=88299992 end=85213408 dots=(0,0) points=[]
+86263048 pair idtf="" parent=0 begin=88299992 end=88299848 dots=(0,0) points=[]
+86265928 pair idtf="" parent=0 begin=88300568 end=86267368 dots=(0,0.5) points=[]
+86264808 pair idtf="" parent=0 begin=85214128 end=86265448 dots=(0,0.5) points=[]
+86265448 pair idtf="" parent=0 begin=85212832 end=85213408 dots=(0,0) points=[]
+81550832 pair idtf="" parent=0 begin=88305520 end=33787752 dots=(0,0) points=[]
+81548752 pair idtf="" parent=0 begin=33788040 end=33787752 dots=(0,0) points=[]
+81548112 pair idtf="" parent=0 begin=88305520 end=33784728 dots=(0,0) points=[]
+81548432 pair idtf="" parent=0 begin=33785304 end=33784728 dots=(0,0) points=[]
+81550992 pair idtf="" parent=0 begin=33785160 end=82238584 dots=(0,0) points=[]
+81550192 pair idtf="" parent=0 begin=33786600 end=81550992 dots=(0,0.5) points=[]
+81549872 pair idtf="" parent=0 begin=86988616 end=81548912 dots=(0,0.5) points=[]
+81548912 pair idtf="" parent=0 begin=80573472 end=86988184 dots=(0,0) points=[]
+81549072 pair idtf="" parent=0 begin=33784584 end=81547792 dots=(0,0.5) points=[]
+81547792 pair idtf="" parent=0 begin=86988184 end=86987464 dots=(0,0) points=[]
+81548592 pair idtf="" parent=0 begin=86988760 end=86987464 dots=(0,0) points=[]
+81549712 pair idtf="" parent=0 begin=86988760 end=86987896 dots=(0,0) points=[]
+81550512 pair idtf="" parent=0 begin=86986888 end=81550672 dots=(0,0.5) points=[]
+81550672 pair idtf="" parent=0 begin=80573472 end=86987608 dots=(0,0) points=[]
+81547632 pair idtf="" parent=0 begin=86988040 end=86987752 dots=(0,0) points=[]
+86288808 pair idtf="" parent=0 begin=86987608 end=86987752 dots=(0,0) points=[]
+86289448 pair idtf="" parent=0 begin=86988328 end=86288808 dots=(0,0.5) points=[]
+81547472 pair idtf="" parent=0 begin=86988040 end=86988472 dots=(0,0) points=[]
+86289128 pair idtf="" parent=0 begin=87645088 end=86287208 dots=(0,0.5) points=[]
+86287208 pair idtf="" parent=0 begin=80573472 end=87644080 dots=(0,0) points=[]
+86286248 pair idtf="" parent=0 begin=87644512 end=86287368 dots=(0,0.5) points=[]
+86287368 pair idtf="" parent=0 begin=87644080 end=87643936 dots=(0,0) points=[]
+86288328 pair idtf="" parent=0 begin=87645376 end=87643936 dots=(0,0) points=[]
+86286088 pair idtf="" parent=0 begin=87645376 end=87644368 dots=(0,0) points=[]
+86286728 pair idtf="" parent=0 begin=87642496 end=86287688 dots=(0,0.5) points=[]
+86287688 pair idtf="" parent=0 begin=82242328 end=82242184 dots=(0,0) points=[]
+86286888 pair idtf="" parent=0 begin=87643360 end=86286568 dots=(0,0.5) points=[]
+86286568 pair idtf="" parent=0 begin=87643504 end=87643216 dots=(0,0) points=[]
+86287048 pair idtf="" parent=0 begin=87644800 end=86285128 dots=(0,0.5) points=[]
+86285128 pair idtf="" parent=0 begin=80573472 end=87643504 dots=(0,0) points=[]
+86285448 pair idtf="" parent=0 begin=87643792 end=87642640 dots=(0,0) points=[]
+86285768 pair idtf="" parent=0 begin=87643792 end=87643216 dots=(0,0) points=[]
+86284808 pair idtf="" parent=0 begin=82241896 end=87642064 dots=(0,0) points=[]
+86284648 pair idtf="" parent=0 begin=80573472 end=82242328 dots=(0,0) points=[]
+86284488 pair idtf="" parent=0 begin=87642928 end=86284648 dots=(0,0.5) points=[]
+86267048 pair idtf="" parent=0 begin=82241896 end=82242184 dots=(0,0) points=[]
+33586024 bus idtf="" parent=0 owner=33784440 points=[(832.5,26) (648.5,26)]
+33587944 bus idtf="" parent=0 owner=87642352 points=[(16,839.6573618172117) (-214,839.6573618172117)]
+33586744 bus idtf="" parent=0 owner=88300424 points=[(330,839.6573618172117) (100,839.6573618172117)]
+88305520 bus idtf="" parent=0 owner=33785160 points=[(16,237.65736181721167) (16,122.65736181721167)]
+80573472 bus idtf="" parent=0 owner=82238584 points=[(199,393.65736181721167) (199,876.6573618172117)]

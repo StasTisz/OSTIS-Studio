@@ -1,0 +1,300 @@
+/*
+ * Turns the parser IR (`ir.ts`) into an `ScgDocument`: contours parent-first, one SCg node per
+ * (scope, name) pair, sc-links with content, every triple and its attribute arcs, and local
+ * clones of high-degree attribute / language-tag nodes so the picture stays readable.
+ * Coordinates are left for the caller (the SCg auto-layout) to fill in.
+ */
+
+import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
+import type { ScgDocument, ScgNode } from '../../core/model.ts';
+import type { NodeStruct, NodeTypeAlias, PairTypeAlias } from '../../core/types.ts';
+import { ScsParseError } from './error.ts';
+import type { IrRef, ScsIr } from './ir.ts';
+import { isScsIdtfConst } from './mapping.ts';
+
+export interface BuildOptions {
+  /** Clone repeated attribute/tag nodes locally beside their arrows/links. Default: true. */
+  readonly cloneHighDegreeAttrs?: boolean;
+}
+
+export interface BuildResult {
+  readonly document: ScgDocument;
+  /** Parser warnings plus the builder's own (unresolved pair references). */
+  readonly warnings: string[];
+}
+
+/** Placeholder polygon for a contour before auto-layout sizes it. */
+const CONTOUR_PLACEHOLDER = [
+  { x: 0, y: 0 },
+  { x: 160, y: 0 },
+  { x: 160, y: 100 },
+  { x: 0, y: 100 },
+];
+
+export function buildDocumentFromIr(ir: ScsIr, options: BuildOptions = {}): BuildResult {
+  return new IrDocumentBuilder(ir, options.cloneHighDegreeAttrs ?? true).build();
+}
+
+class IrDocumentBuilder {
+  private readonly ir: ScsIr;
+  private readonly cloneHighDegreeAttrs: boolean;
+  private readonly doc: ScgDocument = createDocument({ version: '2.0', encoding: 'utf-8' });
+  private readonly warnings: string[] = [];
+  private readonly contourIdByIrId = new Map<string, string>();
+  private readonly sharedNodes = new Map<string, ScgNode>();
+  private readonly sharedLinks = new Map<string, ScgNode>();
+  private readonly pairIdByIrId = new Map<string, string>();
+  private readonly attrCounts = new Map<string, number>();
+  private readonly primaryCounts = new Map<string, number>();
+  private readonly linkTagCounts = new Map<string, number>();
+
+  constructor(ir: ScsIr, cloneHighDegreeAttrs: boolean) {
+    this.ir = ir;
+    this.cloneHighDegreeAttrs = cloneHighDegreeAttrs;
+  }
+
+  build(): BuildResult {
+    this.createContours();
+    this.countUsage();
+
+    // Triples are in declaration-before-use order, but pairs on pairs may need a second pass.
+    const pending = [...this.ir.triples];
+    let progress = true;
+    while (pending.length > 0 && progress) {
+      progress = false;
+      for (let i = 0; i < pending.length;) {
+        const t = pending[i]!;
+        if (
+          (t.src.kind === 'pair' && !this.pairIdByIrId.has(t.src.irId)) ||
+          (t.dst.kind === 'pair' && !this.pairIdByIrId.has(t.dst.irId))
+        ) {
+          i++;
+          continue;
+        }
+        this.createTriple(
+          t.irId,
+          t.scopeIrId,
+          t.src,
+          t.dst,
+          t.type,
+          t.attrs.map((a) => ({ name: a.name, isVar: a.isVar })),
+        );
+        pending.splice(i, 1);
+        progress = true;
+      }
+    }
+
+    this.ensureDeclaredNodes();
+    this.ensureStandaloneLinks();
+
+    if (pending.length > 0) {
+      this.warnings.push(`Skipped ${pending.length} unresolved pair references`);
+    }
+    return { document: this.doc, warnings: [...this.ir.warnings, ...this.warnings] };
+  }
+
+  /* ------------------------------------------------------------- contours */
+
+  /** Contours parent-before-child so a child can reference its parent's SCg id. */
+  private createContours(): void {
+    const created = new Set<string>();
+    const all = [...this.ir.contours.values()];
+    let progress = true;
+    while (created.size < all.length && progress) {
+      progress = false;
+      for (const c of all) {
+        if (created.has(c.irId)) continue;
+        if (c.parentScopeIrId !== NO_PARENT && !created.has(c.parentScopeIrId)) continue;
+        const parentId =
+          c.parentScopeIrId === NO_PARENT ? NO_PARENT : (this.contourIdByIrId.get(c.parentScopeIrId) ?? NO_PARENT);
+        const contour = createContour(this.doc, {
+          ...(c.name !== undefined ? { idtf: c.name } : {}),
+          parentId,
+          points: CONTOUR_PLACEHOLDER.map((p) => ({ ...p })),
+        });
+        this.contourIdByIrId.set(c.irId, contour.id);
+        created.add(c.irId);
+        progress = true;
+      }
+    }
+  }
+
+  private scopeOf(irScopeId: string): string {
+    return irScopeId === NO_PARENT ? NO_PARENT : (this.contourIdByIrId.get(irScopeId) ?? NO_PARENT);
+  }
+
+  /* ------------------------------------------------------------- usage counts */
+
+  /** Per scope: how often a name is a triple end, an attribute, or a link tag. */
+  private countUsage(): void {
+    for (const t of this.ir.triples) {
+      for (const attr of t.attrs) {
+        const k = `${t.scopeIrId}\0${attr.name}`;
+        this.attrCounts.set(k, (this.attrCounts.get(k) ?? 0) + 1);
+      }
+      if (t.src.kind === 'symbol') {
+        const k = `${t.scopeIrId}\0${t.src.name}`;
+        this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
+        if (t.dst.kind === 'link') this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
+      }
+      if (t.dst.kind === 'symbol') {
+        const k = `${t.scopeIrId}\0${t.dst.name}`;
+        this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
+        if (t.src.kind === 'link') this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
+      }
+    }
+  }
+
+  /** A language tag (`lang_ru`) is cloned beside every link it marks. */
+  private shouldCloneLinkTag(scopeIrId: string, name: string): boolean {
+    if (!this.cloneHighDegreeAttrs) return false;
+    const k = `${scopeIrId}\0${name}`;
+    const primary = this.primaryCounts.get(k) ?? 0;
+    return primary > 1 && (this.linkTagCounts.get(k) ?? 0) === primary;
+  }
+
+  /** An edge attribute node used twice or more (and never as a primary end) is cloned per arc. */
+  private shouldCloneAttr(scopeIrId: string, name: string): boolean {
+    if (!this.cloneHighDegreeAttrs) return false;
+    const k = `${scopeIrId}\0${name}`;
+    const attrs = this.attrCounts.get(k) ?? 0;
+    const primary = this.primaryCounts.get(k) ?? 0;
+    return attrs > 0 && (primary === 0 || attrs >= 2);
+  }
+
+  /* ---------------------------------------------------------------- nodes */
+
+  private nodeTypeForSymbol(scopeIrId: string, name: string): NodeTypeAlias {
+    const struct: NodeStruct =
+      this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ??
+      this.ir.declaredTypesAny.get(name) ??
+      (name.startsWith('nrel_') || name.startsWith('_nrel_')
+        ? 'relation'
+        : name.startsWith('rrel_') || name.startsWith('_rrel_')
+          ? 'role'
+          : name.startsWith('concept_') || name.startsWith('_concept_')
+            ? 'group'
+            : 'general');
+    const constness = isScsIdtfConst(name) ? 'const' : 'var';
+    return `node/${constness}/${struct}` as NodeTypeAlias;
+  }
+
+  private getOrCreateSymbolNode(scopeIrId: string, name: string, forceFresh = false): ScgNode {
+    const key = `${scopeIrId}\0${name}`;
+    if (!forceFresh) {
+      const existing = this.sharedNodes.get(key);
+      if (existing !== undefined) return existing;
+    }
+    const linkInfo = this.ir.namedLinks.get(name);
+    const constancy =
+      linkInfo !== undefined ? (linkInfo.isVar ? 'var' : 'const') : isScsIdtfConst(name) ? 'const' : 'var';
+    const type: NodeTypeAlias =
+      linkInfo !== undefined ? (`node/${constancy}/general` as NodeTypeAlias) : this.nodeTypeForSymbol(scopeIrId, name);
+    const node = createNode(this.doc, {
+      type,
+      idtf: name,
+      parentId: this.scopeOf(scopeIrId),
+      ...(linkInfo !== undefined
+        ? {
+            content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: linkInfo.data },
+          }
+        : {}),
+    });
+    if (!forceFresh) this.sharedNodes.set(key, node);
+    return node;
+  }
+
+  /** The SCg element id an IR reference points to, creating nodes/links on first use. */
+  private resolveRef(ref: IrRef, scopeIrId: string, partnerRef?: IrRef): string {
+    switch (ref.kind) {
+      case 'contour':
+        return this.contourIdByIrId.get(ref.irId)!;
+      case 'pair': {
+        const pairId = this.pairIdByIrId.get(ref.irId);
+        if (pairId === undefined) {
+          throw new ScsParseError('Referenced pair has not been resolved in scope', 1, 1);
+        }
+        return pairId;
+      }
+      case 'anon': {
+        const existing = this.sharedNodes.get(ref.key);
+        if (existing !== undefined) return existing.id;
+        const node = createNode(this.doc, {
+          type: ref.isVar ? 'node/var/general' : 'node/const/general',
+          parentId: this.scopeOf(scopeIrId),
+        });
+        this.sharedNodes.set(ref.key, node);
+        return node.id;
+      }
+      case 'link': {
+        const existing = this.sharedLinks.get(ref.key);
+        if (existing !== undefined) return existing.id;
+        const struct = this.ir.linkDeclaredStruct.get(ref.key) ?? 'general';
+        const node = createNode(this.doc, {
+          type: `node/${ref.isVar ? 'var' : 'const'}/${struct}` as NodeTypeAlias,
+          parentId: this.scopeOf(scopeIrId),
+          content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: ref.data },
+        });
+        this.sharedLinks.set(ref.key, node);
+        return node.id;
+      }
+      case 'symbol': {
+        const contourIrId =
+          this.ir.namedContoursByScope.get(`${scopeIrId}\0${ref.name}`) ?? this.ir.namedContoursAny.get(ref.name);
+        if (contourIrId !== undefined && contourIrId !== scopeIrId) {
+          return this.contourIdByIrId.get(contourIrId)!;
+        }
+        const cloneAsTag = partnerRef?.kind === 'link' && this.shouldCloneLinkTag(scopeIrId, ref.name);
+        return this.getOrCreateSymbolNode(scopeIrId, ref.name, cloneAsTag).id;
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------- triples */
+
+  private createTriple(
+    irId: string,
+    scopeIrId: string,
+    src: IrRef,
+    dst: IrRef,
+    type: PairTypeAlias,
+    attrs: readonly { name: string; isVar: boolean }[],
+  ): void {
+    const beginId = this.resolveRef(src, scopeIrId, dst);
+    const endId = this.resolveRef(dst, scopeIrId, src);
+    const pair = createPair(this.doc, { type, beginId, endId, parentId: this.scopeOf(scopeIrId) });
+    this.pairIdByIrId.set(irId, pair.id);
+
+    for (const attr of attrs) {
+      const attrNode = this.getOrCreateSymbolNode(scopeIrId, attr.name, this.shouldCloneAttr(scopeIrId, attr.name));
+      createPair(this.doc, {
+        type: attr.isVar ? 'pair/var/pos/perm/orient/accessory' : 'pair/const/pos/perm/orient/accessory',
+        beginId: attrNode.id,
+        endId: pair.id,
+        endDot: 0.5,
+        parentId: this.scopeOf(scopeIrId),
+      });
+    }
+  }
+
+  /* ------------------------------------------------------ isolated nodes */
+
+  /** Nodes that were only declared (`sc_node_* -> name;;`, `prefix#name`) still need to exist. */
+  private ensureDeclaredNodes(): void {
+    for (const [scopeIrId, names] of this.ir.declaredNamesInScope) {
+      for (const name of names) {
+        if (this.ir.namedContoursByScope.has(`${scopeIrId}\0${name}`) || this.ir.namedContoursAny.has(name)) continue;
+        this.getOrCreateSymbolNode(scopeIrId, name, false);
+      }
+    }
+  }
+
+  /** A standalone `name = [content];;` creates its link node even without any triple. */
+  private ensureStandaloneLinks(): void {
+    for (const name of this.ir.namedLinks.keys()) {
+      if (!this.sharedNodes.has(`${NO_PARENT}\0${name}`)) {
+        this.getOrCreateSymbolNode(NO_PARENT, name, false);
+      }
+    }
+  }
+}

@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { byKind, validateDocument } from '../src/core/document.ts';
+import { readGwf } from '../src/serialization/gwf/read.ts';
+import { readScs, ScsParseError } from '../src/serialization/scs/read.ts';
+import { writeScs } from '../src/serialization/scs/write.ts';
+import { loadSample } from './helpers/samples.ts';
+import { assertValidScs } from './helpers/scsCheck.ts';
+
+test('readScs parses comments, node types, forward/reversed connectors, attributes, and ; lists', () => {
+  const src = `
+    // Line comment
+    /* Multi-line
+       comment */
+    sc_node_class -> concept_a;;
+    concept_b <- sc_node_class;;
+    sc_node_non_role_relation -> nrel_rel;;
+    concept_a
+      => nrel_rel: concept_b;
+      -> rrel_role:: concept_c;;
+    concept_d <= nrel_rel: concept_b;;
+    a _-> b;;
+    c -|> d;;
+    e /> f;;
+    g ..> h;;
+    i <=> j;;
+    k <-_ l;;
+    m <=_ n;;
+  `;
+  const { document, warnings } = readScs(src);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(validateDocument(document), []);
+
+  const nodes = byKind(document, 'node');
+  const conceptA = nodes.find((n) => n.idtf === 'concept_a');
+  const conceptB = nodes.find((n) => n.idtf === 'concept_b');
+  const conceptD = nodes.find((n) => n.idtf === 'concept_d');
+  assert.equal(conceptA?.type, 'node/const/group');
+  assert.equal(conceptB?.type, 'node/const/group');
+
+  const pairs = byKind(document, 'pair');
+  // Reversed `concept_d <= nrel_rel: concept_b` swaps begin/end so beginId is concept_b -> concept_d!
+  const reversedEdge = pairs.find(
+    (p) => p.type === 'pair/const/-/-/orient' && p.beginId === conceptB?.id && p.endId === conceptD?.id,
+  );
+  assert.ok(reversedEdge, 'reversed "<=" edge should swap beginId and endId');
+});
+
+test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, contours, sets, vectors, lvl1, and @aliases', () => {
+  const src = `
+    sc_node_structure -> outer_contour;;
+    outer_contour = [*
+      sc_node_class -> concept_threat;;
+      concept_threat => nrel_main_idtf: [Угроза \\[1\\] \\* \\\\] (* <- lang_ru;; *);;
+      var_node = _[temp];;
+      ref_doc = "https://ostis.net/doc";;
+      @p = (concept_threat -> ...);;
+      container -> rrel_item: @p;;
+      { item1; item2 } -> group_elem;;
+      < vec1; vec2 > -> ordered_elem;;
+      sc_node#lvl1_a | sc_main_arc#lvl1_arc | sc_node#lvl1_b;;
+    *];;
+  `;
+  const { document, warnings } = readScs(src);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(validateDocument(document), []);
+
+  const contours = byKind(document, 'contour');
+  assert.equal(contours.length, 1);
+  assert.equal(contours[0]?.idtf, 'outer_contour');
+
+  const nodes = byKind(document, 'node');
+  const escapedLink = nodes.find((n) => n.content.data === 'Угроза [1] * \\');
+  assert.ok(escapedLink, 'escaped sc-link content should unescape cleanly');
+  const varLink = nodes.find((n) => n.idtf === 'var_node');
+  assert.equal(varLink?.content.data, 'temp');
+  assert.equal(varLink?.type, 'node/var/general');
+  const urlLink = nodes.find((n) => n.idtf === 'ref_doc');
+  assert.equal(urlLink?.content.data, 'https://ostis.net/doc');
+
+  const scsOut = writeScs(document);
+  assertValidScs(scsOut.text);
+});
+
+test('readScs reports ScsParseError with line and column on invalid syntax', () => {
+  assert.throws(
+    () => readScs('a -> b;\n'),
+    (err: unknown) => err instanceof ScsParseError && err.line >= 1,
+  );
+  assert.throws(
+    () => readScs('@missing -> b;;'),
+    (err: unknown) => err instanceof ScsParseError && err.line === 1,
+  );
+  assert.throws(
+    () => readScs('/* unclosed comment'),
+    (err: unknown) => err instanceof ScsParseError && err.line === 1,
+  );
+  assert.throws(
+    () => readScs('a -> [*invalid];;'),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+});
+
+test('round-trips sun_system.gwf, mercury.gwf, and lab ontology+template snippets through readScs -> writeScs -> assertValidScs', () => {
+  for (const name of ['sun_system.gwf', 'mercury.gwf']) {
+    const gwfDoc = readGwf(loadSample(name)).document;
+    const scs1 = writeScs(gwfDoc);
+    assertValidScs(scs1.text);
+
+    const { document: imported, warnings } = readScs(scs1.text);
+    assert.deepEqual(warnings, [], `${name} import warnings`);
+    assert.deepEqual(validateDocument(imported), [], `${name} document validation`);
+
+    const scs2 = writeScs(imported);
+    assertValidScs(scs2.text);
+  }
+
+  const labSnippet = `
+    sc_node_structure -> semantic_neighborhood_1; template_fail_2;;
+    semantic_neighborhood_1 = [*
+      sc_node_class -> concept_threat;;
+      concept_threat
+        => nrel_main_idtf: [Угроза] (* <- lang_ru;; *);
+        => nrel_main_idtf: [Threat] (* <- lang_en;; *);
+        <= nrel_subdividing: sub_1 (* -> concept_malware;; *);
+        -> rrel_example: WannaCry;;
+    *];;
+    template_fail_2 = [*
+      concept_threat _-> _tf_threat;;
+      _tf_threat _=> nrel_threatens:: _tf_threat;;
+    *];;
+  `;
+  const { document: labDoc, warnings: labWarnings } = readScs(labSnippet);
+  assert.deepEqual(labWarnings, []);
+  assert.deepEqual(validateDocument(labDoc), []);
+  const labOut = writeScs(labDoc);
+  assertValidScs(labOut.text);
+});

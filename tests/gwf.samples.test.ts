@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { busOfNode, byKind, validateDocument } from '../src/core/document.ts';
+import type { ScgDocument, ScgElement } from '../src/core/model.ts';
+import { readGwf } from '../src/serialization/gwf/read.ts';
+import { loadSample, sampleNames } from './helpers/samples.ts';
+
+/** Object counts per sample, taken from the files themselves. */
+const EXPECTED = {
+  '_keynodes.gwf': { nodes: 30, pairs: 0, buses: 0 },
+  'mercury.gwf': { nodes: 47, pairs: 54, buses: 5 },
+  'sun_planets.gwf': { nodes: 11, pairs: 22, buses: 5 },
+  'sun_system.gwf': { nodes: 9, pairs: 8, buses: 1 },
+  'test1.gwf': { nodes: 124, pairs: 165, buses: 15 },
+  'test2.gwf': { nodes: 62, pairs: 19, buses: 0 },
+  'venus.gwf': { nodes: 55, pairs: 54, buses: 4 },
+} as const;
+
+function read(name: string): ScgDocument {
+  return readGwf(loadSample(name)).document;
+}
+
+function allElements(document: ScgDocument): ScgElement[] {
+  return [...document.elements.values()];
+}
+
+test('every real sample is read, with the object counts the files contain', () => {
+  assert.deepEqual(sampleNames(), Object.keys(EXPECTED).sort());
+  for (const name of sampleNames()) {
+    const { document, warnings } = readGwf(loadSample(name));
+    const expected = EXPECTED[name as keyof typeof EXPECTED];
+    assert.deepEqual(warnings, [], name);
+    assert.equal(document.version, '1.6', name);
+    assert.equal(document.encoding, 'windows-1251', name);
+    assert.deepEqual(
+      [
+        byKind(document, 'node').length,
+        byKind(document, 'pair').length,
+        byKind(document, 'bus').length,
+        byKind(document, 'contour').length,
+      ],
+      [expected.nodes, expected.pairs, expected.buses, 0],
+      name,
+    );
+    assert.equal(
+      new Set(allElements(document).map((element) => element.id)).size,
+      document.elements.size,
+      `${name}: ids are unique`,
+    );
+  }
+});
+
+test('the samples are reference-clean, except test1.gwf which is a fragment saved from inside a contour', () => {
+  for (const name of sampleNames()) {
+    const issues = validateDocument(read(name));
+    if (name !== 'test1.gwf') {
+      assert.deepEqual(issues, [], name);
+      continue;
+    }
+    // All 304 objects name contour 71050772 as their parent, but the contour itself was not
+    // saved. KBE drops such a reference silently; KBE 2.0 keeps it and reports it instead.
+    assert.equal(issues.length, 304);
+    assert.ok(issues.every((issue) => issue.message === 'parent "71050772" does not exist'));
+  }
+});
+
+test('the model interprets every attribute that real files contain', () => {
+  // A non-empty `extra` would mean the reader met an attribute it does not know.
+  for (const name of sampleNames()) {
+    for (const element of allElements(read(name)))
+      assert.equal(element.extra, undefined, `${name}: ${element.kind} ${element.id}`);
+  }
+});
+
+test('Cyrillic identifiers and coordinates survive windows-1251', () => {
+  const document = read('sun_system.gwf');
+  const phobos = byKind(document, 'node').find((node) => node.idtf === 'Фобос');
+  assert.ok(phobos);
+  assert.deepEqual(
+    { type: phobos.type, pos: phobos.pos, shapeColor: phobos.shapeColor, parentId: phobos.parentId },
+    {
+      // GWF `node/const/predmet` is what KBE calls an abstract constant node.
+      type: 'node/const/abstract',
+      pos: { x: 207, y: 483 },
+      shapeColor: 255,
+      parentId: '0',
+    },
+  );
+  assert.deepEqual(phobos.text, {
+    left: 0,
+    top: 0,
+    right: 45,
+    bottom: 25,
+    color: 164,
+    angle: 0,
+    font: 'Times New Roman [Arial]',
+    fontSize: 10,
+  });
+  assert.deepEqual(
+    byKind(document, 'node').map((node) => node.idtf),
+    ['Фобос', 'Деймос', 'Марс', 'Луна', 'Земля', 'Венера', 'Меркурий', 'Солнце', 'Солнечная система'],
+  );
+});
+
+test('arcs of a node with a bus start at the bus', () => {
+  const document = read('sun_system.gwf');
+  const owner = byKind(document, 'node').find((node) => node.idtf === 'Солнечная система');
+  const bus = byKind(document, 'bus')[0];
+  assert.ok(owner && bus);
+  assert.equal(bus.ownerId, owner.id);
+  assert.equal(busOfNode(document, owner.id), bus);
+  assert.equal(bus.points.length, 2);
+
+  const arcs = byKind(document, 'pair');
+  assert.equal(arcs.length, 8);
+  assert.ok(arcs.every((arc) => arc.beginId === bus.id && arc.type === 'pair/const/pos/perm/orient/accessory'));
+  assert.ok(arcs.every((arc) => arc.points.length === 0));
+
+  const idtfOf = new Map(byKind(document, 'node').map((node) => [node.id, node.idtf]));
+  assert.deepEqual(
+    arcs.map((arc) => idtfOf.get(arc.endId)),
+    ['Фобос', 'Деймос', 'Марс', 'Луна', 'Земля', 'Венера', 'Меркурий', 'Солнце'],
+  );
+});
+
+test('content kinds are decoded: text verbatim, binary as whitespace-free base64', () => {
+  const mercury = byKind(read('mercury.gwf'), 'node').filter((node) => node.content.kind !== 'empty');
+  assert.equal(mercury.length, 8);
+  assert.ok(mercury.every((node) => node.content.kind === 'string' && node.content.mimeType === 'content/term'));
+  assert.ok(mercury.some((node) => node.content.data === '2439.7'));
+
+  const test1 = byKind(read('test1.gwf'), 'node');
+  const [image] = test1.filter((node) => node.content.kind === 'data');
+  assert.ok(image);
+  assert.equal(image.content.mimeType, 'image/jpeg');
+  // The file stores the base64 in lines; a reader must glue the lines back together.
+  assert.match(image.content.data, /^[A-Za-z0-9+/]+=*$/);
+  assert.ok(image.content.data.startsWith('/9j/4AAQSkZJRg'));
+  assert.ok(
+    test1.some((node) => node.content.data.includes('<b><i>A, B, C</i></b>')),
+    'rich text is kept as is',
+  );
+});
+
+test('legacy type spellings are normalised exactly the way KBE normalises them', () => {
+  const document = read('test2.gwf');
+  const nodeTypes = new Set(byKind(document, 'node').map((node) => node.type));
+  assert.ok(nodeTypes.has('node/-/not_define'));
+  assert.ok(nodeTypes.has('node/var/general'));
+  assert.ok(nodeTypes.has('node/const/group')); // written as node/const/atom
+  assert.ok(nodeTypes.has('node/const/tuple')); // written as node/meta/asymmetry and node/var/asymmetry
+  assert.ok([...nodeTypes].every((type) => !type.includes('/meta/')));
+
+  const pairTypes = new Set(byKind(document, 'pair').map((pair) => pair.type));
+  for (const type of [
+    'pair/-/-/-/orient/accessory',
+    'pair/-/-/-/noorient',
+    'pair/-/-/-/orient',
+    'pair/const/-/-/noorient',
+    'pair/var/-/-/orient',
+    'pair/const/neg/temp/orient/accessory',
+  ]) {
+    assert.ok(pairTypes.has(type as typeof pairTypes extends Set<infer T> ? T : never), type);
+  }
+});

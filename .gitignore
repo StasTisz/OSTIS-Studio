@@ -1,0 +1,35 @@
+node_modules/
+dist/
+coverage/
+
+# Re-creatable external clones
+standards/ostis-standard/
+references/
+
+# Internal docs, plans, backups, and personal study materials
+AGENTS.md
+IDEA.md
+plans/
+backups/
+*.tar.gz
+.zwork/
+*.ogg
+Учебное пособие по МОИС.pdf
+
+# Local environment & IDE files
+.env
+.env.*
+.vscode/
+.idea/
+
+# Android / Capacitor build output
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+
+.DS_Store
+*.log

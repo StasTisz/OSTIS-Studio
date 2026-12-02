@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { resolveDocumentForScs } from '../src/serialization/scs/resolve.ts';
+
+const SQUARE = [
+  { x: -10, y: -10 },
+  { x: 110, y: -10 },
+  { x: 110, y: 90 },
+  { x: -10, y: 90 },
+];
+
+const ARC = 'pair/const/pos/perm/orient/accessory';
+const EDGE = 'pair/const/-/-/orient';
+
+test('a pair endpoint on a bus resolves to the owner node', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const bus = createBus(doc, {
+    ownerId: a.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  });
+  const pair = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+  const record = resolved.pairs.get(pair.id);
+  assert.ok(record);
+  assert.equal(record.beginTargetId, a.id, 'the bus disappears, the edge starts at its owner');
+  assert.equal(record.endTargetId, b.id);
+  assert.equal(record.connector, '->');
+  assert.equal(record.alias, undefined, 'not referenced by another pair and no idtf');
+  assert.deepEqual([...resolved.scopes.keys()], [NO_PARENT]);
+  assert.deepEqual(resolved.scopes.get(NO_PARENT)?.pairsAfterContours, [pair.id]);
+});
+
+test('a bus with a broken owner produces a warning and kills the pairs on it', () => {
+  const doc = createDocument();
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const bus = createBus(doc, {
+    ownerId: '999',
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ],
+  });
+  const pair = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.match(resolved.warnings.join('\n'), new RegExp(`Bus "${bus.id}": owner "999"`));
+  assert.match(
+    resolved.warnings.join('\n'),
+    new RegExp(`Pair "${pair.id}": unresolved begin/end "${bus.id}", skipped`),
+  );
+  assert.equal(resolved.pairs.size, 0);
+});
+
+test('naming: cyrillic gets a generated id, reserved and constancy-conflicting names warn', () => {
+  const doc = createDocument();
+  createNode(doc, { type: 'node/const/general', idtf: 'Марс' }); // 1
+  createNode(doc, { type: 'node/const/general' }); // 2
+  const varPrefixed = createNode(doc, { type: 'node/const/general', idtf: '_x' }); // 3
+  const reserved = createNode(doc, { type: 'node/const/general', idtf: 'sc_node' }); // 4
+  const taken = createNode(doc, { type: 'node/const/general', idtf: '..node_1' }); // 5
+  const afterTaken = createNode(doc, { type: 'node/const/general' }); // 6
+  const validVar = createNode(doc, { type: 'node/var/general', idtf: '_v1' }); // 7
+
+  const resolved = resolveDocumentForScs(doc);
+  // All valid user idtfs are reserved upfront, so the allocator skips '..node_1' even for
+  // the first node — the plan reserves the whole set before allocating anything.
+  assert.deepEqual(
+    [...resolved.nodes.values()].map((node) => [node.scsId, node.mainIdtf ?? null, node.constancy]),
+    [
+      ['..node_2', 'Марс', 'const'],
+      ['..node_3', null, 'const'],
+      ['..node_4', '_x', 'const'],
+      ['..node_5', 'sc_node', 'const'],
+      ['..node_1', null, 'const'],
+      ['..node_6', null, 'const'],
+      ['_v1', null, 'var'],
+    ],
+    'the allocator skips every name taken by a user identifier',
+  );
+
+  const joined = resolved.warnings.join('\n');
+  assert.doesNotMatch(joined, /Марс/, 'a cyrillic idtf is not a warning, it goes to nrel_main_idtf');
+  assert.match(joined, new RegExp(`Node "${varPrefixed.id}": idtf "_x" .*contradicts the node constancy`));
+  assert.match(joined, new RegExp(`Node "${reserved.id}": idtf "sc_node" is a reserved keynode`));
+  assert.equal(resolved.nodes.get(taken.id)?.scsId, '..node_1');
+  assert.equal(resolved.nodes.get(afterTaken.id)?.scsId, '..node_6');
+  assert.equal(resolved.nodes.get(validVar.id)?.mainIdtf, undefined);
+});
+
+test('pairs on pairs, added in reverse order, are topologically sorted', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  // Document order: third, second, first — each references its predecessor by id.
+  const third = createPair(doc, { type: EDGE, beginId: 'pending-2', endId: b.id });
+  const second = createPair(doc, { type: EDGE, beginId: 'pending-1', endId: b.id });
+  const first = createPair(doc, { type: EDGE, beginId: a.id, endId: b.id });
+  third.beginId = second.id;
+  second.beginId = first.id;
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+  const plan = resolved.scopes.get(NO_PARENT);
+  assert.ok(plan);
+  assert.deepEqual(plan.pairsAfterContours, [first.id, second.id, third.id], 'global topological order');
+  assert.deepEqual(plan.pairsBeforeContours, []);
+  assert.equal(
+    resolved.pairs.get(first.id)?.alias,
+    '@pair_2',
+    'alias numbers go in document order: third, second, first',
+  );
+  assert.equal(resolved.pairs.get(second.id)?.alias, '@pair_1');
+  assert.equal(resolved.pairs.get(third.id)?.alias, undefined, 'referenced by nobody');
+});
+
+test('a pair cycle does not hang and both pairs are skipped with warnings', () => {
+  const doc = createDocument();
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const first = createPair(doc, { type: EDGE, beginId: 'pending-2', endId: b.id });
+  const second = createPair(doc, { type: EDGE, beginId: 'pending-1', endId: b.id });
+  first.beginId = second.id;
+  second.beginId = first.id;
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.equal(resolved.pairs.size, 0);
+  const cyclic = resolved.warnings.filter((warning) => /cyclic pair reference, skipped/.test(warning));
+  assert.equal(cyclic.length, 2);
+  assert.match(cyclic[0] ?? '', new RegExp(`Pair "${first.id}"`));
+  assert.match(cyclic[1] ?? '', new RegExp(`Pair "${second.id}"`));
+});
+
+test('a pair referencing a skipped pair is dropped too', () => {
+  const doc = createDocument();
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const bus = createBus(doc, {
+    ownerId: '404',
+    points: [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+    ],
+  });
+  const broken = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
+  const dependent = createPair(doc, { type: EDGE, beginId: broken.id, endId: b.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.equal(resolved.pairs.size, 0);
+  assert.match(resolved.warnings.join('\n'), new RegExp(`Pair "${dependent.id}": references skipped pair`));
+});
+
+test('a dangling parent reference moves the element to the top level with a warning', () => {
+  const doc = createDocument();
+  const node = createNode(doc, { type: 'node/const/general', idtf: 'n', parentId: '999' });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.equal(resolved.nodes.get(node.id)?.scopeId, NO_PARENT);
+  assert.match(
+    resolved.warnings.join('\n'),
+    new RegExp(`Element "${node.id}": missing parent contour "999", moved to top level`),
+  );
+});
+
+test('a contour cycle is broken and its contours move to the top level', () => {
+  const doc = createDocument();
+  const first = createContour(doc, { points: SQUARE });
+  const second = createContour(doc, { points: SQUARE });
+  first.parentId = second.id;
+  second.parentId = first.id;
+  const inside = createNode(doc, { type: 'node/const/general', idtf: 'n', parentId: first.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  const joined = resolved.warnings.join('\n');
+  assert.match(joined, new RegExp(`Contour "${first.id}": parent cycle broken, moved to top level`));
+  assert.match(joined, new RegExp(`Contour "${second.id}": parent cycle broken, moved to top level`));
+  assert.equal(resolved.contours.get(first.id)?.scopeId, NO_PARENT);
+  assert.equal(resolved.contours.get(second.id)?.scopeId, NO_PARENT);
+  assert.equal(
+    resolved.nodes.get(inside.id)?.scopeId,
+    first.id,
+    'children stay in the contour, only its own parent link was broken',
+  );
+  assert.deepEqual([...resolved.scopes.keys()].sort(), [NO_PARENT, first.id, second.id].sort());
+});
+
+test('a pair of an outer scope used inside a child contour is emitted before the contours', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const contour = createContour(doc, { points: SQUARE });
+  const b = createNode(doc, { type: 'node/const/general', idtf: 'b', parentId: contour.id });
+  const outer = createPair(doc, { type: EDGE, beginId: a.id, endId: b.id, idtf: 'link' });
+  const inner = createPair(doc, { type: EDGE, beginId: outer.id, endId: b.id, parentId: contour.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+  assert.equal(resolved.pairs.get(outer.id)?.alias, '@pair_1', 'referenced from inside the contour');
+  assert.equal(resolved.pairs.get(outer.id)?.mainIdtf, 'link');
+
+  const top = resolved.scopes.get(NO_PARENT);
+  assert.ok(top);
+  assert.deepEqual(top.pairsBeforeContours, [outer.id], 'the outer pair is declared before the contour block');
+  assert.deepEqual(top.pairsAfterContours, []);
+  assert.deepEqual(top.nodeIds, [a.id]);
+
+  const inside = resolved.scopes.get(contour.id);
+  assert.ok(inside);
+  assert.deepEqual(inside.nodeIds, [b.id]);
+  assert.deepEqual(inside.pairsAfterContours, [inner.id]);
+  assert.equal(resolved.pairs.get(inner.id)?.scopeId, contour.id);
+});
+
+test('contours get allocated or user names; a scope exists for every contour', () => {
+  const doc = createDocument();
+  const named = createContour(doc, { points: SQUARE, idtf: 'box' });
+  const cyrillic = createContour(doc, { points: SQUARE, idtf: 'Коробка' });
+  const reserved = createContour(doc, { points: SQUARE, idtf: 'sc_node' });
+  const varPrefixed = createContour(doc, { points: SQUARE, idtf: '_box' });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.equal(resolved.contours.get(named.id)?.scsId, 'box');
+  assert.equal(resolved.contours.get(named.id)?.mainIdtf, undefined);
+  assert.deepEqual(
+    [resolved.contours.get(cyrillic.id)?.scsId, resolved.contours.get(cyrillic.id)?.mainIdtf],
+    ['..contour_1', 'Коробка'],
+  );
+  assert.deepEqual(
+    [resolved.contours.get(reserved.id)?.scsId, resolved.contours.get(reserved.id)?.mainIdtf],
+    ['..contour_2', 'sc_node'],
+  );
+  assert.deepEqual(
+    [resolved.contours.get(varPrefixed.id)?.scsId, resolved.contours.get(varPrefixed.id)?.mainIdtf],
+    ['..contour_3', '_box'],
+  );
+  assert.equal(resolved.scopes.size, 5, 'top level plus one scope per contour');
+  assert.ok(resolved.scopes.has(NO_PARENT));
+  assert.ok(
+    resolved.scopes.has(named.id) &&
+      resolved.scopes.has(cyrillic.id) &&
+      resolved.scopes.has(reserved.id) &&
+      resolved.scopes.has(varPrefixed.id),
+  );
+
+  const joined = resolved.warnings.join('\n');
+  assert.doesNotMatch(joined, /Коробка/);
+  assert.match(joined, new RegExp(`Contour "${reserved.id}": idtf "sc_node" is a reserved keynode`));
+  assert.match(
+    joined,
+    new RegExp(`Contour "${varPrefixed.id}": idtf "_box" has a "_" prefix that contradicts contour constancy`),
+  );
+});
+
+test('sibling contours are ordered so that the contour declaring a referenced pair comes first', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  // Document order: consumer first, provider second — the provider must be emitted first.
+  const consumer = createContour(doc, { points: SQUARE });
+  const provider = createContour(doc, { points: SQUARE });
+  const source = createNode(doc, { type: 'node/const/general', idtf: 'src', parentId: provider.id });
+  const target = createNode(doc, { type: 'node/const/general', idtf: 'tgt', parentId: consumer.id });
+  const declared = createPair(doc, {
+    type: EDGE,
+    beginId: a.id,
+    endId: source.id,
+    idtf: 'link',
+    parentId: provider.id,
+  });
+  const using = createPair(doc, { type: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+
+  const top = resolved.scopes.get(NO_PARENT);
+  assert.ok(top);
+  assert.deepEqual(top.contourIds, [provider.id, consumer.id], 'reordered: the provider contour is emitted first');
+  assert.deepEqual(resolved.scopes.get(provider.id)?.pairsAfterContours, [declared.id]);
+  assert.deepEqual(resolved.scopes.get(consumer.id)?.pairsAfterContours, [using.id]);
+});
+
+test('nested sibling contours are ordered via LCA when an inner child declares a referenced pair', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const consumer = createContour(doc, { points: SQUARE });
+  const provider = createContour(doc, { points: SQUARE });
+  const subProvider = createContour(doc, { points: SQUARE, parentId: provider.id });
+  const source = createNode(doc, { type: 'node/const/general', idtf: 'src', parentId: subProvider.id });
+  const target = createNode(doc, { type: 'node/const/general', idtf: 'tgt', parentId: consumer.id });
+  const declared = createPair(doc, {
+    type: EDGE,
+    beginId: a.id,
+    endId: source.id,
+    idtf: 'link',
+    parentId: subProvider.id,
+  });
+  const using = createPair(doc, { type: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+  const top = resolved.scopes.get(NO_PARENT);
+  assert.ok(top);
+  assert.deepEqual(top.contourIds, [provider.id, consumer.id]);
+  assert.deepEqual(resolved.scopes.get(subProvider.id)?.pairsAfterContours, [declared.id]);
+  assert.deepEqual(resolved.scopes.get(consumer.id)?.pairsAfterContours, [using.id]);
+});
+
+test('sibling contours referencing each other as pair endpoints do not trigger circular contour warnings', () => {
+  const doc = createDocument();
+  const c1 = createContour(doc, { points: SQUARE, idtf: 'c1' });
+  const c2 = createContour(doc, { points: SQUARE, idtf: 'c2' });
+  const n1 = createNode(doc, { type: 'node/const/general', idtf: 'n1', parentId: c1.id });
+  const n2 = createNode(doc, { type: 'node/const/general', idtf: 'n2', parentId: c2.id });
+  createPair(doc, { type: EDGE, beginId: n1.id, endId: c2.id, parentId: c1.id });
+  createPair(doc, { type: EDGE, beginId: n2.id, endId: c1.id, parentId: c2.id });
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.deepEqual(resolved.warnings, []);
+  assert.deepEqual(resolved.scopes.get(NO_PARENT)?.contourIds, [c1.id, c2.id]);
+});

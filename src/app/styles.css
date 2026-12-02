@@ -1,0 +1,829 @@
+:root {
+  color-scheme: light;
+  --bg: #faf9f5;
+  --chrome: #f3f2f0;
+  --panel: #f7f6f3;
+  --panel-header: #ecebe7;
+  --input-bg: #ffffff;
+  --border: #d4d3ce;
+  --border-strong: #b8b6af;
+  --text: #1c1e21;
+  --muted: #5f6368;
+  --accent: #0f6cbd;
+  --accent-hover: #115ea3;
+  --accent-soft: rgba(15, 108, 189, 0.11);
+  --danger: #c4314b;
+  --shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #212830;
+  --chrome: #2b313a;
+  --panel: #252a32;
+  --panel-header: #1f242b;
+  --input-bg: #1a1f26;
+  --border: #3c4450;
+  --border-strong: #4d5766;
+  --text: #e6edf3;
+  --muted: #8b98a8;
+  --accent: #3898ff;
+  --accent-hover: #58a6ff;
+  --accent-soft: rgba(56, 152, 255, 0.16);
+  --danger: #f87171;
+  --shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-size: 12px;
+  user-select: none;
+}
+
+button,
+select {
+  font: inherit;
+  color: var(--text);
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* Office-inspired clean top bar */
+.cad-topbar {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: env(safe-area-inset-top) max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left));
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 30;
+}
+
+.cad-top-left,
+.cad-top-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.office-file-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 2px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.office-file-btn:hover,
+.office-file-btn.active {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+[data-theme='dark'] .office-file-btn {
+  color: #0b1117;
+}
+
+.cad-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.cad-doc-tab {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--input-bg);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cad-icon-btn {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.cad-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+}
+
+.cad-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cad-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.cad-count {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='dark'] .cad-count {
+  color: #0b1117;
+  font-weight: 700;
+}
+
+.bar-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+/* Menus */
+.menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 256px;
+  padding: 4px;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 45;
+}
+
+.menu-popover.right {
+  left: auto;
+  right: 0;
+  width: 284px;
+}
+
+.menu-doc-title {
+  padding: 5px 8px;
+  background: var(--panel-header);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.menu-item:hover {
+  background: var(--accent-soft);
+  border-color: var(--border);
+}
+
+.menu-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.menu-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.menu-segment-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.seg-group {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+.seg-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.seg-btn:last-child {
+  border-right: none;
+}
+
+.seg-btn:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+[data-theme='dark'] .seg-btn.active {
+  color: #0b1117;
+}
+
+.menu-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.menu-field .bar-select {
+  width: 100%;
+}
+
+.menu-stats {
+  padding: 5px 8px 2px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.menu-hint {
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* Main Workspace */
+.cad-workspace {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  overflow: hidden;
+}
+
+.scg-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+/* Left CAD Tool Dock */
+.cad-dock-wrap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: env(safe-area-inset-left);
+  display: flex;
+  align-items: flex-start;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.cad-tool-dock {
+  height: 100%;
+  width: 44px;
+  padding: 4px 3px;
+  background: var(--chrome);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: auto;
+}
+
+.cad-tool-btn {
+  position: relative;
+  width: 37px;
+  height: 37px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cad-tool-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+}
+
+.cad-tool-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--accent);
+}
+
+.tool-hotkey {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  opacity: 0.6;
+}
+
+/* Contextual CAD Sub-Palette (compact, 30% smaller glyphs) */
+.type-palette {
+  margin: 4px 0 0 4px;
+  width: 184px;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+
+.cad-palette-header {
+  padding: 5px 8px;
+  background: var(--panel-header);
+  border-bottom: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.palette-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 6px;
+}
+
+.palette-grid.pairs {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.glyph-btn {
+  padding: 4px 2px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 9.5px;
+}
+
+.glyph-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.glyph-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.scg-glyph {
+  display: block;
+}
+
+/* Right Docked Properties / SCs Panel + Resize Handle */
+.side-panel {
+  position: absolute;
+  top: 0;
+  right: env(safe-area-inset-right);
+  bottom: env(safe-area-inset-bottom);
+  width: 340px;
+  min-width: 260px;
+  max-width: calc(100vw - 44px);
+  background: var(--panel);
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  z-index: 25;
+  overflow: visible;
+}
+
+.panel-resizer {
+  position: absolute;
+  left: -8px;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 32;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.panel-resizer::after {
+  content: '';
+  width: 3px;
+  height: 40px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  opacity: 0.75;
+  transition:
+    background 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.panel-resizer:hover::after,
+.panel-resizer.active::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px;
+  background: var(--panel-header);
+  border-bottom: 1px solid var(--border);
+}
+
+.tab-group {
+  display: flex;
+  gap: 2px;
+}
+
+.tab-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tab-btn.active {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--accent);
+}
+
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--border);
+}
+
+.panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.empty-state {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.inspector-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+
+.muted {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.primary-btn,
+.secondary-btn,
+.danger-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.primary-btn {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+[data-theme='dark'] .primary-btn {
+  color: #0b1117;
+}
+
+.secondary-btn {
+  background: var(--input-bg);
+}
+
+.danger-btn {
+  background: transparent;
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.scs-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scs-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.scs-actions > button {
+  flex: 1;
+}
+
+.warnings-box {
+  padding: 6px 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.12);
+  font-size: 11.5px;
+}
+
+.warnings-box ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.scs-code {
+  margin: 0;
+  padding: 8px;
+  border-radius: 2px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+  user-select: text;
+}
+
+/* CAD HUD Readout (non-blocking corner telemetry) */
+.cad-hud {
+  position: absolute;
+  right: max(10px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  display: flex;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* Dynamic Input (AutoCAD-style inline name field) */
+.quick-idtf {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 248px;
+  padding: 4px;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow);
+  z-index: 35;
+}
+
+.quick-idtf input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  user-select: text;
+}
+
+.quick-idtf input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.quick-ok {
+  width: 30px;
+  height: 30px;
+  border-radius: 2px;
+  border: none;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 14px;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme='dark'] .quick-ok {
+  color: #0b1117;
+}
+
+.toast {
+  position: absolute;
+  bottom: max(28px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  z-index: 35;
+}
+
+@media (max-width: 680px) {
+  .cad-doc-tab {
+    display: none;
+  }
+}
