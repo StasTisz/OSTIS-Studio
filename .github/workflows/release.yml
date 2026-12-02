@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Web Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification
+        run: npm run check
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Package release archives
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/ostis-studio-web-${GITHUB_REF_NAME}.tar.gz" -C dist .
+          (cd dist && zip -qr "../release-assets/ostis-studio-web-${GITHUB_REF_NAME}.zip" .)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

@@ -5,6 +5,18 @@
 <h1 align="center">OSTIS Studio</h1>
 
 <p align="center">
+  <a href="https://github.com/StasTisz/OSTIS-Studio/actions/workflows/ci.yml">
+    <img src="https://github.com/StasTisz/OSTIS-Studio/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
+  </a>
+  <a href="https://github.com/StasTisz/OSTIS-Studio/actions/workflows/deploy-pages.yml">
+    <img src="https://github.com/StasTisz/OSTIS-Studio/actions/workflows/deploy-pages.yml/badge.svg?branch=main" alt="Deploy to GitHub Pages" />
+  </a>
+  <a href="https://stastisz.github.io/OSTIS-Studio/">
+    <img src="https://img.shields.io/badge/Web%20Demo-GitHub%20Pages-7c5cff" alt="Live Web Demo" />
+  </a>
+</p>
+
+<p align="center">
   Кросс-платформенная среда разработки (IDE) и современный интерфейс для работы со всеми формами представления <strong>SC-кода</strong> (<strong>SCg</strong>, <strong>SCs</strong>, <strong>SCn</strong>) поверх ядра экосистемы <a href="https://github.com/ostis-ai"><strong>ostis-ai</strong></a> (<strong>OSTIS 0.10+</strong>)
 </p>
 
@@ -68,7 +80,9 @@
 
 ## Быстрый старт
 
-Требуется **Node.js >= 22.18**.
+Веб-сборка автономного редактора доступна онлайн: [stastisz.github.io/OSTIS-Studio](https://stastisz.github.io/OSTIS-Studio/).
+
+Для локального запуска требуется **Node.js >= 22.18**.
 
 ```bash
 npm install
@@ -79,14 +93,15 @@ npm run dev
 
 ### Основные команды
 
-| Команда             | Назначение                                                        |
-| :------------------ | :---------------------------------------------------------------- |
-| `npm run dev`       | Запуск локального dev-сервера (Vite)                              |
-| `npm run build`     | Проверка типов приложения и production-сборка в `dist/`           |
-| `npm test`          | Запуск всех headless-тестов (unit и golden) через `node --test`   |
-| `npm run typecheck` | Проверка TypeScript для `core`, `tests` и `app`                   |
-| `npm run lint`      | Проверка кода ESLint                                              |
-| `npm run check`     | Полный прогон: `typecheck` + `lint` + `format:check` + `npm test` |
+| Команда               | Назначение                                                          |
+| :-------------------- | :------------------------------------------------------------------ |
+| `npm run dev`         | Запуск локального dev-сервера (Vite)                                |
+| `npm run build`       | Проверка типов приложения и production-сборка в `dist/`             |
+| `npm run build:pages` | Сборка статического бандла с `base=/OSTIS-Studio/` для GitHub Pages |
+| `npm test`            | Запуск всех headless-тестов (unit и golden) через `node --test`     |
+| `npm run typecheck`   | Проверка TypeScript для `core`, `tests` и `app`                     |
+| `npm run lint`        | Проверка кода ESLint                                                |
+| `npm run check`       | Полный прогон: `typecheck` + `lint` + `format:check` + `npm test`   |
 
 ## Структура репозитория
 

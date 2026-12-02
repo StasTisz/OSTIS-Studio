@@ -9,6 +9,7 @@ references/
 # Internal docs, plans, backups, and personal study materials
 AGENTS.md
 IDEA.md
+ROADMAP.md
 plans/
 backups/
 *.tar.gz
