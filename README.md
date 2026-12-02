@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.jpg" alt="OSTIS Studio" width="220" />
+  <img src="assets/logo.png" alt="OSTIS Studio" width="190" />
 </p>
 
 <h1 align="center">OSTIS Studio</h1>
