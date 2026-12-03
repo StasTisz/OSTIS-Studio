@@ -14,7 +14,7 @@ import { readScs } from '../serialization/scs/read.ts';
 import { writeScs } from '../serialization/scs/write.ts';
 import { layoutScgDocument } from '../rendering/layout/index.ts';
 import { UTF_8 } from '../serialization/text/encoding.ts';
-import { BUILTIN_SAMPLES, fetchSampleBytes } from './samples.ts';
+import { BUILTIN_SAMPLES, fetchSampleBytes, type BuiltinSample } from './samples.ts';
 
 function triggerDownload(bytes: Uint8Array | string, fileName: string, mimeType: string): void {
   const payload = typeof bytes === 'string' ? bytes : new Uint8Array(bytes);
@@ -42,13 +42,24 @@ export interface DocumentIO {
   readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
+function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
+  if (sample.format === 'scs') {
+    const result = readScs(UTF_8.decode(bytes));
+    layoutScgDocument(result.document);
+    return { document: result.document, warnings: result.warnings, encoding: 'utf-8' as ByteEncodingName };
+  }
+  const result = readGwf(bytes);
+  return { document: result.document, warnings: result.warnings, encoding: result.document.encoding };
+}
+
 export function useDocumentIO(controller: EditorController, showToast: (message: string) => void): DocumentIO {
-  const [docName, setDocName] = useState('sun_system.gwf');
-  const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('windows-1251');
-  const [selectedSampleId, setSelectedSampleId] = useState('sun_system');
+  const initialSample = BUILTIN_SAMPLES[0];
+  const [docName, setDocName] = useState(initialSample?.fileName ?? 'solar_system.gwf');
+  const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('utf-8');
+  const [selectedSampleId, setSelectedSampleId] = useState(initialSample?.id ?? 'solar_system');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Auto-open the Solar System sample on startup so the canvas starts with real SCg content.
+  // Auto-open the canonical Solar System sample on startup so the canvas starts with valid OSTIS 0.10 SCg.
   useEffect(() => {
     const sample = BUILTIN_SAMPLES[0];
     if (sample === undefined) return;
@@ -56,10 +67,10 @@ export function useDocumentIO(controller: EditorController, showToast: (message:
     void fetchSampleBytes(sample.url)
       .then((bytes) => {
         if (cancelled) return;
-        const { document: loaded } = readGwf(bytes);
-        controller.loadDocument(loaded, true);
+        const parsed = parseSample(sample, bytes);
+        controller.loadDocument(parsed.document, true);
         setDocName(sample.fileName);
-        setSaveEncoding(loaded.encoding);
+        setSaveEncoding(parsed.encoding);
       })
       .catch(() => {
         // Keep the empty document if the sample fetch fails.
@@ -103,12 +114,22 @@ export function useDocumentIO(controller: EditorController, showToast: (message:
       const sample = BUILTIN_SAMPLES.find((s) => s.id === sampleId);
       if (sample === undefined) return;
       try {
-        loadGwfBytes(await fetchSampleBytes(sample.url), sample.fileName);
+        const bytes = await fetchSampleBytes(sample.url);
+        const parsed = parseSample(sample, bytes);
+        controller.loadDocument(parsed.document, true);
+        setDocName(sample.fileName);
+        setSaveEncoding(parsed.encoding);
+        const verb = sample.format === 'scs' ? 'Импортирован' : 'Открыт';
+        showToast(
+          parsed.warnings.length > 0
+            ? `${verb} ${sample.fileName} (предупреждений: ${parsed.warnings.length})`
+            : `${verb} ${sample.fileName}`,
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Ошибка загрузки примера');
       }
     },
-    [loadGwfBytes, showToast],
+    [controller, showToast],
   );
 
   const openFile = useCallback(

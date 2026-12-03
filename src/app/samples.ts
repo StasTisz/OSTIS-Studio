@@ -1,22 +1,53 @@
-import sunSystemUrl from '../../standards/gwf-samples/sun_system.gwf?url';
-import sunPlanetsUrl from '../../standards/gwf-samples/sun_planets.gwf?url';
-import mercuryUrl from '../../standards/gwf-samples/mercury.gwf?url';
-import venusUrl from '../../standards/gwf-samples/venus.gwf?url';
-import test2Url from '../../standards/gwf-samples/test2.gwf?url';
+import solarSystemUrl from './samples/solar_system.gwf?url';
+import subjectDomainUrl from './samples/subject_domain_astronomy.scs?url';
+import universityBsuirUrl from './samples/university_bsuir.scs?url';
+import searchTemplateUrl from './samples/search_template.scs?url';
+import scgAlphabetUrl from './samples/scg_alphabet_010.gwf?url';
 
 export interface BuiltinSample {
   readonly id: string;
   readonly label: string;
   readonly fileName: string;
+  readonly format: 'gwf' | 'scs';
   readonly url: string;
 }
 
 export const BUILTIN_SAMPLES: readonly BuiltinSample[] = [
-  { id: 'sun_system', label: 'Солнечная система', fileName: 'sun_system.gwf', url: sunSystemUrl },
-  { id: 'sun_planets', label: 'Планеты Солнечной системы', fileName: 'sun_planets.gwf', url: sunPlanetsUrl },
-  { id: 'mercury', label: 'Меркурий', fileName: 'mercury.gwf', url: mercuryUrl },
-  { id: 'venus', label: 'Венера', fileName: 'venus.gwf', url: venusUrl },
-  { id: 'test2', label: 'Все типы SCg (тест)', fileName: 'test2.gwf', url: test2Url },
+  {
+    id: 'solar_system',
+    label: 'Солнечная система (OSTIS 0.10)',
+    fileName: 'solar_system.gwf',
+    format: 'gwf',
+    url: solarSystemUrl,
+  },
+  {
+    id: 'subject_domain',
+    label: 'Предметная область (SCs → SCg)',
+    fileName: 'subject_domain_astronomy.scs',
+    format: 'scs',
+    url: subjectDomainUrl,
+  },
+  {
+    id: 'university_bsuir',
+    label: 'Университет БГУИР (SCs → SCg)',
+    fileName: 'university_bsuir.scs',
+    format: 'scs',
+    url: universityBsuirUrl,
+  },
+  {
+    id: 'search_template',
+    label: 'Поисковый шаблон (ScTemplate)',
+    fileName: 'search_template.scs',
+    format: 'scs',
+    url: searchTemplateUrl,
+  },
+  {
+    id: 'scg_alphabet',
+    label: 'Алфавит SCg (OSTIS 0.10)',
+    fileName: 'scg_alphabet_010.gwf',
+    format: 'gwf',
+    url: scgAlphabetUrl,
+  },
 ];
 
 export async function fetchSampleBytes(url: string): Promise<Uint8Array> {

@@ -284,6 +284,7 @@ class IrDocumentBuilder {
     for (const [scopeIrId, names] of this.ir.declaredNamesInScope) {
       for (const name of names) {
         if (this.ir.namedContoursByScope.has(`${scopeIrId}\0${name}`) || this.ir.namedContoursAny.has(name)) continue;
+        if (this.shouldCloneAttr(scopeIrId, name) || this.shouldCloneLinkTag(scopeIrId, name)) continue;
         this.getOrCreateSymbolNode(scopeIrId, name, false);
       }
     }

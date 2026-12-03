@@ -139,10 +139,10 @@ export function TopBar(props: TopBarProps) {
                 </select>
               </label>
               <label className="menu-field">
-                <span>Примеры GWF</span>
+                <span>Примеры</span>
                 <select
                   className="bar-select"
-                  aria-label="Примеры GWF"
+                  aria-label="Примеры"
                   value={io.selectedSampleId}
                   onChange={(e) => {
                     void io.loadSample(e.target.value);
