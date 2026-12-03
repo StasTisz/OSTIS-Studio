@@ -20,6 +20,11 @@
   Кросс-платформенная среда разработки (IDE) и современный интерфейс для работы со всеми формами представления <strong>SC-кода</strong> (<strong>SCg</strong>, <strong>SCs</strong>, <strong>SCn</strong>) поверх ядра экосистемы <a href="https://github.com/ostis-ai"><strong>ostis-ai</strong></a> (<strong>OSTIS 0.10+</strong>)
 </p>
 
+<p align="center">
+  <strong>Онлайн-демо автономного редактора:</strong>
+  <a href="https://stastisz.github.io/OSTIS-Studio/">https://stastisz.github.io/OSTIS-Studio/</a>
+</p>
+
 ---
 
 ## О проекте
