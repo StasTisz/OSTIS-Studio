@@ -1,0 +1,14 @@
+# Dependency updates are managed manually on request (`open-pull-requests-limit: 0` disables automatic Dependabot PRs).
+version: 2
+updates:
+  - package-ecosystem: 'npm'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    open-pull-requests-limit: 0
