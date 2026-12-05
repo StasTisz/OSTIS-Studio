@@ -202,10 +202,24 @@ function runScBuilderForCase(runner, caseDir, scsFileName) {
   );
 }
 
-function hasBuilderFailure(result) {
-  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
+
+function stripAnsi(text) {
+  return text.replace(ANSI_ESCAPE_RE, '');
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasBuilderFailure(result, scsFileName) {
+  const combined = stripAnsi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
   if (result.status !== 0) return true;
-  return /ExceptionParseError|\[ERROR\]|Build failed|sc-builder.*Error:/i.test(combined);
+  if (/ExceptionParseError|\[ERROR\]|Build failed|sc-builder.*Error:/i.test(combined)) {
+    return true;
+  }
+  const okPattern = new RegExp(`\\[\\d+/\\d+\\]:[^\\n]*${escapeRegExp(scsFileName)}[^\\n]*-\\s*ok`, 'i');
+  return !okPattern.test(combined);
 }
 
 function writeSummary(results, skippedBuilderReason) {
@@ -286,7 +300,7 @@ function main() {
   const results = [];
   for (const c of cases) {
     const res = runScBuilderForCase(runner, c.caseDir, c.scsFileName);
-    const failed = hasBuilderFailure(res);
+    const failed = hasBuilderFailure(res, c.scsFileName);
     if (failed) {
       failures++;
       console.error(`  FAIL [${c.id}] (${c.source}) exit=${res.status}`);
@@ -297,6 +311,30 @@ function main() {
       console.log(`  PASS [${c.id}] (${c.lineCount} lines)`);
       results.push({ ...c, statusLabel: 'PASS' });
     }
+  }
+
+  // Negative self-test: verify sc-builder actually rejects invalid 0.10 SCs (never passes silently).
+  const negDir = resolve(TMP_ROOT, 'cases', '_negative-invalid-scs');
+  mkdirSync(negDir, { recursive: true });
+  writeFileSync(resolve(negDir, 'invalid.scs'), 'a -/> b;;\n', 'utf8');
+  const negRes = runScBuilderForCase(runner, negDir, 'invalid.scs');
+  if (!hasBuilderFailure(negRes, 'invalid.scs')) {
+    failures++;
+    console.error("  FAIL [negative-guard] sc-builder unexpectedly accepted invalid connector '-/>'!");
+    results.push({
+      id: 'negative-guard',
+      source: 'synthetic invalid SCs',
+      lineCount: 1,
+      statusLabel: 'FAILED',
+    });
+  } else {
+    console.log("  PASS [negative-guard] sc-builder rejected invalid connector '-/>'");
+    results.push({
+      id: 'negative-guard',
+      source: 'synthetic invalid SCs',
+      lineCount: 1,
+      statusLabel: 'PASS (rejected invalid SCs)',
+    });
   }
 
   writeSummary(results, null);
