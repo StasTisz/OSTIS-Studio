@@ -7,7 +7,7 @@
 import { NO_PARENT } from '../core/document.ts';
 import { topoSort } from '../core/graph.ts';
 import type { Point, ScgDocument, ScgElement, ScgNode, ScgPair } from '../core/model.ts';
-import { isNotDefineNodeAlias, isVarNodeAlias } from '../core/types.ts';
+import { isNotDefineNodeScType, isVarNodeScType } from '../core/types.ts';
 
 export const NODE_RADIUS = 10;
 export const NODE_VAR_HALF = 9;
@@ -204,10 +204,10 @@ export function crossNode(node: ScgNode, from: Point, linkBox?: LinkBox): Point 
     const box = linkBox ?? estimateLinkBox(node);
     return rayRectIntersection(node.pos, from, box.width / 2, box.height / 2);
   }
-  if (isNotDefineNodeAlias(node.type)) {
+  if (isNotDefineNodeScType(node.scType)) {
     return rayCircleIntersection(node.pos, from, NODE_NOT_DEFINE_RADIUS);
   }
-  if (isVarNodeAlias(node.type)) {
+  if (isVarNodeScType(node.scType)) {
     return rayRectIntersection(node.pos, from, NODE_VAR_HALF, NODE_VAR_HALF);
   }
   return rayCircleIntersection(node.pos, from, NODE_RADIUS);
@@ -575,7 +575,7 @@ export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
           expand(el.pos.x - box.width / 2, el.pos.y - box.height / 2);
           expand(el.pos.x + box.width / 2, el.pos.y + box.height / 2);
         } else {
-          const r = isNotDefineNodeAlias(el.type) ? NODE_NOT_DEFINE_RADIUS : NODE_RADIUS;
+          const r = isNotDefineNodeScType(el.scType) ? NODE_NOT_DEFINE_RADIUS : NODE_RADIUS;
           expand(el.pos.x - r, el.pos.y - r);
           expand(el.pos.x + r, el.pos.y + r);
         }

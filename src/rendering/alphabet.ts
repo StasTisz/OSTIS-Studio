@@ -6,12 +6,11 @@
 
 import type { Point, ScgBus, ScgContour, ScgNode, ScgPair, ScgText } from '../core/model.ts';
 import {
-  isNotDefineNodeAlias,
-  isVarNodeAlias,
-  parseNodeAlias,
-  parsePairAlias,
-  type NodeStruct,
-  type PairTypeAlias,
+  decomposeConnectorScType,
+  decomposeNodeScType,
+  isNotDefineNodeScType,
+  isVarNodeScType,
+  type ScNodeSemantic,
 } from '../core/types.ts';
 import type { Canvas2DContext } from './canvas.ts';
 import {
@@ -135,13 +134,9 @@ function traceRoundedRect(ctx: Canvas2DContext, x: number, y: number, w: number,
 
 /* ---------------------------------------------------------------- nodes */
 
-function parseNodeStruct(node: ScgNode): NodeStruct | 'not_define' {
-  return parseNodeAlias(node.type).struct;
-}
-
 function drawNodeInnerMark(
   ctx: Canvas2DContext,
-  struct: NodeStruct,
+  struct: ScNodeSemantic,
   color: string,
   extent: number,
   isVar: boolean,
@@ -161,7 +156,7 @@ function drawNodeInnerMark(
       ctx.lineTo(extent, 0);
       ctx.stroke();
       break;
-    case 'struct':
+    case 'structure':
       // sc-structure: center dot (•).
       ctx.beginPath();
       ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
@@ -177,7 +172,7 @@ function drawNodeInnerMark(
       ctx.lineTo(0, extent);
       ctx.stroke();
       break;
-    case 'relation':
+    case 'non_role':
       // non-role relation: diagonal cross (×).
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -187,7 +182,7 @@ function drawNodeInnerMark(
       ctx.lineTo(-extent, extent);
       ctx.stroke();
       break;
-    case 'group': {
+    case 'class': {
       // sc-class (sc_node_class): 3x3 hash grid (#) per MOIS p. 217.
       const offset = extent * 0.34;
       ctx.lineWidth = 1.5;
@@ -203,7 +198,7 @@ function drawNodeInnerMark(
       ctx.stroke();
       break;
     }
-    case 'abstract': {
+    case 'superclass': {
       // sc-class of sc-classes (sc_node_superclass): upward chevron (∧) per MOIS p. 217.
       ctx.lineWidth = 1.8;
       ctx.lineJoin = 'miter';
@@ -254,8 +249,8 @@ export function drawNode(
   ctx.save();
   ctx.translate(node.pos.x, node.pos.y);
 
-  const isNotDefine = isNotDefineNodeAlias(node.type);
-  const isVar = isVarNodeAlias(node.type);
+  const isNotDefine = isNotDefineNodeScType(node.scType);
+  const isVar = isVarNodeScType(node.scType);
 
   if (state.selected || state.hovered) {
     ctx.strokeStyle = state.selected ? theme.selectionColor : theme.hoverColor;
@@ -284,7 +279,7 @@ export function drawNode(
     return;
   }
 
-  const struct = parseNodeStruct(node);
+  const struct = decomposeNodeScType(node.scType).semantic;
   ctx.fillStyle = theme.nodeFill;
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.0;
@@ -297,14 +292,14 @@ export function drawNode(
     ctx.fill();
     ctx.stroke();
     ctx.clip();
-    if (struct !== 'not_define') drawNodeInnerMark(ctx, struct, color, h, true);
+    drawNodeInnerMark(ctx, struct, color, h, true);
   } else {
     ctx.beginPath();
     ctx.arc(0, 0, NODE_RADIUS, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.clip();
-    if (struct !== 'not_define') drawNodeInnerMark(ctx, struct, color, NODE_RADIUS, false);
+    drawNodeInnerMark(ctx, struct, color, NODE_RADIUS, false);
   }
 
   ctx.restore();
@@ -320,7 +315,7 @@ function drawLinkCard(
 ): void {
   const x = node.pos.x - box.width / 2;
   const y = node.pos.y - box.height / 2;
-  const isVar = isVarNodeAlias(node.type);
+  const isVar = isVarNodeScType(node.scType);
 
   ctx.save();
   if (state.selected || state.hovered) {
@@ -377,14 +372,21 @@ function drawArrowHead(ctx: Canvas2DContext, from: Point, tip: Point, color: str
 
 export function drawPairPolyline(
   ctx: Canvas2DContext,
-  type: PairTypeAlias,
+  scType: number,
   polyline: readonly Point[],
   color: string,
   theme: RenderTheme,
   state: ElementDrawState = {},
 ): void {
   if (polyline.length < 2) return;
-  const style = parsePairAlias(type);
+  const decomposed = decomposeConnectorScType(scType);
+  const style = {
+    accessory: decomposed.kind === 'membership_arc',
+    oriented: decomposed.kind !== 'common_edge',
+    constness: decomposed.constancy === 'unspecified' ? ('undef' as const) : decomposed.constancy,
+    sign: decomposed.positivity === 'unspecified' ? ('undef' as const) : decomposed.positivity,
+    temporal: decomposed.permanency === 'unspecified' ? ('undef' as const) : decomposed.permanency,
+  };
   const drawPts = polyline.map((p) => ({ x: p.x, y: p.y }));
 
   const lastIdx = drawPts.length - 1;
@@ -501,7 +503,7 @@ export function drawPair(
   state: ElementDrawState = {},
 ): void {
   const color = resolveElementColor(pair.shapeColor, theme);
-  drawPairPolyline(ctx, pair.type, polyline, color, theme, state);
+  drawPairPolyline(ctx, pair.scType, polyline, color, theme, state);
 }
 
 /* ------------------------------------------------------- bus & contour */

@@ -15,6 +15,7 @@ import {
   nextId,
   validateDocument,
 } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 
 const SQUARE = [
   { x: -10, y: -10 },
@@ -33,7 +34,7 @@ test('a new document is empty, GWF 2.0 in UTF-8', () => {
 
 test('new objects get counted-up ids and default style', () => {
   const document = createDocument();
-  const node = createNode(document, { type: 'node/const/general', idtf: 'узел', pos: { x: 5, y: 7 } });
+  const node = createNode(document, { scType: ScType.ConstNode.value, idtf: 'узел', pos: { x: 5, y: 7 } });
   const bus = createBus(document, {
     ownerId: node.id,
     points: [
@@ -41,7 +42,7 @@ test('new objects get counted-up ids and default style', () => {
       { x: 40, y: 7 },
     ],
   });
-  const pair = createPair(document, { type: 'pair/const/pos/perm/orient/accessory', beginId: bus.id, endId: node.id });
+  const pair = createPair(document, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: node.id });
   const contour = createContour(document, { points: SQUARE, idtf: 'контур' });
   assert.deepEqual([node.id, bus.id, pair.id, contour.id], ['1', '2', '3', '4']);
   assert.equal(nextId(document), '5');
@@ -54,7 +55,7 @@ test('new objects get counted-up ids and default style', () => {
     parentId: NO_PARENT,
     shapeColor: 0,
     text: { font: 'Arial', fontSize: 12 },
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     pos: { x: 5, y: 7 },
     content: { kind: 'empty', mimeType: '', fileName: '', visible: true, data: '' },
     idtfPos: 0,
@@ -66,7 +67,7 @@ test('new objects get counted-up ids and default style', () => {
 
 test('ids never collide with the pointer-like ids of loaded files', () => {
   const document = createDocument();
-  const loaded = createNode(document, { type: 'node/const/general' });
+  const loaded = createNode(document, { scType: ScType.ConstNode.value });
   loaded.id = '88678056';
   document.elements.clear();
   addElement(document, loaded);
@@ -75,21 +76,21 @@ test('ids never collide with the pointer-like ids of loaded files', () => {
 
 test('ids must be unique and "0" stays reserved', () => {
   const document = createDocument();
-  const node = createNode(document, { type: 'node/const/general' });
+  const node = createNode(document, { scType: ScType.ConstNode.value });
   assert.throws(() => addElement(document, node), /Duplicate element id "1"/);
   assert.throws(() => addElement(document, { ...node, id: '0' }), /reserved/);
 });
 
 test('shapes need their minimum number of points', () => {
   const document = createDocument();
-  const node = createNode(document, { type: 'node/const/general' });
+  const node = createNode(document, { scType: ScType.ConstNode.value });
   assert.throws(() => createBus(document, { ownerId: node.id, points: [{ x: 0, y: 0 }] }), /at least two points/);
   assert.throws(() => createContour(document, { points: SQUARE.slice(0, 2) }), /at least three points/);
 });
 
 test('bus points are copied, so later edits of the input do not move the bus', () => {
   const document = createDocument();
-  const node = createNode(document, { type: 'node/const/general' });
+  const node = createNode(document, { scType: ScType.ConstNode.value });
   const first = { x: 0, y: 0 };
   const bus = createBus(document, { ownerId: node.id, points: [first, { x: 10, y: 0 }] });
   first.x = 99;
@@ -98,8 +99,8 @@ test('bus points are copied, so later edits of the input do not move the bus', (
 
 test('queries: by kind, by contour, bus of a node', () => {
   const document = createDocument();
-  const a = createNode(document, { type: 'node/const/general' });
-  const b = createNode(document, { type: 'node/const/general' });
+  const a = createNode(document, { scType: ScType.ConstNode.value });
+  const b = createNode(document, { scType: ScType.ConstNode.value });
   const bus = createBus(document, {
     ownerId: a.id,
     points: [
@@ -108,9 +109,9 @@ test('queries: by kind, by contour, bus of a node', () => {
     ],
   });
   const contour = createContour(document, { points: SQUARE });
-  const inner = createNode(document, { type: 'node/const/general', parentId: contour.id });
+  const inner = createNode(document, { scType: ScType.ConstNode.value, parentId: contour.id });
   const pair = createPair(document, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: a.id,
     endId: inner.id,
     parentId: contour.id,
@@ -137,8 +138,8 @@ test('queries: by kind, by contour, bus of a node', () => {
 
 test('a clean document validates without issues', () => {
   const document = createDocument();
-  const a = createNode(document, { type: 'node/const/general' });
-  const b = createNode(document, { type: 'node/const/general' });
+  const a = createNode(document, { scType: ScType.ConstNode.value });
+  const b = createNode(document, { scType: ScType.ConstNode.value });
   const bus = createBus(document, {
     ownerId: a.id,
     points: [
@@ -148,19 +149,19 @@ test('a clean document validates without issues', () => {
   });
   const contour = createContour(document, { points: SQUARE });
   createPair(document, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: bus.id,
     endId: contour.id,
     parentId: contour.id,
   });
-  createPair(document, { type: 'pair/const/-/-/noorient', beginId: a.id, endId: b.id });
+  createPair(document, { scType: ScType.ConstCommonEdge.value, beginId: a.id, endId: b.id });
   assert.deepEqual(validateDocument(document), []);
 });
 
 test('validation names every broken reference and malformed shape', () => {
   const document = createDocument();
-  const a = createNode(document, { type: 'node/const/general' }); // 1
-  const b = createNode(document, { type: 'node/const/general' }); // 2
+  const a = createNode(document, { scType: ScType.ConstNode.value }); // 1
+  const b = createNode(document, { scType: ScType.ConstNode.value }); // 2
   const contour = createContour(document, { points: SQUARE }); // 3
   createBus(document, {
     ownerId: a.id,
@@ -170,8 +171,8 @@ test('validation names every broken reference and malformed shape', () => {
     ],
   }); // 4
 
-  createPair(document, { type: 'pair/const/-/-/orient', beginId: a.id, endId: '999' }); // 5: end is missing
-  createPair(document, { type: 'pair/const/-/-/orient', beginId: '888', endId: b.id }); // 6: begin is missing
+  createPair(document, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: '999' }); // 5: end is missing
+  createPair(document, { scType: ScType.ConstCommonArc.value, beginId: '888', endId: b.id }); // 6: begin is missing
   createBus(document, {
     ownerId: '777',
     points: [
@@ -193,8 +194,8 @@ test('validation names every broken reference and malformed shape', () => {
       { x: 1, y: 1 },
     ],
   }); // 9: a already has bus 4
-  createNode(document, { type: 'node/const/general', parentId: b.id }); // 10: parent is a node
-  createNode(document, { type: 'node/const/general', parentId: '666' }); // 11: parent is missing
+  createNode(document, { scType: ScType.ConstNode.value, parentId: b.id }); // 10: parent is a node
+  createNode(document, { scType: ScType.ConstNode.value, parentId: '666' }); // 11: parent is missing
   const tiny = createContour(document, { points: SQUARE }); // 12: fewer than three points
   tiny.points = [];
   const self = createContour(document, { points: SQUARE }); // 13: contains itself

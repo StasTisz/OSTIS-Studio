@@ -14,7 +14,7 @@
  */
 
 import { NO_PARENT } from '../../core/document.ts';
-import type { NodeStruct, PairTypeAlias } from '../../core/types.ts';
+import { ScType, type ScNodeSemantic } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
 import type { IrAttr, IrContour, IrRef, IrTriple, ScsIr } from './ir.ts';
 import type { Token, TokenKind } from './lexer.ts';
@@ -22,18 +22,18 @@ import { tokenizeScs } from './lexer.ts';
 import { mapScsConnectorToPair, mapScsKeynodeToNodeStruct, SCS_NODE_TYPE_KEYNODES } from './mapping.ts';
 
 /** Level-1 triples (`a | sc_main_arc | b`) name the connector by keynode; everything else is an arc. */
-function scsLevel1ConnectorToPair(prefix: string): PairTypeAlias {
+function scsLevel1ConnectorToScType(prefix: string): number {
   switch (prefix) {
     case 'sc_common_edge':
     case 'sc_edge':
     case 'sc_edge_ucommon':
-      return 'pair/const/-/-/noorient';
+      return ScType.ConstCommonEdge.value;
     case 'sc_common_arc':
     case 'sc_arc_common':
     case 'sc_edge_dcommon':
-      return 'pair/const/-/-/orient';
+      return ScType.ConstCommonArc.value;
     default:
-      return 'pair/const/pos/perm/orient/accessory';
+      return ScType.ConstPermPosArc.value;
   }
 }
 
@@ -52,10 +52,10 @@ export class ScsParser {
   private readonly namedContoursByScope = new Map<string, string>(); // `${scopeIrId}\0${name}` -> irContourId
   private readonly namedContoursAny = new Map<string, string>(); // name -> irContourId
   private readonly namedLinks = new Map<string, { data: string; isVar: boolean; url?: boolean }>();
-  private readonly declaredTypesByScope = new Map<string, NodeStruct>(); // `${scopeIrId}\0${name}` -> NodeStruct
-  private readonly declaredTypesAny = new Map<string, NodeStruct>(); // name -> NodeStruct
+  private readonly declaredTypesByScope = new Map<string, ScNodeSemantic>(); // `${scopeIrId}\0${name}` -> ScNodeSemantic
+  private readonly declaredTypesAny = new Map<string, ScNodeSemantic>(); // name -> ScNodeSemantic
   private readonly declaredNamesInScope = new Map<string, Set<string>>(); // scopeIrId -> Set<symbolName>
-  private readonly linkDeclaredStruct = new Map<string, NodeStruct>(); // linkKey -> NodeStruct
+  private readonly linkDeclaredStruct = new Map<string, ScNodeSemantic>(); // linkKey -> ScNodeSemantic
   private readonly triples: IrTriple[] = [];
 
   constructor(input: string) {
@@ -111,7 +111,7 @@ export class ScsParser {
 
   /* ------------------------------------------------------ semantic actions */
 
-  private recordDeclaredType(scopeIrId: string, name: string, struct: NodeStruct): void {
+  private recordDeclaredType(scopeIrId: string, name: string, struct: ScNodeSemantic): void {
     this.declaredTypesByScope.set(`${scopeIrId}\0${name}`, struct);
     if (!this.declaredTypesAny.has(name)) this.declaredTypesAny.set(name, struct);
     let set = this.declaredNamesInScope.get(scopeIrId);
@@ -128,19 +128,19 @@ export class ScsParser {
     connectorStr: string,
     rawDst: IrRef,
     attrs: readonly IrAttr[],
-    explicitType?: PairTypeAlias,
+    explicitScType?: number,
   ): IrRef {
-    let type: PairTypeAlias;
+    let scType: number;
     let reversed = false;
-    if (explicitType !== undefined) {
-      type = explicitType;
+    if (explicitScType !== undefined) {
+      scType = explicitScType;
     } else {
       const mapped = mapScsConnectorToPair(connectorStr);
       if (mapped === undefined) {
         throw new ScsParseError(`Unknown connector "${connectorStr}"`, this.peek().line, this.peek().column);
       }
       if (mapped.warning !== undefined) this.warnings.push(mapped.warning);
-      type = mapped.type;
+      scType = mapped.scType;
       reversed = mapped.reversed;
     }
 
@@ -150,7 +150,7 @@ export class ScsParser {
     // Collapse pure node type declarations (`sc_node_class -> x;;` or `x <- sc_node_class;;`)
     if (
       attrs.length === 0 &&
-      type === 'pair/const/pos/perm/orient/accessory' &&
+      scType === ScType.ConstPermPosArc.value &&
       effectiveSrc.kind === 'symbol' &&
       SCS_NODE_TYPE_KEYNODES.has(effectiveSrc.name)
     ) {
@@ -173,7 +173,7 @@ export class ScsParser {
       scopeIrId,
       src: effectiveSrc,
       dst: effectiveDst,
-      type,
+      scType,
       reversed,
       attrs,
       refKey: irId,
@@ -462,7 +462,7 @@ export class ScsParser {
       this.parseIdtfLvl1(scopeIrId);
       this.expect('PIPE');
       const dst = this.parseIdtfLvl1(scopeIrId);
-      this.emitTriple(scopeIrId, src, '->', dst, [], scsLevel1ConnectorToPair(connPrefix));
+      this.emitTriple(scopeIrId, src, '->', dst, [], scsLevel1ConnectorToScType(connPrefix));
       return;
     }
 

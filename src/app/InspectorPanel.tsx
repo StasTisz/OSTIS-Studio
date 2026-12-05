@@ -7,10 +7,10 @@ import {
   SetPairTypeCommand,
 } from '../core/commands.ts';
 import type { ScgContentKind } from '../core/model.ts';
-import { allNodeTypeAliases, allPairTypeAliases, type NodeTypeAlias, type PairTypeAlias } from '../core/types.ts';
+import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { writeScs } from '../serialization/scs/write.ts';
-import { NODE_TYPE_LABELS, PAIR_TYPE_LABELS } from './labels.ts';
+import { getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
 
 export type RightPanelTab = 'inspector' | 'scs';
 
@@ -192,14 +192,17 @@ export function InspectorPanel({
                   <label className="field">
                     <span>Тип SCg-узла</span>
                     <select
-                      value={selected.type}
+                      value={selected.scType}
                       onChange={(e) =>
-                        controller.executeCommand(new SetNodeTypeCommand(selected.id, e.target.value as NodeTypeAlias))
+                        controller.executeCommand(new SetNodeTypeCommand(selected.id, Number(e.target.value)))
                       }
                     >
-                      {allNodeTypeAliases().map((alias) => (
-                        <option key={alias} value={alias}>
-                          {NODE_TYPE_LABELS[alias]}
+                      {!CANONICAL_NODE_TYPES_010.includes(selected.scType) && (
+                        <option value={selected.scType}>{getNodeTypeLabel(selected.scType)}</option>
+                      )}
+                      {CANONICAL_NODE_TYPES_010.map((scType) => (
+                        <option key={scType} value={scType}>
+                          {getNodeTypeLabel(scType)}
                         </option>
                       ))}
                     </select>
@@ -271,14 +274,19 @@ export function InspectorPanel({
                   <label className="field">
                     <span>Тип SCg-пары / дуги</span>
                     <select
-                      value={selected.type}
+                      value={selected.scType}
                       onChange={(e) =>
-                        controller.executeCommand(new SetPairTypeCommand(selected.id, e.target.value as PairTypeAlias))
+                        controller.executeCommand(new SetPairTypeCommand(selected.id, Number(e.target.value)))
                       }
                     >
-                      {allPairTypeAliases().map((alias) => (
-                        <option key={alias} value={alias}>
-                          {PAIR_TYPE_LABELS[alias]}
+                      {!CANONICAL_PAIR_TYPES_010.includes(selected.scType) && (
+                        <option value={selected.scType}>
+                          {getPairTypeLabel(selected.scType, selected.legacyTemporalFuzzy)}
+                        </option>
+                      )}
+                      {CANONICAL_PAIR_TYPES_010.map((scType) => (
+                        <option key={scType} value={scType}>
+                          {getPairTypeLabel(scType)}
                         </option>
                       ))}
                     </select>

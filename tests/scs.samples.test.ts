@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 import { assertValidScs } from './helpers/scsCheck.ts';
@@ -88,7 +89,7 @@ test('test2.gwf: all 19 pair types are exported, and only the expected warnings 
   }
 
   const notDefineNodes = [...document.elements.values()].filter(
-    (element) => element.kind === 'node' && element.type === 'node/-/not_define',
+    (element) => element.kind === 'node' && element.scType === ScType.Node.value,
   ).length;
   assert.equal(result.warnings.filter((warning) => /temporal fuzzy arc/.test(warning)).length, 2);
   assert.equal(result.warnings.filter((warning) => /unspecified constancy/.test(warning)).length, notDefineNodes);

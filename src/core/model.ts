@@ -1,5 +1,3 @@
-import type { NodeTypeAlias, PairTypeAlias } from './types.ts';
-
 export interface Point {
   x: number;
   y: number;
@@ -43,23 +41,30 @@ interface ScgObjectBase {
    * attributes are prefixed with `content/`) so that saving never drops them.
    */
   extra?: Record<string, string>;
+  /** Optional `sc-memory` address assigned by `src/ostis/` during live server sync (Phase 2). */
+  scAddr?: number;
 }
 
-export type ScgContentKind = 'empty' | 'string' | 'int' | 'real' | 'data';
+export type ScgContentKind = 'empty' | 'string' | 'int' | 'real' | 'data' | 'url';
 
-/** Payload attached to a node (GWF `<content>`). */
+/** Payload attached to a node (GWF `<content>` or SCs `[...]` / `"..."`). */
 export interface ScgContent {
   kind: ScgContentKind;
   mimeType: string;
   fileName: string;
   visible: boolean;
-  /** Text payload (string/int/real) or base64 payload (data); empty for `empty`. */
+  /** Text payload (string/int/real/url) or base64 payload (data); empty for `empty`. */
   data: string;
 }
 
 export interface ScgNode extends ScgObjectBase {
   kind: 'node';
-  type: NodeTypeAlias;
+  /** Canonical 16-bit OSTIS 0.10 ScType mask. */
+  scType: number;
+  /** Optional prefix-inferred 0.10 type hint (never mutates true `scType`). */
+  inferredScType?: number;
+  /** Canonical node id when this node is a visual layout clone (e.g. `lang_ru` or `rrel_1`). */
+  visualAliasOfId?: string;
   /** Position in scene coordinates. */
   pos: Point;
   content: ScgContent;
@@ -69,7 +74,10 @@ export interface ScgNode extends ScgObjectBase {
 
 export interface ScgPair extends ScgObjectBase {
   kind: 'pair';
-  type: PairTypeAlias;
+  /** Canonical 16-bit OSTIS 0.10 ScType mask. */
+  scType: number;
+  /** True only when imported from legacy GWF `fuz/temp` (0.10 has no temporal fuzzy arc). */
+  legacyTemporalFuzzy?: true;
   beginId: string;
   endId: string;
   /** Relative position [0..1] of the arrow start along the begin object's outline. */

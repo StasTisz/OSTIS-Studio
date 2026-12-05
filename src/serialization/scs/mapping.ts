@@ -8,7 +8,7 @@
  *   GWF pair/node type corresponds to, `ID_SYSTEM` alphabet, `TypeResolver::IsConst`.
  */
 
-import type { NodeStruct, NodeTypeAlias, PairTypeAlias } from '../../core/types.ts';
+import { ScType, decomposeConnectorScType, decomposeNodeScType, type ScNodeSemantic } from '../../core/types.ts';
 import type { ScgContent } from '../../core/model.ts';
 
 /* ------------------------------------------------------------- pairs */
@@ -26,36 +26,54 @@ export interface ScsConnectorMapping {
  *   falls back to a plain fuzzy arc with a warning.
  * - `-/>`, `~/>`, `<>` and `>` do not exist in the 0.10 grammar (deprecated or absent).
  */
-export const SCS_CONNECTOR_BY_PAIR: Readonly<Record<PairTypeAlias, ScsConnectorMapping>> = {
-  'pair/const/pos/perm/orient/accessory': { connector: '->' },
-  'pair/var/pos/perm/orient/accessory': { connector: '_->' },
-  'pair/const/neg/perm/orient/accessory': { connector: '-|>' },
-  'pair/var/neg/perm/orient/accessory': { connector: '_-|>' },
-  'pair/const/fuz/perm/orient/accessory': { connector: '/>' },
-  'pair/var/fuz/perm/orient/accessory': { connector: '_/>' },
-  'pair/const/pos/temp/orient/accessory': { connector: '..>' },
-  'pair/var/pos/temp/orient/accessory': { connector: '_..>' },
-  'pair/const/neg/temp/orient/accessory': { connector: '..|>' },
-  'pair/var/neg/temp/orient/accessory': { connector: '_..|>' },
-  'pair/const/fuz/temp/orient/accessory': {
-    connector: '/>',
-    warning: "sc-machine 0.10 has no temporal fuzzy arc; exported as const fuzzy arc '/>'",
-  },
-  'pair/var/fuz/temp/orient/accessory': {
-    connector: '_/>',
-    warning: "sc-machine 0.10 has no temporal fuzzy arc; exported as var fuzzy arc '_/>'",
-  },
-  'pair/const/-/-/noorient': { connector: '<=>' },
-  'pair/var/-/-/noorient': { connector: '_<=>' },
-  'pair/const/-/-/orient': { connector: '=>' },
-  'pair/var/-/-/orient': { connector: '_=>' },
-  'pair/-/-/-/orient/accessory': { connector: '?.?>' },
-  'pair/-/-/-/orient': { connector: '?=>' },
-  'pair/-/-/-/noorient': { connector: '?<=>' },
-};
+export const SCS_CONNECTOR_BY_PAIR: ReadonlyMap<number, ScsConnectorMapping> = new Map<number, ScsConnectorMapping>([
+  [ScType.ConstPermPosArc.value, { connector: '->' }],
+  [ScType.VarPermPosArc.value, { connector: '_->' }],
+  [ScType.ConstPermNegArc.value, { connector: '-|>' }],
+  [ScType.VarPermNegArc.value, { connector: '_-|>' }],
+  [ScType.ConstFuzArc.value, { connector: '/>' }],
+  [ScType.VarFuzArc.value, { connector: '_/>' }],
+  [ScType.ConstTempPosArc.value, { connector: '..>' }],
+  [ScType.VarTempPosArc.value, { connector: '_..>' }],
+  [ScType.ConstActualTempPosArc.value, { connector: '~>' }],
+  [ScType.VarActualTempPosArc.value, { connector: '_~>' }],
+  [ScType.ConstInactualTempPosArc.value, { connector: '%>' }],
+  [ScType.VarInactualTempPosArc.value, { connector: '_%>' }],
+  [ScType.ConstTempNegArc.value, { connector: '..|>' }],
+  [ScType.VarTempNegArc.value, { connector: '_..|>' }],
+  [ScType.ConstActualTempNegArc.value, { connector: '~|>' }],
+  [ScType.VarActualTempNegArc.value, { connector: '_~|>' }],
+  [ScType.ConstInactualTempNegArc.value, { connector: '%|>' }],
+  [ScType.VarInactualTempNegArc.value, { connector: '_%|>' }],
+  [ScType.ConstCommonEdge.value, { connector: '<=>' }],
+  [ScType.VarCommonEdge.value, { connector: '_<=>' }],
+  [ScType.ConstCommonArc.value, { connector: '=>' }],
+  [ScType.VarCommonArc.value, { connector: '_=>' }],
+  [ScType.MembershipArc.value, { connector: '?.?>' }],
+  [ScType.CommonArc.value, { connector: '?=>' }],
+  [ScType.CommonEdge.value, { connector: '?<=>' }],
+]);
 
-export function mapPairToScs(alias: PairTypeAlias): ScsConnectorMapping {
-  return SCS_CONNECTOR_BY_PAIR[alias];
+export function mapPairToScs(scType: number, legacyTemporalFuzzy = false): ScsConnectorMapping {
+  const isVar = ScType.from(scType).isVar();
+  if (legacyTemporalFuzzy) {
+    return isVar
+      ? {
+          connector: '_/>',
+          warning: "sc-machine 0.10 has no temporal fuzzy arc; exported as var fuzzy arc '_/>'",
+        }
+      : {
+          connector: '/>',
+          warning: "sc-machine 0.10 has no temporal fuzzy arc; exported as const fuzzy arc '/>'",
+        };
+  }
+  const exact = SCS_CONNECTOR_BY_PAIR.get(scType);
+  if (exact !== undefined) return exact;
+
+  const d = decomposeConnectorScType(scType);
+  if (d.kind === 'common_edge') return { connector: '?<=>' };
+  if (d.kind === 'common_arc') return { connector: '?=>' };
+  return { connector: '?.?>' };
 }
 
 /* -------------------------------------------------------------- nodes */
@@ -72,32 +90,28 @@ export interface ScsNodeMapping {
  * nodes. `node/-/not_define` has no constancy in GWF, so it exports as `const` with a
  * warning.
  */
-export const SCS_NODE_BY_ALIAS: Readonly<Record<NodeTypeAlias, ScsNodeMapping>> = {
-  'node/-/not_define': {
-    keynode: 'sc_node',
-    constancy: 'const',
-    warning: 'Node with unspecified constancy exported as constant sc_node',
-  },
-  'node/const/general': { keynode: 'sc_node', constancy: 'const' },
-  'node/const/abstract': { keynode: 'sc_node_superclass', constancy: 'const' },
-  'node/const/material': { keynode: 'sc_node_material', constancy: 'const' },
-  'node/const/struct': { keynode: 'sc_node_structure', constancy: 'const' },
-  'node/const/tuple': { keynode: 'sc_node_tuple', constancy: 'const' },
-  'node/const/role': { keynode: 'sc_node_role_relation', constancy: 'const' },
-  'node/const/relation': { keynode: 'sc_node_non_role_relation', constancy: 'const' },
-  'node/const/group': { keynode: 'sc_node_class', constancy: 'const' },
-  'node/var/general': { keynode: 'sc_node', constancy: 'var' },
-  'node/var/abstract': { keynode: 'sc_node_superclass', constancy: 'var' },
-  'node/var/material': { keynode: 'sc_node_material', constancy: 'var' },
-  'node/var/struct': { keynode: 'sc_node_structure', constancy: 'var' },
-  'node/var/tuple': { keynode: 'sc_node_tuple', constancy: 'var' },
-  'node/var/role': { keynode: 'sc_node_role_relation', constancy: 'var' },
-  'node/var/relation': { keynode: 'sc_node_non_role_relation', constancy: 'var' },
-  'node/var/group': { keynode: 'sc_node_class', constancy: 'var' },
+const SCS_KEYNODE_BY_SEMANTIC: Readonly<Record<ScNodeSemantic, string>> = {
+  general: 'sc_node',
+  superclass: 'sc_node_superclass',
+  material: 'sc_node_material',
+  structure: 'sc_node_structure',
+  tuple: 'sc_node_tuple',
+  role: 'sc_node_role_relation',
+  non_role: 'sc_node_non_role_relation',
+  class: 'sc_node_class',
 };
 
-export function mapNodeToScs(alias: NodeTypeAlias): ScsNodeMapping {
-  return SCS_NODE_BY_ALIAS[alias];
+export function mapNodeToScs(scType: number): ScsNodeMapping {
+  const { constancy, semantic } = decomposeNodeScType(scType);
+  const keynode = SCS_KEYNODE_BY_SEMANTIC[semantic];
+  if (constancy === 'unspecified') {
+    return {
+      keynode,
+      constancy: 'const',
+      warning: 'Node with unspecified constancy exported as constant sc_node',
+    };
+  }
+  return { keynode, constancy };
 }
 
 /* ----------------------------------------------------- grammar constants */
@@ -302,124 +316,128 @@ export function formatScsContent(
 
 /* --------------------------------------------------- reverse SCs -> SCg */
 
-const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, NodeStruct>> = {
+const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, ScNodeSemantic>> = {
   sc_node: 'general',
-  sc_node_class: 'group',
-  sc_link_class: 'group',
-  sc_node_superclass: 'abstract',
-  sc_node_structure: 'struct',
-  sc_node_struct: 'struct',
+  sc_node_class: 'class',
+  sc_link_class: 'class',
+  sc_node_superclass: 'superclass',
+  sc_node_structure: 'structure',
+  sc_node_struct: 'structure',
   sc_node_tuple: 'tuple',
   sc_node_not_binary_tuple: 'tuple',
   sc_node_role_relation: 'role',
-  sc_node_non_role_relation: 'relation',
-  sc_node_norole_relation: 'relation',
-  sc_node_not_relation: 'relation',
+  sc_node_non_role_relation: 'non_role',
+  sc_node_norole_relation: 'non_role',
+  sc_node_not_relation: 'non_role',
   sc_node_material: 'material',
 };
 
 export const SCS_NODE_TYPE_KEYNODES: ReadonlySet<string> = new Set(Object.keys(SCS_KEYNODE_TO_STRUCT));
 
-export function mapScsKeynodeToNodeStruct(keynode: string): NodeStruct | undefined {
+export function mapScsKeynodeToNodeStruct(keynode: string): ScNodeSemantic | undefined {
   return Object.hasOwn(SCS_KEYNODE_TO_STRUCT, keynode) ? SCS_KEYNODE_TO_STRUCT[keynode] : undefined;
 }
 
 export interface ParsedScsConnector {
-  readonly type: PairTypeAlias;
+  readonly scType: number;
   readonly reversed: boolean;
   readonly warning?: string;
 }
 
 const SCS_PAIR_CONNECTOR_MAP: Readonly<Record<string, ParsedScsConnector>> = {
   // Binary edges
-  '<=>': { type: 'pair/const/-/-/noorient', reversed: false },
-  '<>': { type: 'pair/const/-/-/noorient', reversed: false, warning: "Deprecated connector '<>' mapped to '<=>'" },
-  '_<=>': { type: 'pair/var/-/-/noorient', reversed: false },
-  '?<=>': { type: 'pair/-/-/-/noorient', reversed: false },
-  '=>': { type: 'pair/const/-/-/orient', reversed: false },
-  '>': { type: 'pair/const/-/-/orient', reversed: false, warning: "Deprecated connector '>' mapped to '=>'" },
-  '<=': { type: 'pair/const/-/-/orient', reversed: true },
-  '<': { type: 'pair/const/-/-/orient', reversed: true, warning: "Deprecated connector '<' mapped to '<='" },
-  '_=>': { type: 'pair/var/-/-/orient', reversed: false },
-  '<=_': { type: 'pair/var/-/-/orient', reversed: true },
-  '_<=': { type: 'pair/var/-/-/orient', reversed: true, warning: "Deprecated connector '_<=' mapped to '<=_'" },
-  '?=>': { type: 'pair/-/-/-/orient', reversed: false },
-  '<=?': { type: 'pair/-/-/-/orient', reversed: true },
+  '<=>': { scType: ScType.ConstCommonEdge.value, reversed: false },
+  '<>': { scType: ScType.ConstCommonEdge.value, reversed: false, warning: "Deprecated connector '<>' mapped to '<=>'" },
+  '_<=>': { scType: ScType.VarCommonEdge.value, reversed: false },
+  '?<=>': { scType: ScType.CommonEdge.value, reversed: false },
+  '=>': { scType: ScType.ConstCommonArc.value, reversed: false },
+  '>': { scType: ScType.ConstCommonArc.value, reversed: false, warning: "Deprecated connector '>' mapped to '=>'" },
+  '<=': { scType: ScType.ConstCommonArc.value, reversed: true },
+  '<': { scType: ScType.ConstCommonArc.value, reversed: true, warning: "Deprecated connector '<' mapped to '<='" },
+  '_=>': { scType: ScType.VarCommonArc.value, reversed: false },
+  '<=_': { scType: ScType.VarCommonArc.value, reversed: true },
+  '_<=': {
+    scType: ScType.VarCommonArc.value,
+    reversed: true,
+    warning: "Deprecated connector '_<=' mapped to '<=_'",
+  },
+  '?=>': { scType: ScType.CommonArc.value, reversed: false },
+  '<=?': { scType: ScType.CommonArc.value, reversed: true },
 
   // Permanent accessory arcs
-  '->': { type: 'pair/const/pos/perm/orient/accessory', reversed: false },
-  '<-': { type: 'pair/const/pos/perm/orient/accessory', reversed: true },
-  '_->': { type: 'pair/var/pos/perm/orient/accessory', reversed: false },
-  '<-_': { type: 'pair/var/pos/perm/orient/accessory', reversed: true },
+  '->': { scType: ScType.ConstPermPosArc.value, reversed: false },
+  '<-': { scType: ScType.ConstPermPosArc.value, reversed: true },
+  '_->': { scType: ScType.VarPermPosArc.value, reversed: false },
+  '<-_': { scType: ScType.VarPermPosArc.value, reversed: true },
   '_<-': {
-    type: 'pair/var/pos/perm/orient/accessory',
+    scType: ScType.VarPermPosArc.value,
     reversed: true,
     warning: "Deprecated connector '_<-' mapped to '<-_'",
   },
-  '-|>': { type: 'pair/const/neg/perm/orient/accessory', reversed: false },
-  '<|-': { type: 'pair/const/neg/perm/orient/accessory', reversed: true },
-  '_-|>': { type: 'pair/var/neg/perm/orient/accessory', reversed: false },
-  '<|-_': { type: 'pair/var/neg/perm/orient/accessory', reversed: true },
+  '-|>': { scType: ScType.ConstPermNegArc.value, reversed: false },
+  '<|-': { scType: ScType.ConstPermNegArc.value, reversed: true },
+  '_-|>': { scType: ScType.VarPermNegArc.value, reversed: false },
+  '<|-_': { scType: ScType.VarPermNegArc.value, reversed: true },
   '_<|-': {
-    type: 'pair/var/neg/perm/orient/accessory',
+    scType: ScType.VarPermNegArc.value,
     reversed: true,
     warning: "Deprecated connector '_<|-' mapped to '<|-_'",
   },
-  '/>': { type: 'pair/const/fuz/perm/orient/accessory', reversed: false },
-  '</': { type: 'pair/const/fuz/perm/orient/accessory', reversed: true },
-  '_/>': { type: 'pair/var/fuz/perm/orient/accessory', reversed: false },
-  '</_': { type: 'pair/var/fuz/perm/orient/accessory', reversed: true },
+  '/>': { scType: ScType.ConstFuzArc.value, reversed: false },
+  '</': { scType: ScType.ConstFuzArc.value, reversed: true },
+  '_/>': { scType: ScType.VarFuzArc.value, reversed: false },
+  '</_': { scType: ScType.VarFuzArc.value, reversed: true },
 
-  // Temporal accessory arcs
-  '..>': { type: 'pair/const/pos/temp/orient/accessory', reversed: false },
-  '<..': { type: 'pair/const/pos/temp/orient/accessory', reversed: true },
-  '~>': { type: 'pair/const/pos/temp/orient/accessory', reversed: false },
-  '<~': { type: 'pair/const/pos/temp/orient/accessory', reversed: true },
-  '%>': { type: 'pair/const/pos/temp/orient/accessory', reversed: false },
-  '<%': { type: 'pair/const/pos/temp/orient/accessory', reversed: true },
-  '_..>': { type: 'pair/var/pos/temp/orient/accessory', reversed: false },
-  '<.._': { type: 'pair/var/pos/temp/orient/accessory', reversed: true },
-  '_~>': { type: 'pair/var/pos/temp/orient/accessory', reversed: false },
-  '<~_': { type: 'pair/var/pos/temp/orient/accessory', reversed: true },
+  // Temporal accessory arcs (Step 1.4 will preserve ~> / %> actuality bitmasks)
+  '..>': { scType: ScType.ConstTempPosArc.value, reversed: false },
+  '<..': { scType: ScType.ConstTempPosArc.value, reversed: true },
+  '~>': { scType: ScType.ConstTempPosArc.value, reversed: false },
+  '<~': { scType: ScType.ConstTempPosArc.value, reversed: true },
+  '%>': { scType: ScType.ConstTempPosArc.value, reversed: false },
+  '<%': { scType: ScType.ConstTempPosArc.value, reversed: true },
+  '_..>': { scType: ScType.VarTempPosArc.value, reversed: false },
+  '<.._': { scType: ScType.VarTempPosArc.value, reversed: true },
+  '_~>': { scType: ScType.VarTempPosArc.value, reversed: false },
+  '<~_': { scType: ScType.VarTempPosArc.value, reversed: true },
   '_<~': {
-    type: 'pair/var/pos/temp/orient/accessory',
+    scType: ScType.VarTempPosArc.value,
     reversed: true,
     warning: "Deprecated connector '_<~' mapped to '<~_'",
   },
-  '_%>': { type: 'pair/var/pos/temp/orient/accessory', reversed: false },
-  '<%_': { type: 'pair/var/pos/temp/orient/accessory', reversed: true },
+  '_%>': { scType: ScType.VarTempPosArc.value, reversed: false },
+  '<%_': { scType: ScType.VarTempPosArc.value, reversed: true },
 
-  '..|>': { type: 'pair/const/neg/temp/orient/accessory', reversed: false },
-  '<|..': { type: 'pair/const/neg/temp/orient/accessory', reversed: true },
-  '~|>': { type: 'pair/const/neg/temp/orient/accessory', reversed: false },
-  '<|~': { type: 'pair/const/neg/temp/orient/accessory', reversed: true },
-  '%|>': { type: 'pair/const/neg/temp/orient/accessory', reversed: false },
-  '<|%': { type: 'pair/const/neg/temp/orient/accessory', reversed: true },
-  '_..|>': { type: 'pair/var/neg/temp/orient/accessory', reversed: false },
-  '<|.._': { type: 'pair/var/neg/temp/orient/accessory', reversed: true },
-  '_~|>': { type: 'pair/var/neg/temp/orient/accessory', reversed: false },
-  '<|~_': { type: 'pair/var/neg/temp/orient/accessory', reversed: true },
+  '..|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
+  '<|..': { scType: ScType.ConstTempNegArc.value, reversed: true },
+  '~|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
+  '<|~': { scType: ScType.ConstTempNegArc.value, reversed: true },
+  '%|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
+  '<|%': { scType: ScType.ConstTempNegArc.value, reversed: true },
+  '_..|>': { scType: ScType.VarTempNegArc.value, reversed: false },
+  '<|.._': { scType: ScType.VarTempNegArc.value, reversed: true },
+  '_~|>': { scType: ScType.VarTempNegArc.value, reversed: false },
+  '<|~_': { scType: ScType.VarTempNegArc.value, reversed: true },
   '_<|~': {
-    type: 'pair/var/neg/temp/orient/accessory',
+    scType: ScType.VarTempNegArc.value,
     reversed: true,
     warning: "Deprecated connector '_<|~' mapped to '<|~_'",
   },
-  '_%|>': { type: 'pair/var/neg/temp/orient/accessory', reversed: false },
-  '<|%_': { type: 'pair/var/neg/temp/orient/accessory', reversed: true },
+  '_%|>': { scType: ScType.VarTempNegArc.value, reversed: false },
+  '<|%_': { scType: ScType.VarTempNegArc.value, reversed: true },
 
-  // Partial / unspecified constancy or positivity accessory connectors from scs.g4
-  '.?>': { type: 'pair/const/pos/perm/orient/accessory', reversed: false },
-  '<?.': { type: 'pair/const/pos/perm/orient/accessory', reversed: true },
-  '_.?>': { type: 'pair/var/pos/perm/orient/accessory', reversed: false },
-  '<?._': { type: 'pair/var/pos/perm/orient/accessory', reversed: true },
-  '.>': { type: 'pair/const/pos/perm/orient/accessory', reversed: false },
-  '<.': { type: 'pair/const/pos/perm/orient/accessory', reversed: true },
-  '.|>': { type: 'pair/const/neg/perm/orient/accessory', reversed: false },
-  '<|.': { type: 'pair/const/neg/perm/orient/accessory', reversed: true },
-  '_.>': { type: 'pair/var/pos/perm/orient/accessory', reversed: false },
-  '<._': { type: 'pair/var/pos/perm/orient/accessory', reversed: true },
-  '_.|>': { type: 'pair/var/neg/perm/orient/accessory', reversed: false },
-  '<|._': { type: 'pair/var/neg/perm/orient/accessory', reversed: true },
+  // Partial / unspecified constancy or positivity accessory connectors from scs.g4 (overhauled in Step 1.4)
+  '.?>': { scType: ScType.ConstPermPosArc.value, reversed: false },
+  '<?.': { scType: ScType.ConstPermPosArc.value, reversed: true },
+  '_.?>': { scType: ScType.VarPermPosArc.value, reversed: false },
+  '<?._': { scType: ScType.VarPermPosArc.value, reversed: true },
+  '.>': { scType: ScType.ConstPermPosArc.value, reversed: false },
+  '<.': { scType: ScType.ConstPermPosArc.value, reversed: true },
+  '.|>': { scType: ScType.ConstPermNegArc.value, reversed: false },
+  '<|.': { scType: ScType.ConstPermNegArc.value, reversed: true },
+  '_.>': { scType: ScType.VarPermPosArc.value, reversed: false },
+  '<._': { scType: ScType.VarPermPosArc.value, reversed: true },
+  '_.|>': { scType: ScType.VarPermNegArc.value, reversed: false },
+  '<|._': { scType: ScType.VarPermNegArc.value, reversed: true },
 };
 
 const SCS_ALL_GRAMMAR_CONNECTORS: readonly string[] = [
@@ -550,7 +568,7 @@ export function mapScsConnectorToPair(connector: string): ParsedScsConnector | u
   }
   if (!SCS_GRAMMAR_CONNECTOR_SET.has(connector)) return undefined;
   return {
-    type: 'pair/-/-/-/orient/accessory',
+    scType: ScType.MembershipArc.value,
     reversed: connector.startsWith('<'),
   };
 }

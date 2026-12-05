@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { byKind, validateDocument } from '../src/core/document.ts';
-import { allPairTypeAliases } from '../src/core/types.ts';
+import { CANONICAL_PAIR_TYPES_010, ScType, decomposeConnectorScType } from '../src/core/types.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
@@ -52,13 +52,17 @@ test('solar_system.gwf uses canonical OSTIS 0.10 types and keeps satellites out 
 
   for (const bodyName of ['sun', 'mercury', 'venus', 'earth', 'mars', 'moon', 'phobos', 'deimos']) {
     const node = byIdtf.get(bodyName);
-    assert.equal(node?.type, 'node/const/general', `${bodyName} must be an ordinary sc_node, not sc_node_superclass`);
+    assert.equal(
+      node?.scType,
+      ScType.ConstNode.value,
+      `${bodyName} must be an ordinary sc_node, not sc_node_superclass`,
+    );
   }
 
   for (const className of ['concept_celestial_body', 'concept_star', 'concept_planet', 'concept_natural_satellite']) {
-    assert.equal(byIdtf.get(className)?.type, 'node/const/group');
+    assert.equal(byIdtf.get(className)?.scType, ScType.ConstNodeClass.value);
   }
-  assert.equal(byIdtf.get('solar_system')?.type, 'node/const/struct');
+  assert.equal(byIdtf.get('solar_system')?.scType, ScType.ConstNodeStructure.value);
 
   const planetBusIds = new Set(buses.filter((b) => b.ownerId === byIdtf.get('concept_planet')?.id).map((b) => b.id));
   planetBusIds.add(byIdtf.get('concept_planet')!.id);
@@ -75,23 +79,36 @@ test('scg_alphabet_010.gwf covers all canonical 0.10 node and connector types wi
   const nodes = byKind(document, 'node');
   const pairs = byKind(document, 'pair');
 
-  const canonicalNodeStructs = ['general', 'tuple', 'struct', 'role', 'relation', 'group', 'abstract'] as const;
-  for (const c of ['const', 'var'] as const) {
-    for (const s of canonicalNodeStructs) {
-      assert.ok(
-        nodes.some((n) => n.type === `node/${c}/${s}`),
-        `missing canonical node/${c}/${s}`,
-      );
-    }
+  const expectedCanonicalNodes = [
+    ScType.ConstNode.value,
+    ScType.ConstNodeTuple.value,
+    ScType.ConstNodeStructure.value,
+    ScType.ConstNodeRole.value,
+    ScType.ConstNodeNonRole.value,
+    ScType.ConstNodeClass.value,
+    ScType.ConstNodeSuperclass.value,
+    ScType.VarNode.value,
+    ScType.VarNodeTuple.value,
+    ScType.VarNodeStructure.value,
+    ScType.VarNodeRole.value,
+    ScType.VarNodeNonRole.value,
+    ScType.VarNodeClass.value,
+    ScType.VarNodeSuperclass.value,
+  ];
+  for (const scType of expectedCanonicalNodes) {
+    assert.ok(
+      nodes.some((n) => n.scType === scType),
+      `missing canonical node 0x${scType.toString(16)}`,
+    );
   }
 
-  const canonicalPairs = allPairTypeAliases().filter(
-    (alias) => alias !== 'pair/const/fuz/temp/orient/accessory' && alias !== 'pair/var/fuz/temp/orient/accessory',
+  const gwfRepresentablePairs = CANONICAL_PAIR_TYPES_010.filter(
+    (scType) => decomposeConnectorScType(scType).actuality === 'unspecified',
   );
-  for (const alias of canonicalPairs) {
+  for (const scType of gwfRepresentablePairs) {
     assert.ok(
-      pairs.some((p) => p.type === alias),
-      `missing canonical pair ${alias}`,
+      pairs.some((p) => p.scType === scType),
+      `missing canonical pair 0x${scType.toString(16)}`,
     );
   }
 });

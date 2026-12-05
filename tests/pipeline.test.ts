@@ -4,6 +4,7 @@ import { MoveElementCommand, AddElementCommand, SetIdtfCommand, buildNode, build
 import { validateDocument } from '../src/core/document.ts';
 import { CommandHistory, cloneElement } from '../src/core/history.ts';
 import type { ScgElement } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { writeGwf } from '../src/serialization/gwf/write.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
@@ -25,14 +26,14 @@ test('full headless pipeline: GWF → edits with undo/redo → SCs + GWF round-t
   const history = new CommandHistory(document);
 
   const jupiter = buildNode(document, {
-    type: 'node/const/abstract',
+    scType: ScType.ConstNodeSuperclass.value,
     idtf: 'Юпитер',
     pos: { x: 400, y: 250 },
   });
   history.execute(new AddElementCommand(jupiter, 'Add Jupiter'));
 
   const arc = buildPair(document, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: solarSystemBus.id,
     endId: jupiter.id,
   });

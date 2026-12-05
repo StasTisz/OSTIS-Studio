@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { byKind } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { UTF_8, WINDOWS_1251, type ByteEncoding } from '../src/serialization/text/encoding.ts';
 import { GwfError, readGwf } from '../src/serialization/gwf/read.ts';
 
@@ -138,15 +139,15 @@ test('binary content spread over lines is glued back into one base64 string', ()
 });
 
 test('accepts the deprecated pair spellings old tools wrote', () => {
-  for (const [gwfType, alias] of [
-    ['pair/rail/noorient', 'pair/var/-/-/noorient'],
-    ['pair/rail2/orient', 'pair/var/-/-/orient'],
-    ['pair/const/synonym', 'pair/const/-/-/noorient'],
-    ['arc/meta/pos', 'pair/var/pos/perm/orient/accessory'],
-    ['arc/const/neg/temp', 'pair/const/neg/temp/orient/accessory'],
-    ['arc/-/-', 'pair/-/-/-/orient/accessory'],
+  for (const [gwfType, scType] of [
+    ['pair/rail/noorient', ScType.VarCommonEdge.value],
+    ['pair/rail2/orient', ScType.VarCommonArc.value],
+    ['pair/const/synonym', ScType.ConstCommonEdge.value],
+    ['arc/meta/pos', ScType.VarPermPosArc.value],
+    ['arc/const/neg/temp', ScType.ConstTempNegArc.value],
+    ['arc/-/-', ScType.MembershipArc.value],
   ] as const) {
-    assert.equal(byKind(readGwf(gwf(PAIR(gwfType))).document, 'pair')[0]?.type, alias, gwfType);
+    assert.equal(byKind(readGwf(gwf(PAIR(gwfType))).document, 'pair')[0]?.scType, scType, gwfType);
   }
 });
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApplyLayoutCommand } from '../src/core/commands.ts';
 import { createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { CommandHistory } from '../src/core/history.ts';
 import { buildSceneGeometry, pointInPolygon } from '../src/rendering/geometry.ts';
 import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
@@ -69,10 +70,10 @@ test('ApplyLayoutCommand executes, updates coordinates, undoes to exact original
       { x: 0, y: 50 },
     ],
   });
-  const n1 = createNode(doc, { type: 'node/const/general', idtf: 'A', pos: { x: 10, y: 10 }, parentId: c.id });
-  const n2 = createNode(doc, { type: 'node/const/general', idtf: 'B', pos: { x: 10, y: 10 }, parentId: c.id });
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'A', pos: { x: 10, y: 10 }, parentId: c.id });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'B', pos: { x: 10, y: 10 }, parentId: c.id });
   const pair = createPair(doc, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: n1.id,
     endId: n2.id,
     parentId: c.id,

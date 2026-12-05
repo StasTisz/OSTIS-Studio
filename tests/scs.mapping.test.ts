@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allNodeTypeAliases, allPairTypeAliases } from '../src/core/types.ts';
+import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../src/core/types.ts';
 import {
   SCS_CONNECTOR_BY_PAIR,
-  SCS_NODE_BY_ALIAS,
   SCS_RESERVED_KEYNODES,
   SCS_VALID_CONNECTORS,
   escapeScsContent,
@@ -14,45 +13,55 @@ import {
   mapPairToScs,
 } from '../src/serialization/scs/mapping.ts';
 
-test('every pair type maps to a connector that scs.g4 actually allows', () => {
-  const aliases = allPairTypeAliases();
-  assert.equal(aliases.length, 19);
-  assert.equal(Object.keys(SCS_CONNECTOR_BY_PAIR).length, 19);
-  for (const alias of aliases) {
-    const mapping = mapPairToScs(alias);
-    assert.ok(SCS_VALID_CONNECTORS.has(mapping.connector), `${alias} → "${mapping.connector}" is not in scs.g4`);
+test('every canonical 0.10 pair type maps to a connector that scs.g4 actually allows', () => {
+  assert.equal(CANONICAL_PAIR_TYPES_010.length, 25);
+  assert.equal(SCS_CONNECTOR_BY_PAIR.size, 25);
+  for (const scType of CANONICAL_PAIR_TYPES_010) {
+    const mapping = mapPairToScs(scType);
+    assert.ok(
+      SCS_VALID_CONNECTORS.has(mapping.connector),
+      `0x${scType.toString(16)} → "${mapping.connector}" is not in scs.g4`,
+    );
+    assert.equal(mapping.warning, undefined);
   }
 });
 
-test('exactly the two temporal fuzzy arcs carry a downgrade warning', () => {
-  const warned = allPairTypeAliases().filter((alias) => mapPairToScs(alias).warning !== undefined);
-  assert.deepEqual(warned, ['pair/const/fuz/temp/orient/accessory', 'pair/var/fuz/temp/orient/accessory']);
-  assert.match(mapPairToScs('pair/const/fuz/temp/orient/accessory').warning ?? '', /temporal fuzzy arc/);
-  assert.match(mapPairToScs('pair/var/fuz/temp/orient/accessory').warning ?? '', /temporal fuzzy arc/);
+test('only legacy GWF temporal fuzzy pairs carry a downgrade warning', () => {
+  const constLegacy = mapPairToScs(ScType.ConstFuzArc.value, true);
+  const varLegacy = mapPairToScs(ScType.VarFuzArc.value, true);
+  assert.equal(constLegacy.connector, '/>');
+  assert.equal(varLegacy.connector, '_/>');
+  assert.match(constLegacy.warning ?? '', /temporal fuzzy arc/);
+  assert.match(varLegacy.warning ?? '', /temporal fuzzy arc/);
 });
 
-test('every node type maps to a reserved keynode; only not_define warns', () => {
-  const aliases = allNodeTypeAliases();
-  assert.equal(aliases.length, 17);
-  assert.equal(Object.keys(SCS_NODE_BY_ALIAS).length, 17);
-  for (const alias of aliases) {
-    const mapping = mapNodeToScs(alias);
-    assert.ok(SCS_RESERVED_KEYNODES.has(mapping.keynode), `${alias} → "${mapping.keynode}" is not an scs.g4 keynode`);
-  }
-  const warned = aliases.filter((alias) => mapNodeToScs(alias).warning !== undefined);
-  assert.deepEqual(warned, ['node/-/not_define']);
-});
-
-test('constness is preserved from the GWF alias', () => {
-  for (const alias of allNodeTypeAliases()) {
-    assert.equal(
-      mapNodeToScs(alias).constancy,
-      alias === 'node/-/not_define' ? 'const' : alias.includes('/const/') ? 'const' : 'var',
-      alias,
+test('every node type (including legacy material) maps to a reserved keynode; only unspecified constancy warns', () => {
+  const allNodeTypes = [...CANONICAL_NODE_TYPES_010, ScType.ConstNodeMaterial.value, ScType.VarNodeMaterial.value];
+  assert.equal(allNodeTypes.length, 17);
+  for (const scType of allNodeTypes) {
+    const mapping = mapNodeToScs(scType);
+    assert.ok(
+      SCS_RESERVED_KEYNODES.has(mapping.keynode),
+      `0x${scType.toString(16)} → "${mapping.keynode}" is not an scs.g4 keynode`,
     );
   }
-  assert.equal(mapPairToScs('pair/var/pos/perm/orient/accessory').connector, '_->');
-  assert.equal(mapPairToScs('pair/const/pos/perm/orient/accessory').connector, '->');
+  const warned = allNodeTypes.filter((scType) => mapNodeToScs(scType).warning !== undefined);
+  assert.deepEqual(warned, [ScType.Node.value]);
+});
+
+test('constness is preserved from ScType bits', () => {
+  const allNodeTypes = [...CANONICAL_NODE_TYPES_010, ScType.ConstNodeMaterial.value, ScType.VarNodeMaterial.value];
+  for (const scType of allNodeTypes) {
+    assert.equal(
+      mapNodeToScs(scType).constancy,
+      ScType.from(scType).isVar() ? 'var' : 'const',
+      `0x${scType.toString(16)}`,
+    );
+  }
+  assert.equal(mapPairToScs(ScType.VarPermPosArc.value).connector, '_->');
+  assert.equal(mapPairToScs(ScType.ConstPermPosArc.value).connector, '->');
+  assert.equal(mapPairToScs(ScType.ConstActualTempPosArc.value).connector, '~>');
+  assert.equal(mapPairToScs(ScType.ConstInactualTempPosArc.value).connector, '%>');
 });
 
 test('the grammar tables are transcribed in full', () => {

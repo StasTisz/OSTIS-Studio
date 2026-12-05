@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { byKind, validateDocument } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { readScs, ScsParseError } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
@@ -35,13 +36,13 @@ test('readScs parses comments, node types, forward/reversed connectors, attribut
   const conceptA = nodes.find((n) => n.idtf === 'concept_a');
   const conceptB = nodes.find((n) => n.idtf === 'concept_b');
   const conceptD = nodes.find((n) => n.idtf === 'concept_d');
-  assert.equal(conceptA?.type, 'node/const/group');
-  assert.equal(conceptB?.type, 'node/const/group');
+  assert.equal(conceptA?.scType, ScType.ConstNodeClass.value);
+  assert.equal(conceptB?.scType, ScType.ConstNodeClass.value);
 
   const pairs = byKind(document, 'pair');
   // Reversed `concept_d <= nrel_rel: concept_b` swaps begin/end so beginId is concept_b -> concept_d!
   const reversedEdge = pairs.find(
-    (p) => p.type === 'pair/const/-/-/orient' && p.beginId === conceptB?.id && p.endId === conceptD?.id,
+    (p) => p.scType === ScType.ConstCommonArc.value && p.beginId === conceptB?.id && p.endId === conceptD?.id,
   );
   assert.ok(reversedEdge, 'reversed "<=" edge should swap beginId and endId');
 });
@@ -74,7 +75,7 @@ test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, cont
   assert.ok(escapedLink, 'escaped sc-link content should unescape cleanly');
   const varLink = nodes.find((n) => n.idtf === 'var_node');
   assert.equal(varLink?.content.data, 'temp');
-  assert.equal(varLink?.type, 'node/var/general');
+  assert.equal(varLink?.scType, ScType.VarNodeLink.value);
   const urlLink = nodes.find((n) => n.idtf === 'ref_doc');
   assert.equal(urlLink?.content.data, 'https://ostis.net/doc');
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { resolveDocumentForScs } from '../src/serialization/scs/resolve.ts';
 
 const SQUARE = [
@@ -10,13 +11,13 @@ const SQUARE = [
   { x: -10, y: 90 },
 ];
 
-const ARC = 'pair/const/pos/perm/orient/accessory';
-const EDGE = 'pair/const/-/-/orient';
+const ARC = ScType.ConstPermPosArc.value;
+const EDGE = ScType.ConstCommonArc.value;
 
 test('a pair endpoint on a bus resolves to the owner node', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -24,7 +25,7 @@ test('a pair endpoint on a bus resolves to the owner node', () => {
       { x: 10, y: 0 },
     ],
   });
-  const pair = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
+  const pair = createPair(doc, { scType: ARC, beginId: bus.id, endId: b.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.deepEqual(resolved.warnings, []);
@@ -40,7 +41,7 @@ test('a pair endpoint on a bus resolves to the owner node', () => {
 
 test('a bus with a broken owner produces a warning and kills the pairs on it', () => {
   const doc = createDocument();
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
   const bus = createBus(doc, {
     ownerId: '999',
     points: [
@@ -48,7 +49,7 @@ test('a bus with a broken owner produces a warning and kills the pairs on it', (
       { x: 10, y: 0 },
     ],
   });
-  const pair = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
+  const pair = createPair(doc, { scType: ARC, beginId: bus.id, endId: b.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.match(resolved.warnings.join('\n'), new RegExp(`Bus "${bus.id}": owner "999"`));
@@ -61,13 +62,13 @@ test('a bus with a broken owner produces a warning and kills the pairs on it', (
 
 test('naming: cyrillic gets a generated id, reserved and constancy-conflicting names warn', () => {
   const doc = createDocument();
-  createNode(doc, { type: 'node/const/general', idtf: 'Марс' }); // 1
-  createNode(doc, { type: 'node/const/general' }); // 2
-  const varPrefixed = createNode(doc, { type: 'node/const/general', idtf: '_x' }); // 3
-  const reserved = createNode(doc, { type: 'node/const/general', idtf: 'sc_node' }); // 4
-  const taken = createNode(doc, { type: 'node/const/general', idtf: '..node_1' }); // 5
-  const afterTaken = createNode(doc, { type: 'node/const/general' }); // 6
-  const validVar = createNode(doc, { type: 'node/var/general', idtf: '_v1' }); // 7
+  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'Марс' }); // 1
+  createNode(doc, { scType: ScType.ConstNode.value }); // 2
+  const varPrefixed = createNode(doc, { scType: ScType.ConstNode.value, idtf: '_x' }); // 3
+  const reserved = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'sc_node' }); // 4
+  const taken = createNode(doc, { scType: ScType.ConstNode.value, idtf: '..node_1' }); // 5
+  const afterTaken = createNode(doc, { scType: ScType.ConstNode.value }); // 6
+  const validVar = createNode(doc, { scType: ScType.VarNode.value, idtf: '_v1' }); // 7
 
   const resolved = resolveDocumentForScs(doc);
   // All valid user idtfs are reserved upfront, so the allocator skips '..node_1' even for
@@ -97,12 +98,12 @@ test('naming: cyrillic gets a generated id, reserved and constancy-conflicting n
 
 test('pairs on pairs, added in reverse order, are topologically sorted', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
   // Document order: third, second, first — each references its predecessor by id.
-  const third = createPair(doc, { type: EDGE, beginId: 'pending-2', endId: b.id });
-  const second = createPair(doc, { type: EDGE, beginId: 'pending-1', endId: b.id });
-  const first = createPair(doc, { type: EDGE, beginId: a.id, endId: b.id });
+  const third = createPair(doc, { scType: EDGE, beginId: 'pending-2', endId: b.id });
+  const second = createPair(doc, { scType: EDGE, beginId: 'pending-1', endId: b.id });
+  const first = createPair(doc, { scType: EDGE, beginId: a.id, endId: b.id });
   third.beginId = second.id;
   second.beginId = first.id;
 
@@ -123,9 +124,9 @@ test('pairs on pairs, added in reverse order, are topologically sorted', () => {
 
 test('a pair cycle does not hang and both pairs are skipped with warnings', () => {
   const doc = createDocument();
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
-  const first = createPair(doc, { type: EDGE, beginId: 'pending-2', endId: b.id });
-  const second = createPair(doc, { type: EDGE, beginId: 'pending-1', endId: b.id });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
+  const first = createPair(doc, { scType: EDGE, beginId: 'pending-2', endId: b.id });
+  const second = createPair(doc, { scType: EDGE, beginId: 'pending-1', endId: b.id });
   first.beginId = second.id;
   second.beginId = first.id;
 
@@ -139,7 +140,7 @@ test('a pair cycle does not hang and both pairs are skipped with warnings', () =
 
 test('a pair referencing a skipped pair is dropped too', () => {
   const doc = createDocument();
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
   const bus = createBus(doc, {
     ownerId: '404',
     points: [
@@ -147,8 +148,8 @@ test('a pair referencing a skipped pair is dropped too', () => {
       { x: 1, y: 0 },
     ],
   });
-  const broken = createPair(doc, { type: ARC, beginId: bus.id, endId: b.id });
-  const dependent = createPair(doc, { type: EDGE, beginId: broken.id, endId: b.id });
+  const broken = createPair(doc, { scType: ARC, beginId: bus.id, endId: b.id });
+  const dependent = createPair(doc, { scType: EDGE, beginId: broken.id, endId: b.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.equal(resolved.pairs.size, 0);
@@ -157,7 +158,7 @@ test('a pair referencing a skipped pair is dropped too', () => {
 
 test('a dangling parent reference moves the element to the top level with a warning', () => {
   const doc = createDocument();
-  const node = createNode(doc, { type: 'node/const/general', idtf: 'n', parentId: '999' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n', parentId: '999' });
 
   const resolved = resolveDocumentForScs(doc);
   assert.equal(resolved.nodes.get(node.id)?.scopeId, NO_PARENT);
@@ -173,7 +174,7 @@ test('a contour cycle is broken and its contours move to the top level', () => {
   const second = createContour(doc, { points: SQUARE });
   first.parentId = second.id;
   second.parentId = first.id;
-  const inside = createNode(doc, { type: 'node/const/general', idtf: 'n', parentId: first.id });
+  const inside = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n', parentId: first.id });
 
   const resolved = resolveDocumentForScs(doc);
   const joined = resolved.warnings.join('\n');
@@ -191,11 +192,11 @@ test('a contour cycle is broken and its contours move to the top level', () => {
 
 test('a pair of an outer scope used inside a child contour is emitted before the contours', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
   const contour = createContour(doc, { points: SQUARE });
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b', parentId: contour.id });
-  const outer = createPair(doc, { type: EDGE, beginId: a.id, endId: b.id, idtf: 'link' });
-  const inner = createPair(doc, { type: EDGE, beginId: outer.id, endId: b.id, parentId: contour.id });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', parentId: contour.id });
+  const outer = createPair(doc, { scType: EDGE, beginId: a.id, endId: b.id, idtf: 'link' });
+  const inner = createPair(doc, { scType: EDGE, beginId: outer.id, endId: b.id, parentId: contour.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.deepEqual(resolved.warnings, []);
@@ -257,20 +258,20 @@ test('contours get allocated or user names; a scope exists for every contour', (
 
 test('sibling contours are ordered so that the contour declaring a referenced pair comes first', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
   // Document order: consumer first, provider second — the provider must be emitted first.
   const consumer = createContour(doc, { points: SQUARE });
   const provider = createContour(doc, { points: SQUARE });
-  const source = createNode(doc, { type: 'node/const/general', idtf: 'src', parentId: provider.id });
-  const target = createNode(doc, { type: 'node/const/general', idtf: 'tgt', parentId: consumer.id });
+  const source = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'src', parentId: provider.id });
+  const target = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'tgt', parentId: consumer.id });
   const declared = createPair(doc, {
-    type: EDGE,
+    scType: EDGE,
     beginId: a.id,
     endId: source.id,
     idtf: 'link',
     parentId: provider.id,
   });
-  const using = createPair(doc, { type: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
+  const using = createPair(doc, { scType: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.deepEqual(resolved.warnings, []);
@@ -284,20 +285,20 @@ test('sibling contours are ordered so that the contour declaring a referenced pa
 
 test('nested sibling contours are ordered via LCA when an inner child declares a referenced pair', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
   const consumer = createContour(doc, { points: SQUARE });
   const provider = createContour(doc, { points: SQUARE });
   const subProvider = createContour(doc, { points: SQUARE, parentId: provider.id });
-  const source = createNode(doc, { type: 'node/const/general', idtf: 'src', parentId: subProvider.id });
-  const target = createNode(doc, { type: 'node/const/general', idtf: 'tgt', parentId: consumer.id });
+  const source = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'src', parentId: subProvider.id });
+  const target = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'tgt', parentId: consumer.id });
   const declared = createPair(doc, {
-    type: EDGE,
+    scType: EDGE,
     beginId: a.id,
     endId: source.id,
     idtf: 'link',
     parentId: subProvider.id,
   });
-  const using = createPair(doc, { type: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
+  const using = createPair(doc, { scType: EDGE, beginId: declared.id, endId: target.id, parentId: consumer.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.deepEqual(resolved.warnings, []);
@@ -312,10 +313,10 @@ test('sibling contours referencing each other as pair endpoints do not trigger c
   const doc = createDocument();
   const c1 = createContour(doc, { points: SQUARE, idtf: 'c1' });
   const c2 = createContour(doc, { points: SQUARE, idtf: 'c2' });
-  const n1 = createNode(doc, { type: 'node/const/general', idtf: 'n1', parentId: c1.id });
-  const n2 = createNode(doc, { type: 'node/const/general', idtf: 'n2', parentId: c2.id });
-  createPair(doc, { type: EDGE, beginId: n1.id, endId: c2.id, parentId: c1.id });
-  createPair(doc, { type: EDGE, beginId: n2.id, endId: c1.id, parentId: c2.id });
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n1', parentId: c1.id });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n2', parentId: c2.id });
+  createPair(doc, { scType: EDGE, beginId: n1.id, endId: c2.id, parentId: c1.id });
+  createPair(doc, { scType: EDGE, beginId: n2.id, endId: c1.id, parentId: c2.id });
 
   const resolved = resolveDocumentForScs(doc);
   assert.deepEqual(resolved.warnings, []);

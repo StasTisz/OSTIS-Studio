@@ -184,7 +184,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
 
     case 'node': {
       const parentId = innermostContour(doc, scenePt);
-      const node = buildNode(doc, { type: host.getActiveNodeType(), pos: scenePt, parentId });
+      const node = buildNode(doc, { scType: host.getActiveNodeType(), pos: scenePt, parentId });
       host.executeCommand(new AddElementCommand(node, 'Add node'));
       host.select([node.id]);
       host.notify();
@@ -412,7 +412,7 @@ function finishPairGesture(host: GestureHost, sample: PointerSample, g: PairGest
         : NO_PARENT;
     const bends = extractPairBendPoints(g.strokeScene, startPt, endPt, bendEps);
     const pair = buildPair(doc, {
-      type: host.getActivePairType(),
+      scType: host.getActivePairType(),
       beginId: g.beginSnap.elementId,
       endId: endSnap.elementId,
       beginDot: g.beginSnap.dot,
@@ -442,7 +442,7 @@ function finishPairGesture(host: GestureHost, sample: PointerSample, g: PairGest
     } else {
       const newBegin = buildNode(
         doc,
-        { type: host.getActiveNodeType(), pos: startPt, parentId: innermostContour(doc, startPt) },
+        { scType: host.getActiveNodeType(), pos: startPt, parentId: innermostContour(doc, startPt) },
         String(nextNumericId++),
       );
       beginId = newBegin.id;
@@ -457,7 +457,7 @@ function finishPairGesture(host: GestureHost, sample: PointerSample, g: PairGest
     } else {
       const newEnd = buildNode(
         doc,
-        { type: host.getActiveNodeType(), pos: endPt, parentId: innermostContour(doc, endPt) },
+        { scType: host.getActiveNodeType(), pos: endPt, parentId: innermostContour(doc, endPt) },
         String(nextNumericId++),
       );
       endId = newEnd.id;
@@ -468,7 +468,7 @@ function finishPairGesture(host: GestureHost, sample: PointerSample, g: PairGest
     const pair = buildPair(
       doc,
       {
-        type: host.getActivePairType(),
+        scType: host.getActivePairType(),
         beginId,
         endId,
         beginDot,

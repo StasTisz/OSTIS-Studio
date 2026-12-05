@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { byKind, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
 import type { ScgDocument } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
 import { UTF_8, WINDOWS_1251, byteEncoding } from '../src/serialization/text/encoding.ts';
 import { GwfError, readGwf } from '../src/serialization/gwf/read.ts';
 import { gwfToXml, writeGwf } from '../src/serialization/gwf/write.ts';
@@ -15,13 +16,13 @@ function elementsOf(document: ScgDocument): unknown[] {
 }
 
 /** Writes the document in every charset and dialect and compares what comes back. */
-function assertRoundTrip(document: ScgDocument, label: string): void {
+function assertRoundTrip(document: ScgDocument, label: string, expectedWarnings = 0): void {
   for (const encoding of ENCODINGS) {
     for (const version of VERSIONS) {
       const what = `${label} as ${encoding} / GWF ${version}`;
       const bytes = writeGwf(document, { encoding, version });
       const reread = readGwf(bytes);
-      assert.deepEqual(reread.warnings, [], what);
+      assert.equal(reread.warnings.length, expectedWarnings, what);
       assert.equal(reread.document.encoding, encoding, what);
       assert.equal(reread.document.version, version, what);
       assert.deepEqual(elementsOf(reread.document), elementsOf(document), what);
@@ -32,7 +33,9 @@ function assertRoundTrip(document: ScgDocument, label: string): void {
 }
 
 test('a written sample reads back as the same document', () => {
-  for (const name of sampleNames()) assertRoundTrip(readGwf(loadSample(name)).document, name);
+  for (const name of sampleNames()) {
+    assertRoundTrip(readGwf(loadSample(name)).document, name, name === 'test2.gwf' ? 2 : 0);
+  }
 });
 
 test('the file is laid out the way KBE lays it out', () => {
@@ -67,7 +70,7 @@ test('a GWF 1.6 document keeps its legacy show_content marker, a 2.0 one does no
 test('text outside windows-1251 is stored as character references and restored on reading', () => {
   const document = createDocument();
   const idtf = '日本語 ✓ — «тест»';
-  createNode(document, { type: 'node/const/general', idtf });
+  createNode(document, { scType: ScType.ConstNode.value, idtf });
   const bytes = writeGwf(document, { encoding: 'windows-1251' });
   assert.equal(byKind(readGwf(bytes).document, 'node')[0]?.idtf, idtf);
   // Numeric references are what Qt's writer emits too, so the file stays valid for KBE.
@@ -77,11 +80,11 @@ test('text outside windows-1251 is stored as character references and restored o
 test('binary and multi-line text content survive both charsets', () => {
   const document = createDocument();
   createNode(document, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     content: { kind: 'data', mimeType: 'image/png', data: 'iVBORw0KGgo=\n' },
   });
   createNode(document, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     content: { kind: 'string', mimeType: 'content/term', data: 'Строка 1\nСтрока <b>2</b> & <?xml?>' },
   });
   for (const encoding of ENCODINGS) {
@@ -100,7 +103,7 @@ test('binary and multi-line text content survive both charsets', () => {
 test('content with "]]>" is written as escaped text so that KBE reads it in full', () => {
   const document = createDocument();
   createNode(document, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     content: { kind: 'string', mimeType: 'content/term', data: 'a]]>b' },
   });
   const xml = gwfToXml(document, '2.0', UTF_8);
@@ -110,7 +113,7 @@ test('content with "]]>" is written as escaped text so that KBE reads it in full
 
   // The ordinary case is a single CDATA node, as in files written by KBE.
   createNode(document, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     content: { kind: 'string', mimeType: 'content/term', data: '<i>обычный</i> текст' },
   });
   assert.match(gwfToXml(document, '2.0', UTF_8), /<content [^>]*><!\[CDATA\[<i>обычный<\/i> текст\]\]><\/content>/);
@@ -119,7 +122,7 @@ test('content with "]]>" is written as escaped text so that KBE reads it in full
 test('content that windows-1251 cannot hold is refused in that charset instead of being corrupted', () => {
   const document = createDocument();
   createNode(document, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     content: { kind: 'string', mimeType: 'content/term', data: '日本語' },
   });
   assert.throws(() => writeGwf(document, { encoding: 'windows-1251' }), GwfError);
@@ -128,8 +131,8 @@ test('content that windows-1251 cannot hold is refused in that charset instead o
 
 test('a new document with every kind of object reads back unchanged', () => {
   const document = createDocument();
-  const a = createNode(document, { type: 'node/const/group', idtf: 'множество', pos: { x: 0, y: 0 } });
-  const b = createNode(document, { type: 'node/const/abstract', idtf: 'точка', pos: { x: 120, y: 60 } });
+  const a = createNode(document, { scType: ScType.ConstNodeClass.value, idtf: 'множество', pos: { x: 0, y: 0 } });
+  const b = createNode(document, { scType: ScType.ConstNodeSuperclass.value, idtf: 'точка', pos: { x: 120, y: 60 } });
   const bus = createBus(document, {
     ownerId: a.id,
     points: [
@@ -139,14 +142,14 @@ test('a new document with every kind of object reads back unchanged', () => {
     ],
   });
   createPair(document, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: bus.id,
     endId: b.id,
     beginDot: 0.5,
     endDot: 0.25,
     points: [{ x: 90, y: 30 }],
   });
-  createPair(document, { type: 'pair/var/-/-/noorient', beginId: a.id, endId: b.id });
+  createPair(document, { scType: ScType.VarCommonEdge.value, beginId: a.id, endId: b.id });
   const contour = createContour(document, {
     points: [
       { x: -10, y: -10 },
@@ -155,7 +158,7 @@ test('a new document with every kind of object reads back unchanged', () => {
       { x: -10, y: 120 },
     ],
   });
-  createPair(document, { type: 'pair/-/-/-/orient', beginId: b.id, endId: contour.id, parentId: contour.id });
+  createPair(document, { scType: ScType.CommonArc.value, beginId: b.id, endId: contour.id, parentId: contour.id });
   assertRoundTrip(document, 'new document');
 
   const xml = gwfToXml(document, '2.0', UTF_8);
@@ -207,7 +210,7 @@ test('attributes the model does not know are kept and written back', () => {
 
 test('a document cannot be written with values GWF cannot express', () => {
   const document = createDocument();
-  const node = createNode(document, { type: 'node/const/general' });
+  const node = createNode(document, { scType: ScType.ConstNode.value });
   node.pos.x = Number.NaN;
   assert.throws(() => writeGwf(document), GwfError);
 });

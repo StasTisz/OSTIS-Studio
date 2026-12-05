@@ -30,6 +30,7 @@ import {
 } from '../src/core/document.ts';
 import { CommandHistory, cloneElement } from '../src/core/history.ts';
 import type { ScgDocument, ScgElement } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
 
 const SQUARE = [
   { x: 0, y: 0 },
@@ -50,15 +51,15 @@ function snapshotDoc(doc: ScgDocument): { version: string; encoding: string; ele
 
 test('non-mutating builders create valid elements without touching the document', () => {
   const doc = createDocument();
-  const n1 = buildNode(doc, { type: 'node/const/general', idtf: 'a', pos: { x: 10, y: 20 } });
+  const n1 = buildNode(doc, { scType: ScType.ConstNode.value, idtf: 'a', pos: { x: 10, y: 20 } });
   assert.equal(doc.elements.size, 0);
   assert.equal(n1.id, '1');
 
-  const n2 = buildNode(doc, { type: 'node/var/abstract', idtf: '_b' }, '42');
+  const n2 = buildNode(doc, { scType: ScType.VarNodeSuperclass.value, idtf: '_b' }, '42');
   assert.equal(n2.id, '42');
 
   const pair = buildPair(doc, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: n1.id,
     endId: n2.id,
     points: [{ x: 5, y: 5 }],
@@ -93,9 +94,9 @@ test('non-mutating builders create valid elements without touching the document'
 
 test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b', pos: { x: 100, y: 0 } });
-  const c = createNode(doc, { type: 'node/const/general', idtf: 'c', pos: { x: 200, y: 0 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a', pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', pos: { x: 100, y: 0 } });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'c', pos: { x: 200, y: 0 } });
   const contour = createContour(doc, { points: SQUARE, idtf: 'box' });
   const bus = createBus(doc, {
     ownerId: a.id,
@@ -105,7 +106,7 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
     ],
   });
   const pair = createPair(doc, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: a.id,
     endId: b.id,
     beginDot: 0.25,
@@ -117,8 +118,7 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
   });
 
   const history = new CommandHistory(doc);
-  const extraNode = buildNode(doc, { type: 'node/const/class' as never, idtf: 'extra' });
-  extraNode.type = 'node/const/group';
+  const extraNode = buildNode(doc, { scType: ScType.ConstNodeClass.value, idtf: 'extra' });
 
   const checkCycle = (run: () => void, verifyAfter: () => void): void => {
     const before = snapshotDoc(doc);
@@ -149,12 +149,12 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
     () => assert.equal(a.idtf, 'alpha'),
   );
   checkCycle(
-    () => history.execute(new SetNodeTypeCommand(a.id, 'node/var/relation')),
-    () => assert.equal(a.type, 'node/var/relation'),
+    () => history.execute(new SetNodeTypeCommand(a.id, ScType.VarNodeNonRole.value)),
+    () => assert.equal(a.scType, ScType.VarNodeNonRole.value),
   );
   checkCycle(
-    () => history.execute(new SetPairTypeCommand(pair.id, 'pair/var/-/-/orient')),
-    () => assert.equal(pair.type, 'pair/var/-/-/orient'),
+    () => history.execute(new SetPairTypeCommand(pair.id, ScType.VarCommonArc.value)),
+    () => assert.equal(pair.scType, ScType.VarCommonArc.value),
   );
   checkCycle(
     () =>
@@ -208,7 +208,7 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
 
 test('atomic commands validate inputs and forbid contour cycles', () => {
   const doc = createDocument();
-  const n = createNode(doc, { type: 'node/const/general', idtf: 'n' });
+  const n = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n' });
   const c1 = createContour(doc, { points: SQUARE });
   const c2 = createContour(doc, { points: SQUARE, parentId: c1.id });
   const bus = createBus(doc, {
@@ -221,8 +221,8 @@ test('atomic commands validate inputs and forbid contour cycles', () => {
 
   assert.throws(() => new RemoveElementCommand('404').execute(doc), /does not exist/);
   assert.throws(() => new MoveElementCommand(n.id, Number.NaN, 0), /finite/);
-  assert.throws(() => new SetNodeTypeCommand(c1.id, 'node/const/general').execute(doc), /not a node/);
-  assert.throws(() => new SetPairTypeCommand(n.id, 'pair/const/-/-/orient').execute(doc), /not a pair/);
+  assert.throws(() => new SetNodeTypeCommand(c1.id, ScType.ConstNode.value).execute(doc), /not a node/);
+  assert.throws(() => new SetPairTypeCommand(n.id, ScType.ConstCommonArc.value).execute(doc), /not a pair/);
   assert.throws(
     () =>
       new SetContentCommand(c1.id, { kind: 'empty', mimeType: '', fileName: '', visible: true, data: '' }).execute(doc),
@@ -243,7 +243,7 @@ test('atomic commands validate inputs and forbid contour cycles', () => {
   assert.throws(() => new SetParentCommand(c1.id, c1.id).execute(doc), /cycle/);
   assert.throws(() => new SetParentCommand(c1.id, c2.id).execute(doc), /cycle/);
 
-  const pair = createPair(doc, { type: 'pair/const/-/-/orient', beginId: n.id, endId: c1.id });
+  const pair = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: n.id, endId: c1.id });
   assert.throws(() => new ReconnectPairCommand(pair.id, { beginId: '404' }).execute(doc), /does not exist/);
   assert.throws(() => new ReconnectPairCommand(pair.id, { endId: '404' }).execute(doc), /does not exist/);
   assert.throws(() => new ReversePairCommand(n.id).execute(doc), /not a pair/);
@@ -251,7 +251,7 @@ test('atomic commands validate inputs and forbid contour cycles', () => {
 
 test('MoveElementCommand coalesces with matching mergeKey and stays separate without it', () => {
   const doc = createDocument();
-  const n = createNode(doc, { type: 'node/const/general', pos: { x: 10, y: 20 } });
+  const n = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 10, y: 20 } });
   const history = new CommandHistory(doc);
 
   history.execute(new MoveElementCommand(n.id, 1, 2, 'drag-1'));
@@ -272,9 +272,9 @@ test('MoveElementCommand coalesces with matching mergeKey and stays separate wit
 
 test('createDeleteCommand cascades across buses, pairs, and pairs-on-pairs and undoes cleanly', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', idtf: 'a' });
-  const b = createNode(doc, { type: 'node/const/general', idtf: 'b' });
-  const c = createNode(doc, { type: 'node/const/general', idtf: 'c' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'c' });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -282,9 +282,9 @@ test('createDeleteCommand cascades across buses, pairs, and pairs-on-pairs and u
       { x: 10, y: 0 },
     ],
   });
-  const onBus = createPair(doc, { type: 'pair/const/pos/perm/orient/accessory', beginId: bus.id, endId: b.id });
-  const meta = createPair(doc, { type: 'pair/const/-/-/orient', beginId: onBus.id, endId: c.id });
-  const keep = createPair(doc, { type: 'pair/const/-/-/orient', beginId: b.id, endId: c.id });
+  const onBus = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: b.id });
+  const meta = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: onBus.id, endId: c.id });
+  const keep = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: b.id, endId: c.id });
 
   const before = snapshotDoc(doc);
   const history = new CommandHistory(doc);
@@ -303,8 +303,8 @@ test('createDeleteCommand handles contour children in both reparent and recursiv
   const doc = createDocument();
   const root = createContour(doc, { points: SQUARE, idtf: 'root' });
   const nested = createContour(doc, { points: SQUARE, idtf: 'nested', parentId: root.id });
-  const child = createNode(doc, { type: 'node/const/general', idtf: 'child', parentId: nested.id });
-  const topChild = createNode(doc, { type: 'node/const/general', idtf: 'topChild', parentId: root.id });
+  const child = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'child', parentId: nested.id });
+  const topChild = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'topChild', parentId: root.id });
 
   const before = snapshotDoc(doc);
   const history = new CommandHistory(doc);
@@ -330,10 +330,10 @@ test('createDeleteCommand handles contour children in both reparent and recursiv
 
 test('MoveVertexCommand moves a single bend vertex with coalescing and undoes cleanly', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 0 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
   const pair = createPair(doc, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: a.id,
     endId: b.id,
     points: [
@@ -356,7 +356,7 @@ test('MoveVertexCommand moves a single bend vertex with coalescing and undoes cl
 
 test('SetIdtfCommand and SetContentCommand coalesce typed edits with a mergeKey and undo to the first value', () => {
   const doc = createDocument();
-  const n = createNode(doc, { type: 'node/const/general', idtf: 'Sun' });
+  const n = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'Sun' });
   const history = new CommandHistory(doc);
 
   // Typing "Sunset" character by character inside one focus session.

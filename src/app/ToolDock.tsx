@@ -1,13 +1,13 @@
 /*
- * Left tool dock with the six SCg tools and the fly-out palettes of node / pair types.
+ * Left tool dock with the six SCg tools and the fly-out palettes of canonical OSTIS 0.10 node / pair types.
  */
 
-import { allNodeTypeAliases, allPairTypeAliases } from '../core/types.ts';
+import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { ScgGlyph } from './ScgGlyph.tsx';
 import { ToolIcon } from './icons.tsx';
-import { SHORT_NODE_LABELS, SHORT_PAIR_LABELS, TOOL_META } from './labels.ts';
+import { getNodeTypeLabel, getPairTypeLabel, getShortNodeLabel, getShortPairLabel, TOOL_META } from './labels.ts';
 
 interface ToolDockProps {
   readonly controller: EditorController;
@@ -41,16 +41,16 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
         <div className="type-palette" aria-label="Тип узла SCg">
           <div className="cad-palette-header">УЗЕЛ SCg</div>
           <div className="palette-grid">
-            {allNodeTypeAliases().map((alias) => (
+            {CANONICAL_NODE_TYPES_010.map((scType) => (
               <button
-                key={alias}
+                key={scType}
                 type="button"
-                className={`glyph-btn ${activeNodeType === alias ? 'active' : ''}`}
-                onClick={() => controller.setActiveNodeType(alias)}
-                title={alias}
+                className={`glyph-btn ${activeNodeType === scType ? 'active' : ''}`}
+                onClick={() => controller.setActiveNodeType(scType)}
+                title={getNodeTypeLabel(scType)}
               >
-                <ScgGlyph kind="node" type={alias} theme={theme} />
-                <span>{SHORT_NODE_LABELS[alias]}</span>
+                <ScgGlyph kind="node" scType={scType} theme={theme} />
+                <span>{getShortNodeLabel(scType)}</span>
               </button>
             ))}
           </div>
@@ -61,16 +61,16 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
         <div className="type-palette" aria-label="Тип пары SCg">
           <div className="cad-palette-header">КОННЕКТОР SCg</div>
           <div className="palette-grid pairs">
-            {allPairTypeAliases().map((alias) => (
+            {CANONICAL_PAIR_TYPES_010.map((scType) => (
               <button
-                key={alias}
+                key={scType}
                 type="button"
-                className={`glyph-btn ${activePairType === alias ? 'active' : ''}`}
-                onClick={() => controller.setActivePairType(alias)}
-                title={alias}
+                className={`glyph-btn ${activePairType === scType ? 'active' : ''}`}
+                onClick={() => controller.setActivePairType(scType)}
+                title={getPairTypeLabel(scType)}
               >
-                <ScgGlyph kind="pair" type={alias} theme={theme} />
-                <span>{SHORT_PAIR_LABELS[alias]}</span>
+                <ScgGlyph kind="pair" scType={scType} theme={theme} />
+                <span>{getShortPairLabel(scType)}</span>
               </button>
             ))}
           </div>

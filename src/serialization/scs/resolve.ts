@@ -224,7 +224,7 @@ function resolveNodesAndContours(
     const plan = scopePlans.get(scopeId);
 
     if (element.kind === 'node') {
-      const mapped = mapNodeToScs(element.type);
+      const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
 
       let scsId: string;
@@ -331,7 +331,7 @@ function resolvePairs(
       warnings.push(`Pair "${element.id}": unresolved begin/end "${missing}", skipped`);
       continue;
     }
-    const mapped = mapPairToScs(element.type);
+    const mapped = mapPairToScs(element.scType, element.legacyTemporalFuzzy);
     if (mapped.warning !== undefined) warnings.push(`Pair "${element.id}": ${mapped.warning}`);
     pairRecords.set(element.id, {
       element,

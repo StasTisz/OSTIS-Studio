@@ -3,7 +3,7 @@
  * (`builder.ts`): what the text says, before any decision about SCg elements is taken.
  */
 
-import type { NodeStruct, PairTypeAlias } from '../../core/types.ts';
+import type { ScNodeSemantic } from '../../core/types.ts';
 
 /** A reference to a node, anonymous node, sc-link, contour or pair that a sentence mentions. */
 export type IrRef =
@@ -38,7 +38,7 @@ export interface IrTriple {
   readonly scopeIrId: string;
   readonly src: IrRef;
   readonly dst: IrRef;
-  readonly type: PairTypeAlias;
+  readonly scType: number;
   readonly reversed: boolean;
   readonly attrs: readonly IrAttr[];
   readonly refKey: string;
@@ -60,10 +60,10 @@ export interface ScsIr {
   /** `name = [content];;` assignments. */
   readonly namedLinks: ReadonlyMap<string, IrNamedLink>;
   /** Node type declared for a name, per scope and globally (first declaration wins). */
-  readonly declaredTypesByScope: ReadonlyMap<string, NodeStruct>;
-  readonly declaredTypesAny: ReadonlyMap<string, NodeStruct>;
+  readonly declaredTypesByScope: ReadonlyMap<string, ScNodeSemantic>;
+  readonly declaredTypesAny: ReadonlyMap<string, ScNodeSemantic>;
   readonly declaredNamesInScope: ReadonlyMap<string, ReadonlySet<string>>;
   /** sc-link key → node type declared for that link (`sc_link_class -> [..]`). */
-  readonly linkDeclaredStruct: ReadonlyMap<string, NodeStruct>;
+  readonly linkDeclaredStruct: ReadonlyMap<string, ScNodeSemantic>;
   readonly warnings: readonly string[];
 }

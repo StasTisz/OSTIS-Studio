@@ -10,7 +10,7 @@ import type {
   ByteEncodingName,
   ScgText,
 } from '../../core/model.ts';
-import { isArcAlias, nodeAliasToGwf, pairAliasToGwf } from '../../core/types.ts';
+import { isGwfArcScType, scTypeToGwfNodeType, scTypeToGwfPairType } from './types.ts';
 import { byteEncoding, type ByteEncoding } from '../text/encoding.ts';
 import { XmlWriter } from '../xml/xml.ts';
 import { CONTENT_EXTRA_PREFIX, CONTENT_GWF_BY_KIND } from './format.ts';
@@ -23,6 +23,11 @@ export interface GwfWriteOptions {
   encoding?: ByteEncodingName;
 }
 
+export interface GwfWriteResult {
+  readonly bytes: Uint8Array;
+  readonly warnings: string[];
+}
+
 type Attrs = [string, string][];
 
 /**
@@ -31,12 +36,27 @@ type Attrs = [string, string][];
  * KBE's own writer uses.
  */
 export function writeGwf(document: ScgDocument, options: GwfWriteOptions = {}): Uint8Array {
+  return writeGwfWithWarnings(document, options).bytes;
+}
+
+/**
+ * Writes the document as GWF bytes and returns any lossy-downgrade warnings for
+ * OSTIS 0.10 types that legacy GWF 1.6/2.0 cannot represent directly.
+ */
+export function writeGwfWithWarnings(document: ScgDocument, options: GwfWriteOptions = {}): GwfWriteResult {
   const encoding = byteEncoding(options.encoding ?? document.encoding);
-  return encoding.encode(gwfToXml(document, options.version ?? document.version, encoding));
+  const warnings: string[] = [];
+  const bytes = encoding.encode(gwfToXml(document, options.version ?? document.version, encoding, warnings));
+  return { bytes, warnings };
 }
 
 /** The document as GWF text, before charset encoding. */
-export function gwfToXml(document: ScgDocument, version: GwfVersion, encoding: ByteEncoding): string {
+export function gwfToXml(
+  document: ScgDocument,
+  version: GwfVersion,
+  encoding: ByteEncoding,
+  warnings?: string[],
+): string {
   const writer = new XmlWriter(encoding.canEncode);
   writer
     .declaration(encoding.xmlLabel)
@@ -49,10 +69,10 @@ export function gwfToXml(document: ScgDocument, version: GwfVersion, encoding: B
   for (const element of document.elements.values()) {
     switch (element.kind) {
       case 'node':
-        writeNode(writer, element, version, busOwners, encoding);
+        writeNode(writer, element, version, busOwners, encoding, warnings);
         break;
       case 'pair':
-        writePair(writer, document, element);
+        writePair(writer, document, element, warnings);
         break;
       case 'bus':
         writeBus(writer, element);
@@ -162,9 +182,14 @@ function writeNode(
   version: GwfVersion,
   busOwners: ReadonlySet<string>,
   encoding: ByteEncoding,
+  warnings?: string[],
 ): void {
+  const mapped = scTypeToGwfNodeType(node.scType);
+  if (mapped.warning !== undefined && warnings !== undefined) {
+    warnings.push(`Node "${node.id}": ${mapped.warning}`);
+  }
   const attrs: Attrs = [
-    ...objectAttrs(node, nodeAliasToGwf(node.type)),
+    ...objectAttrs(node, mapped.gwfType),
     ['x', num(node.pos.x, node)],
     ['y', num(node.pos.y, node)],
     ['haveBus', busOwners.has(node.id) ? 'true' : 'false'],
@@ -204,12 +229,16 @@ function writeNode(
   writer.end('node');
 }
 
-function writePair(writer: XmlWriter, document: ScgDocument, pair: ScgPair): void {
+function writePair(writer: XmlWriter, document: ScgDocument, pair: ScgPair, warnings?: string[]): void {
   const begin = anchorOf(document, pair.beginId);
   const end = anchorOf(document, pair.endId);
-  const tag = isArcAlias(pair.type) ? 'arc' : 'pair';
+  const tag = isGwfArcScType(pair.scType) ? 'arc' : 'pair';
+  const mapped = scTypeToGwfPairType(pair.scType, pair.legacyTemporalFuzzy);
+  if (mapped.warning !== undefined && warnings !== undefined) {
+    warnings.push(`Pair "${pair.id}": ${mapped.warning}`);
+  }
   writer.start(tag, [
-    ...objectAttrs(pair, pairAliasToGwf(pair.type)),
+    ...objectAttrs(pair, mapped.gwfType),
     ['id_b', pair.beginId],
     ['id_e', pair.endId],
     ['b_x', num(begin.x, pair)],

@@ -1,116 +1,142 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  allNodeTypeAliases,
-  allPairTypeAliases,
-  isArcAlias,
-  isNotDefineNodeAlias,
-  isVarNodeAlias,
-  nodeAliasFromGwf,
-  nodeAliasToGwf,
-  pairAliasFromGwf,
-  pairAliasToGwf,
-  parseNodeAlias,
-  parsePairAlias,
+  CANONICAL_NODE_TYPES_010,
+  CANONICAL_PAIR_TYPES_010,
+  ScType,
+  decomposeConnectorScType,
+  decomposeNodeScType,
+  isNotDefineNodeScType,
+  isVarNodeScType,
 } from '../src/core/types.ts';
+import {
+  gwfNodeTypeToScType,
+  gwfPairTypeToScType,
+  isGwfArcScType,
+  scTypeToGwfNodeType,
+  scTypeToGwfPairType,
+} from '../src/serialization/gwf/types.ts';
 
-test('every node alias round-trips through the spelling KBE writes', () => {
-  const aliases = allNodeTypeAliases();
-  assert.equal(aliases.length, 17);
-  for (const alias of aliases) assert.equal(nodeAliasFromGwf(nodeAliasToGwf(alias)), alias);
+const ALL_GWF_NODE_TYPES: readonly number[] = [
+  ...CANONICAL_NODE_TYPES_010,
+  ScType.ConstNodeMaterial.value,
+  ScType.VarNodeMaterial.value,
+];
+
+const ALL_GWF_PAIR_TYPES: readonly number[] = CANONICAL_PAIR_TYPES_010.filter(
+  (scType) => decomposeConnectorScType(scType).actuality === 'unspecified',
+);
+
+test('every GWF node scType round-trips through the spelling KBE writes', () => {
+  assert.equal(ALL_GWF_NODE_TYPES.length, 17);
+  for (const scType of ALL_GWF_NODE_TYPES) {
+    const gwf = scTypeToGwfNodeType(scType);
+    assert.equal(gwfNodeTypeToScType(gwf.gwfType)?.scType, scType);
+  }
 });
 
-test('every pair alias round-trips through the spelling KBE writes', () => {
-  const aliases = allPairTypeAliases();
-  assert.equal(aliases.length, 19);
-  for (const alias of aliases) assert.equal(pairAliasFromGwf(pairAliasToGwf(alias)), alias);
+test('every GWF pair scType round-trips through the spelling KBE writes', () => {
+  assert.equal(ALL_GWF_PAIR_TYPES.length, 17);
+  for (const scType of ALL_GWF_PAIR_TYPES) {
+    const gwf = scTypeToGwfPairType(scType);
+    assert.equal(gwfPairTypeToScType(gwf.gwfType)?.scType, scType);
+  }
 });
 
-test('legacy spellings collapse onto the same aliases KBE maps them to', () => {
-  assert.equal(nodeAliasFromGwf('node/const/atom'), 'node/const/group');
-  assert.equal(nodeAliasFromGwf('node/const/symmetry'), 'node/const/tuple');
-  assert.equal(nodeAliasFromGwf('node/const/asymmetry'), 'node/const/tuple');
-  assert.equal(nodeAliasFromGwf('node/var/not_define'), 'node/var/general');
-  assert.equal(nodeAliasFromGwf('node/meta/predmet'), 'node/var/abstract');
-  assert.equal(nodeAliasFromGwf('node/meta/not_define'), 'node/-/not_define');
-  assert.equal(nodeAliasToGwf('node/const/abstract'), 'node/const/predmet');
-  assert.equal(nodeAliasToGwf('node/const/role'), 'node/const/attribute');
+test('legacy GWF spellings collapse onto canonical ScType 0.10 bitmasks', () => {
+  assert.equal(gwfNodeTypeToScType('node/const/atom')?.scType, ScType.ConstNodeClass.value);
+  assert.equal(gwfNodeTypeToScType('node/const/symmetry')?.scType, ScType.ConstNodeTuple.value);
+  assert.equal(gwfNodeTypeToScType('node/const/asymmetry')?.scType, ScType.ConstNodeTuple.value);
+  assert.equal(gwfNodeTypeToScType('node/var/not_define')?.scType, ScType.VarNode.value);
+  assert.equal(gwfNodeTypeToScType('node/meta/predmet')?.scType, ScType.VarNodeSuperclass.value);
+  assert.equal(gwfNodeTypeToScType('node/meta/not_define')?.scType, ScType.Node.value);
+  assert.equal(scTypeToGwfNodeType(ScType.ConstNodeSuperclass.value).gwfType, 'node/const/predmet');
+  assert.equal(scTypeToGwfNodeType(ScType.ConstNodeRole.value).gwfType, 'node/const/attribute');
 
-  assert.equal(pairAliasFromGwf('arc/meta/neg/temp'), 'pair/var/neg/temp/orient/accessory');
-  assert.equal(pairAliasFromGwf('pair/meta/orient'), 'pair/var/-/-/orient');
-  assert.equal(pairAliasFromGwf('pair/const/synonym'), 'pair/const/-/-/noorient');
-  assert.equal(pairAliasToGwf('pair/const/-/-/noorient'), 'pair/const/synonym');
-  assert.equal(pairAliasToGwf('pair/-/-/-/orient/accessory'), 'arc/-/-');
+  assert.equal(gwfPairTypeToScType('arc/meta/neg/temp')?.scType, ScType.VarTempNegArc.value);
+  assert.equal(gwfPairTypeToScType('pair/meta/orient')?.scType, ScType.VarCommonArc.value);
+  assert.equal(gwfPairTypeToScType('pair/const/synonym')?.scType, ScType.ConstCommonEdge.value);
+  assert.equal(scTypeToGwfPairType(ScType.ConstCommonEdge.value).gwfType, 'pair/const/synonym');
+  assert.equal(scTypeToGwfPairType(ScType.MembershipArc.value).gwfType, 'arc/-/-');
 });
 
-test('a type KBE does not know is reported, not guessed', () => {
-  assert.equal(nodeAliasFromGwf('node/const/wat'), undefined);
-  assert.equal(nodeAliasFromGwf('node/meta/material'), undefined, 'missing from the KBE map as well');
-  assert.equal(nodeAliasFromGwf('toString'), undefined, 'prototype members are not types');
-  assert.equal(pairAliasFromGwf('arc/const/pos/perm'), undefined);
-  assert.equal(pairAliasFromGwf('pair/const/noorient'), undefined);
+test('a GWF type KBE does not know is reported, not guessed', () => {
+  assert.equal(gwfNodeTypeToScType('node/const/wat'), undefined);
+  assert.equal(gwfNodeTypeToScType('node/meta/material'), undefined, 'missing from the KBE map as well');
+  assert.equal(gwfNodeTypeToScType('toString'), undefined, 'prototype members are not types');
+  assert.equal(gwfPairTypeToScType('arc/const/pos/perm'), undefined);
+  assert.equal(gwfPairTypeToScType('pair/const/noorient'), undefined);
 });
 
-test('arcs and edges are told apart by the accessory suffix', () => {
-  assert.equal(isArcAlias('pair/const/pos/perm/orient/accessory'), true);
-  assert.equal(isArcAlias('pair/var/fuz/temp/orient/accessory'), true);
-  assert.equal(isArcAlias('pair/-/-/-/orient/accessory'), true);
-  for (const alias of [
-    'pair/const/-/-/orient',
-    'pair/var/-/-/noorient',
-    'pair/-/-/-/orient',
-    'pair/-/-/-/noorient',
-  ] as const) {
-    assert.equal(isArcAlias(alias), false, alias);
+test('arcs and edges are told apart by ScType membership bit', () => {
+  assert.equal(isGwfArcScType(ScType.ConstPermPosArc.value), true);
+  assert.equal(isGwfArcScType(ScType.VarFuzArc.value), true);
+  assert.equal(isGwfArcScType(ScType.MembershipArc.value), true);
+  for (const scType of [
+    ScType.ConstCommonArc.value,
+    ScType.VarCommonEdge.value,
+    ScType.CommonArc.value,
+    ScType.CommonEdge.value,
+  ]) {
+    assert.equal(isGwfArcScType(scType), false, `0x${scType.toString(16)}`);
   }
 });
 
 test('modern GWF 2.0 node and pair spellings (perm/super_group/membership) are accepted', () => {
-  assert.equal(nodeAliasFromGwf('node/const/perm/general'), 'node/const/general');
-  assert.equal(nodeAliasFromGwf('node/const/perm/group'), 'node/const/group');
-  assert.equal(nodeAliasFromGwf('node/const/perm/relation'), 'node/const/relation');
-  assert.equal(nodeAliasFromGwf('node/const/perm/role'), 'node/const/role');
-  assert.equal(nodeAliasFromGwf('node/const/perm/super_group'), 'node/const/abstract');
-  assert.equal(nodeAliasFromGwf('node/const/perm/tuple'), 'node/const/tuple');
-  assert.equal(nodeAliasFromGwf('node/var/perm/group'), 'node/var/group');
+  assert.equal(gwfNodeTypeToScType('node/const/perm/general')?.scType, ScType.ConstNode.value);
+  assert.equal(gwfNodeTypeToScType('node/const/perm/group')?.scType, ScType.ConstNodeClass.value);
+  assert.equal(gwfNodeTypeToScType('node/const/perm/relation')?.scType, ScType.ConstNodeNonRole.value);
+  assert.equal(gwfNodeTypeToScType('node/const/perm/role')?.scType, ScType.ConstNodeRole.value);
+  assert.equal(gwfNodeTypeToScType('node/const/perm/super_group')?.scType, ScType.ConstNodeSuperclass.value);
+  assert.equal(gwfNodeTypeToScType('node/const/perm/tuple')?.scType, ScType.ConstNodeTuple.value);
+  assert.equal(gwfNodeTypeToScType('node/var/perm/group')?.scType, ScType.VarNodeClass.value);
 
-  assert.equal(pairAliasFromGwf('pair/const/-/perm/orient'), 'pair/const/-/-/orient');
-  assert.equal(pairAliasFromGwf('pair/var/-/perm/noorient'), 'pair/var/-/-/noorient');
-  assert.equal(pairAliasFromGwf('pair/const/pos/perm/orient/membership'), 'pair/const/pos/perm/orient/accessory');
-  assert.equal(pairAliasFromGwf('pair/var/neg/temp/orient/membership'), 'pair/var/neg/temp/orient/accessory');
+  assert.equal(gwfPairTypeToScType('pair/const/-/perm/orient')?.scType, ScType.ConstCommonArc.value);
+  assert.equal(gwfPairTypeToScType('pair/var/-/perm/noorient')?.scType, ScType.VarCommonEdge.value);
+  assert.equal(gwfPairTypeToScType('pair/const/pos/perm/orient/membership')?.scType, ScType.ConstPermPosArc.value);
+  assert.equal(gwfPairTypeToScType('pair/var/neg/temp/orient/membership')?.scType, ScType.VarTempNegArc.value);
 });
 
-test('parseNodeAlias and parsePairAlias decompose every alias consistently with isArcAlias', () => {
-  assert.deepEqual(parseNodeAlias('node/const/general'), { constness: 'const', struct: 'general' });
-  assert.deepEqual(parseNodeAlias('node/var/group'), { constness: 'var', struct: 'group' });
-  assert.deepEqual(parseNodeAlias('node/-/not_define'), { constness: '-', struct: 'not_define' });
-  for (const alias of allNodeTypeAliases()) {
-    assert.equal(isVarNodeAlias(alias), alias.startsWith('node/var/'), alias);
-    assert.equal(isNotDefineNodeAlias(alias), alias === 'node/-/not_define', alias);
+test('decomposeNodeScType and decomposeConnectorScType agree with isGwfArcScType and canonical 0.10 lists', () => {
+  assert.deepEqual(decomposeNodeScType(ScType.ConstNode.value), {
+    constancy: 'const',
+    semantic: 'general',
+    isLink: false,
+  });
+  assert.deepEqual(decomposeNodeScType(ScType.VarNodeClass.value), {
+    constancy: 'var',
+    semantic: 'class',
+    isLink: false,
+  });
+  assert.deepEqual(decomposeNodeScType(ScType.Node.value), {
+    constancy: 'unspecified',
+    semantic: 'general',
+    isLink: false,
+  });
+
+  assert.equal(CANONICAL_NODE_TYPES_010.length, 15);
+  assert.equal(CANONICAL_PAIR_TYPES_010.length, 25);
+
+  for (const scType of ALL_GWF_NODE_TYPES) {
+    assert.equal(isVarNodeScType(scType), ScType.from(scType).isVar());
+    assert.equal(isNotDefineNodeScType(scType), scType === ScType.Node.value);
   }
 
-  assert.deepEqual(parsePairAlias('pair/var/neg/temp/orient/accessory'), {
-    accessory: true,
-    oriented: true,
-    constness: 'var',
-    sign: 'neg',
-    temporal: 'temp',
+  assert.deepEqual(decomposeConnectorScType(ScType.VarTempNegArc.value), {
+    kind: 'membership_arc',
+    constancy: 'var',
+    positivity: 'neg',
+    permanency: 'temp',
+    actuality: 'unspecified',
   });
-  assert.deepEqual(parsePairAlias('pair/const/-/-/noorient'), {
-    accessory: false,
-    oriented: false,
-    constness: 'const',
-    sign: 'undef',
-    temporal: 'undef',
+  assert.deepEqual(decomposeConnectorScType(ScType.ConstCommonEdge.value), {
+    kind: 'common_edge',
+    constancy: 'const',
+    positivity: 'unspecified',
+    permanency: 'unspecified',
+    actuality: 'unspecified',
   });
-  assert.deepEqual(parsePairAlias('pair/-/-/-/orient/accessory'), {
-    accessory: true,
-    oriented: true,
-    constness: 'undef',
-    sign: 'undef',
-    temporal: 'undef',
-  });
-  for (const alias of allPairTypeAliases()) {
-    assert.equal(parsePairAlias(alias).accessory, isArcAlias(alias), alias);
+  for (const scType of CANONICAL_PAIR_TYPES_010) {
+    assert.equal(decomposeConnectorScType(scType).kind === 'membership_arc', isGwfArcScType(scType));
   }
 });

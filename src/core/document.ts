@@ -11,7 +11,7 @@ import type {
   ScgNode,
   ScgPair,
 } from './model.ts';
-import type { NodeTypeAlias, PairTypeAlias } from './types.ts';
+import { isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from './types.ts';
 
 /** `parentId` value of objects that are not inside a contour. */
 export const NO_PARENT = '0';
@@ -75,7 +75,9 @@ export function busOfNode(doc: ScgDocument, nodeId: string): ScgBus | undefined 
 }
 
 export interface NewNodeInit {
-  type: NodeTypeAlias;
+  scType?: number;
+  inferredScType?: number;
+  visualAliasOfId?: string;
   idtf?: string;
   pos?: Point;
   parentId?: string;
@@ -96,6 +98,12 @@ export interface ScgContentInit {
  * `id` defaults to `nextId(doc)`; nested objects are copied so callers may reuse their inits.
  */
 export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): ScgNode {
+  const contentKind = init.content?.kind ?? 'empty';
+  const rawScType = init.scType ?? ScType.ConstNode.value;
+  const scType = syncNodeLinkBit(rawScType, contentKind !== 'empty', false);
+  if (!isValidNodeScType(scType)) {
+    throw new Error(`Invalid node scType: 0x${scType.toString(16)}`);
+  }
   return {
     kind: 'node',
     id: id ?? nextId(doc),
@@ -103,10 +111,12 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: init.shapeColor ?? 0,
     text: { font: 'Arial', fontSize: 12 },
-    type: init.type,
+    scType,
+    ...(init.inferredScType !== undefined ? { inferredScType: init.inferredScType } : {}),
+    ...(init.visualAliasOfId !== undefined ? { visualAliasOfId: init.visualAliasOfId } : {}),
     pos: init.pos !== undefined ? { x: init.pos.x, y: init.pos.y } : { x: 0, y: 0 },
     content: {
-      kind: init.content?.kind ?? 'empty',
+      kind: contentKind,
       mimeType: init.content?.mimeType ?? '',
       fileName: init.content?.fileName ?? '',
       visible: init.content?.visible ?? true,
@@ -122,7 +132,8 @@ export function createNode(doc: ScgDocument, init: NewNodeInit): ScgNode {
 }
 
 export interface NewPairInit {
-  type: PairTypeAlias;
+  scType?: number;
+  legacyTemporalFuzzy?: true;
   beginId: string;
   endId: string;
   idtf?: string;
@@ -135,6 +146,10 @@ export interface NewPairInit {
 
 /** Builds a pair without adding it (see `buildNode`). */
 export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): ScgPair {
+  const scType = init.scType ?? ScType.ConstPermPosArc.value;
+  if (!isValidPairScType(scType)) {
+    throw new Error(`Invalid pair scType: 0x${scType.toString(16)}`);
+  }
   return {
     kind: 'pair',
     id: id ?? nextId(doc),
@@ -142,7 +157,8 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: init.shapeColor ?? 0,
     text: {},
-    type: init.type,
+    scType,
+    ...(init.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true } : {}),
     beginId: init.beginId,
     endId: init.endId,
     beginDot: init.beginDot ?? 0,

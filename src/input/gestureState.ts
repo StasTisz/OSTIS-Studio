@@ -5,7 +5,6 @@
  */
 
 import type { Point, ScgDocument } from '../core/model.ts';
-import type { NodeTypeAlias, PairTypeAlias } from '../core/types.ts';
 import type { ScgCommand } from '../core/history.ts';
 import type { SceneGeometry } from '../rendering/geometry.ts';
 import type { PointerKind } from '../core/pointer.ts';
@@ -81,8 +80,8 @@ export interface GestureHost {
 
   getTool(): EditorTool;
   getTouchMode(): TouchMode;
-  getActiveNodeType(): NodeTypeAlias;
-  getActivePairType(): PairTypeAlias;
+  getActiveNodeType(): number;
+  getActivePairType(): number;
   isAutoCreateNodesForPair(): boolean;
 
   getSelectedIds(): ReadonlySet<string>;

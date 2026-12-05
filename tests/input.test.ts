@@ -11,6 +11,7 @@ import {
 } from '../src/core/document.ts';
 import { EditorController } from '../src/input/controller.ts';
 import type { PointerSample } from '../src/input/types.ts';
+import { ScType } from '../src/core/types.ts';
 
 function ptr(overrides: Partial<PointerSample> & Pick<PointerSample, 'x' | 'y'>): PointerSample {
   return {
@@ -33,14 +34,14 @@ test('node tool creates nodes inside enclosing contour and supports undo/redo', 
       { x: 0, y: 200 },
     ],
   });
-  const ctrl = new EditorController(doc, { tool: 'node', activeNodeType: 'node/const/abstract' });
+  const ctrl = new EditorController(doc, { tool: 'node', activeNodeType: ScType.ConstNodeSuperclass.value });
 
   ctrl.onPointerDown(ptr({ x: 80, y: 90 }));
   ctrl.onPointerUp(ptr({ x: 80, y: 90, buttons: 0 }));
 
   const nodes = byKind(doc, 'node');
   assert.equal(nodes.length, 1);
-  assert.equal(nodes[0]?.type, 'node/const/abstract');
+  assert.equal(nodes[0]?.scType, ScType.ConstNodeSuperclass.value);
   assert.equal(nodes[0]?.parentId, contour.id);
   assert.deepEqual(validateDocument(doc), []);
 
@@ -52,8 +53,8 @@ test('node tool creates nodes inside enclosing contour and supports undo/redo', 
 
 test('pair tool connects nodes, keeps straight arcs clean, preserves bends, and auto-creates missing nodes', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 50, y: 100 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 250, y: 100 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 50, y: 100 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 250, y: 100 } });
   const ctrl = new EditorController(doc, { tool: 'pair' });
 
   // 1. Straight pen stroke from a to b using coalesced events.
@@ -111,10 +112,10 @@ test('pair tool connects nodes, keeps straight arcs clean, preserves bends, and 
 
 test('pair tool snaps onto existing pairs and buses with KBE dot position', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 100 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 100 } });
-  const r = createNode(doc, { type: 'node/const/relation', pos: { x: 100, y: 20 } });
-  const basePair = createPair(doc, { type: 'pair/const/-/-/orient', beginId: a.id, endId: b.id });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 100 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 100 } });
+  const r = createNode(doc, { scType: ScType.ConstNodeNonRole.value, pos: { x: 100, y: 20 } });
+  const basePair = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id });
 
   const ctrl = new EditorController(doc, { tool: 'pair' });
   ctrl.onPointerDown(ptr({ x: 100, y: 20 }));
@@ -131,7 +132,7 @@ test('pair tool snaps onto existing pairs and buses with KBE dot position', () =
 
 test('bus tool creates a bus on a node and refuses a duplicate bus on the same node', () => {
   const doc = createDocument();
-  createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 100 } });
+  createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
   const ctrl = new EditorController(doc, { tool: 'bus' });
 
   ctrl.onPointerDown(ptr({ x: 100, y: 100 }));
@@ -149,7 +150,7 @@ test('bus tool creates a bus on a node and refuses a duplicate bus on the same n
 
 test('select tool drags node with its bus in one coalesced undo step, and drags empty canvas to pan', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 100 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
   const ctrl = new EditorController(doc, { tool: 'bus' });
   ctrl.onPointerDown(ptr({ x: 100, y: 100 }));
   ctrl.onPointerMove(ptr({ x: 100, y: 160 }));
@@ -183,8 +184,8 @@ test('select tool drags node with its bus in one coalesced undo step, and drags 
 
 test('contour tool creates a contour and reparents enclosed nodes in one undo step', () => {
   const doc = createDocument();
-  const inside = createNode(doc, { type: 'node/const/general', pos: { x: 150, y: 150 } });
-  const outside = createNode(doc, { type: 'node/const/general', pos: { x: 350, y: 150 } });
+  const inside = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 150, y: 150 } });
+  const outside = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 350, y: 150 } });
   const ctrl = new EditorController(doc, { tool: 'contour' });
 
   ctrl.onPointerDown(ptr({ x: 100, y: 100 }));
@@ -205,9 +206,9 @@ test('contour tool creates a contour and reparents enclosed nodes in one undo st
 
 test('eraser tool cascades across swiped elements in a single undo step', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 50, y: 100 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 100 } });
-  createPair(doc, { type: 'pair/const/-/-/orient', beginId: a.id, endId: b.id });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 50, y: 100 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 100 } });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id });
 
   const ctrl = new EditorController(doc, { tool: 'eraser' });
   ctrl.onPointerDown(ptr({ x: 50, y: 100 }));
@@ -316,9 +317,9 @@ test('mouse wheel zoom, Space/RMB pan, and keyboard shortcuts work cleanly', () 
 
 test('select tool drags existing pair bend vertex and pulls new bend from segment midpoint in one undo step each', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 0 } });
-  const pair = createPair(doc, { type: 'pair/const/-/-/orient', beginId: a.id, endId: b.id });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
+  const pair = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id });
 
   const ctrl = new EditorController(doc, { tool: 'select' });
   ctrl.select([pair.id]);
@@ -350,7 +351,7 @@ test('select tool drags existing pair bend vertex and pulls new bend from segmen
 
 test('select tool fires onElementTap on tap without drag, and suppresses it when dragged', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 100 }, idtf: 'Sun' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 }, idtf: 'Sun' });
   const ctrl = new EditorController(doc, { tool: 'select' });
 
   const taps: string[] = [];
@@ -377,10 +378,10 @@ test('select tool fires onElementTap on tap without drag, and suppresses it when
 
 test('eraser deletes only a bend vertex when tapped on it, and deletes whole pair when swiped across segment', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 0 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
   const pair = createPair(doc, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: a.id,
     endId: b.id,
     points: [

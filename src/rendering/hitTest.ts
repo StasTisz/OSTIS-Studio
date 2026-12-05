@@ -4,7 +4,7 @@
 
 import type { ElementKind, Point, ScgContour, ScgDocument, ScgElement, ScgNode } from '../core/model.ts';
 import type { PointerKind } from '../core/pointer.ts';
-import { isNotDefineNodeAlias, isVarNodeAlias } from '../core/types.ts';
+import { isNotDefineNodeScType, isVarNodeScType } from '../core/types.ts';
 import {
   BUS_WIDTH,
   NODE_NOT_DEFINE_RADIUS,
@@ -53,14 +53,14 @@ function hitNode(node: ScgNode, scenePoint: Point, toleranceScene: number, linkB
     return dist <= toleranceScene ? dist : null;
   }
 
-  if (isVarNodeAlias(node.type)) {
+  if (isVarNodeScType(node.scType)) {
     const dx = Math.max(0, Math.abs(scenePoint.x - node.pos.x) - NODE_VAR_HALF);
     const dy = Math.max(0, Math.abs(scenePoint.y - node.pos.y) - NODE_VAR_HALF);
     const dist = Math.hypot(dx, dy);
     return dist <= toleranceScene ? dist : null;
   }
 
-  const radius = isNotDefineNodeAlias(node.type) ? NODE_NOT_DEFINE_RADIUS : NODE_RADIUS;
+  const radius = isNotDefineNodeScType(node.scType) ? NODE_NOT_DEFINE_RADIUS : NODE_RADIUS;
   const dist = Math.hypot(scenePoint.x - node.pos.x, scenePoint.y - node.pos.y);
   return dist <= radius + toleranceScene ? Math.max(0, dist - radius) : null;
 }

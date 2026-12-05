@@ -12,7 +12,7 @@
 import { createDeleteCommand, ApplyLayoutCommand, captureLayoutState } from '../core/commands.ts';
 import { CommandHistory, type ScgCommand } from '../core/history.ts';
 import type { Point, ScgDocument } from '../core/model.ts';
-import type { NodeTypeAlias, PairTypeAlias } from '../core/types.ts';
+import { ScType } from '../core/types.ts';
 import { buildSceneGeometry, type SceneGeometry } from '../rendering/geometry.ts';
 import { computeScgLayout } from '../rendering/layout/index.ts';
 import { DEFAULT_HIT_TOLERANCE_PX, hitTest } from '../rendering/hitTest.ts';
@@ -34,8 +34,8 @@ export class EditorController implements GestureHost, TouchHost, SpaceState {
 
   private tool: EditorTool;
   private touchMode: TouchMode;
-  private activeNodeType: NodeTypeAlias;
-  private activePairType: PairTypeAlias;
+  private activeNodeType: number;
+  private activePairType: number;
   private autoCreateNodesForPair: boolean;
   private multiTouchUndo: boolean;
 
@@ -64,8 +64,8 @@ export class EditorController implements GestureHost, TouchHost, SpaceState {
     this.surfaceHeight = options.surfaceHeight ?? 800;
     this.tool = options.tool ?? 'select';
     this.touchMode = options.touchMode ?? 'draw';
-    this.activeNodeType = options.activeNodeType ?? 'node/const/general';
-    this.activePairType = options.activePairType ?? 'pair/const/pos/perm/orient/accessory';
+    this.activeNodeType = options.activeNodeType ?? ScType.ConstNode.value;
+    this.activePairType = options.activePairType ?? ScType.ConstPermPosArc.value;
     this.autoCreateNodesForPair = options.autoCreateNodesForPair ?? true;
     this.multiTouchUndo = options.multiTouchUndo ?? true;
     this.touchTracker = new TouchTracker(this);
@@ -123,21 +123,21 @@ export class EditorController implements GestureHost, TouchHost, SpaceState {
     this.notify();
   }
 
-  getActiveNodeType(): NodeTypeAlias {
+  getActiveNodeType(): number {
     return this.activeNodeType;
   }
 
-  setActiveNodeType(type: NodeTypeAlias): void {
-    this.activeNodeType = type;
+  setActiveNodeType(scType: number): void {
+    this.activeNodeType = scType;
     this.notify();
   }
 
-  getActivePairType(): PairTypeAlias {
+  getActivePairType(): number {
     return this.activePairType;
   }
 
-  setActivePairType(type: PairTypeAlias): void {
-    this.activePairType = type;
+  setActivePairType(scType: number): void {
+    this.activePairType = scType;
     this.notify();
   }
 
@@ -250,7 +250,7 @@ export class EditorController implements GestureHost, TouchHost, SpaceState {
       const endPt = this.gesture.endSnap ? this.gesture.endSnap.point : this.gesture.lastScene;
       const bends = extractPairBendPoints(this.gesture.strokeScene, startPt, endPt, 6 / this.viewport.zoom);
       pairPreview = {
-        type: this.activePairType,
+        scType: this.activePairType,
         points: [startPt, ...bends, endPt],
       };
     } else if (this.gesture?.mode === 'bus') {

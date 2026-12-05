@@ -6,7 +6,7 @@
 import { NO_PARENT, addElement } from './document.ts';
 import { CompositeCommand, cloneElement, type ScgCommand } from './history.ts';
 import type { ElementKind, Point, ScgContent, ScgDocument, ScgElement, ScgNode, ScgPair } from './model.ts';
-import type { NodeTypeAlias, PairTypeAlias } from './types.ts';
+import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from './types.ts';
 
 // Element factories live in `document.ts`; they are re-exported here because every editing
 // flow builds an element and immediately wraps it in an `AddElementCommand`.
@@ -266,50 +266,65 @@ export class SetIdtfCommand implements ScgCommand {
 export class SetNodeTypeCommand implements ScgCommand {
   readonly label = 'Change node type';
   private readonly id: string;
-  private readonly newType: NodeTypeAlias;
-  private prevType: NodeTypeAlias | undefined;
+  private readonly newType: number;
+  private prevType: number | undefined;
 
-  constructor(id: string, newType: NodeTypeAlias) {
+  constructor(id: string, newType: number) {
+    if (!isValidNodeScType(newType)) {
+      throw new Error(`Invalid node scType: 0x${newType.toString(16)}`);
+    }
     this.id = id;
     this.newType = newType;
   }
 
   execute(doc: ScgDocument): void {
     const node = requireNode(doc, this.id);
-    this.prevType = node.type;
-    node.type = this.newType;
+    this.prevType = node.scType;
+    node.scType = this.newType;
   }
 
   undo(doc: ScgDocument): void {
     if (this.prevType === undefined) {
       throw new Error(`SetNodeTypeCommand for "${this.id}" cannot undo before execute`);
     }
-    requireNode(doc, this.id).type = this.prevType;
+    requireNode(doc, this.id).scType = this.prevType;
   }
 }
 
 export class SetPairTypeCommand implements ScgCommand {
   readonly label = 'Change pair type';
   private readonly id: string;
-  private readonly newType: PairTypeAlias;
-  private prevType: PairTypeAlias | undefined;
+  private readonly newType: number;
+  private prevType: number | undefined;
+  private prevLegacyTemporalFuzzy: true | undefined;
 
-  constructor(id: string, newType: PairTypeAlias) {
+  constructor(id: string, newType: number) {
+    if (!isValidPairScType(newType)) {
+      throw new Error(`Invalid pair scType: 0x${newType.toString(16)}`);
+    }
     this.id = id;
     this.newType = newType;
   }
 
   execute(doc: ScgDocument): void {
     const pair = requirePair(doc, this.id);
-    this.prevType = pair.type;
-    pair.type = this.newType;
+    this.prevType = pair.scType;
+    this.prevLegacyTemporalFuzzy = pair.legacyTemporalFuzzy;
+    pair.scType = this.newType;
+    delete pair.legacyTemporalFuzzy;
   }
 
   undo(doc: ScgDocument): void {
     if (this.prevType === undefined) {
       throw new Error(`SetPairTypeCommand for "${this.id}" cannot undo before execute`);
     }
-    requirePair(doc, this.id).type = this.prevType;
+    const pair = requirePair(doc, this.id);
+    pair.scType = this.prevType;
+    if (this.prevLegacyTemporalFuzzy) {
+      pair.legacyTemporalFuzzy = true;
+    } else {
+      delete pair.legacyTemporalFuzzy;
+    }
   }
 }
 
@@ -319,6 +334,7 @@ export class SetContentCommand implements ScgCommand {
   private readonly newContent: ScgContent;
   private readonly mergeKey?: string;
   private prevContent: ScgContent | undefined;
+  private prevScType: number | undefined;
 
   /** `mergeKey` chains consecutive edits of the same node content into one undo step. */
   constructor(id: string, newContent: ScgContent, mergeKey?: string) {
@@ -329,15 +345,19 @@ export class SetContentCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     const node = requireNode(doc, this.id);
-    this.prevContent = { ...node.content };
+    if (this.prevContent === undefined) this.prevContent = { ...node.content };
+    if (this.prevScType === undefined) this.prevScType = node.scType;
     node.content = { ...this.newContent };
+    node.scType = syncNodeLinkBit(this.prevScType, this.newContent.kind !== 'empty', true);
   }
 
   undo(doc: ScgDocument): void {
-    if (this.prevContent === undefined) {
+    if (this.prevContent === undefined || this.prevScType === undefined) {
       throw new Error(`SetContentCommand for "${this.id}" cannot undo before execute`);
     }
-    requireNode(doc, this.id).content = { ...this.prevContent };
+    const node = requireNode(doc, this.id);
+    node.content = { ...this.prevContent };
+    node.scType = this.prevScType;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
@@ -349,6 +369,7 @@ export class SetContentCommand implements ScgCommand {
     ) {
       const merged = new SetContentCommand(this.id, next.newContent, this.mergeKey);
       if (this.prevContent !== undefined) merged.prevContent = { ...this.prevContent };
+      if (this.prevScType !== undefined) merged.prevScType = this.prevScType;
       return merged;
     }
     return null;

@@ -1,17 +1,16 @@
 import { useEffect, useRef } from 'react';
 import type { ScgNode } from '../core/model.ts';
-import type { NodeTypeAlias, PairTypeAlias } from '../core/types.ts';
 import { drawNode, drawPairPolyline, type RenderTheme } from '../rendering/alphabet.ts';
 import type { Canvas2DContext } from '../rendering/canvas.ts';
 
 interface ScgGlyphProps {
   readonly kind: 'node' | 'pair';
-  readonly type: NodeTypeAlias | PairTypeAlias;
+  readonly scType: number;
   readonly theme: RenderTheme;
   readonly size?: number;
 }
 
-export function ScgGlyph({ kind, type, theme, size = 28 }: ScgGlyphProps) {
+export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -42,7 +41,7 @@ export function ScgGlyph({ kind, type, theme, size = 28 }: ScgGlyphProps) {
         parentId: '0',
         shapeColor: 0,
         text: {},
-        type: type as NodeTypeAlias,
+        scType,
         pos: { x: baseWidth / 2, y: baseHeight / 2 },
         content: { kind: 'empty', mimeType: '', fileName: '', visible: false, data: '' },
         idtfPos: 0,
@@ -51,7 +50,7 @@ export function ScgGlyph({ kind, type, theme, size = 28 }: ScgGlyphProps) {
     } else {
       drawPairPolyline(
         ctx,
-        type as PairTypeAlias,
+        scType,
         [
           { x: 4, y: baseHeight / 2 },
           { x: baseWidth - 4, y: baseHeight / 2 },
@@ -60,7 +59,7 @@ export function ScgGlyph({ kind, type, theme, size = 28 }: ScgGlyphProps) {
         theme,
       );
     }
-  }, [kind, type, theme, size]);
+  }, [kind, scType, theme, size]);
 
   return <canvas ref={canvasRef} className="scg-glyph" aria-hidden="true" />;
 }

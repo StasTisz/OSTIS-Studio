@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import {
   NODE_NOT_DEFINE_RADIUS,
@@ -46,11 +47,11 @@ test('pointOnPolyline and closestDotOnPolyline follow KBE segmentIndex + t seman
 
 test('crossNode intersects const circles, var squares, not_define dots, and visible sc-links', () => {
   const doc = createDocument();
-  const cNode = createNode(doc, { type: 'node/const/general', pos: { x: 10, y: 20 } });
-  const vNode = createNode(doc, { type: 'node/var/general', pos: { x: 10, y: 20 } });
-  const uNode = createNode(doc, { type: 'node/-/not_define', pos: { x: 10, y: 20 } });
+  const cNode = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 10, y: 20 } });
+  const vNode = createNode(doc, { scType: ScType.VarNode.value, pos: { x: 10, y: 20 } });
+  const uNode = createNode(doc, { scType: ScType.Node.value, pos: { x: 10, y: 20 } });
   const lNode = createNode(doc, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     pos: { x: 10, y: 20 },
     content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'Solar System' },
   });
@@ -107,9 +108,9 @@ test('polylineLength and samplePolylineAtLength return valid points and angles',
 
 test('buildSceneGeometry resolves buses, pairs-on-pairs, and cycles without NaN or hanging', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 0 } });
-  const c = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 100 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 0 } });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -118,21 +119,21 @@ test('buildSceneGeometry resolves buses, pairs-on-pairs, and cycles without NaN 
     ],
   });
   const onBus = createPair(doc, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: bus.id,
     endId: b.id,
     beginDot: 0.5,
   });
   const meta = createPair(doc, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: onBus.id,
     endId: c.id,
     beginDot: 0.5,
   });
 
   // Cyclic pairs must still produce finite fallback polylines.
-  const cyc1 = createPair(doc, { type: 'pair/const/-/-/orient', beginId: 'pending', endId: b.id });
-  const cyc2 = createPair(doc, { type: 'pair/const/-/-/orient', beginId: cyc1.id, endId: c.id });
+  const cyc1 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: 'pending', endId: b.id });
+  const cyc2 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: cyc1.id, endId: c.id });
   cyc1.beginId = cyc2.id;
 
   const geom = buildSceneGeometry(doc);

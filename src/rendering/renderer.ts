@@ -5,7 +5,7 @@
 
 import { NO_PARENT } from '../core/document.ts';
 import type { Point, ScgContour, ScgDocument, ScgElement, ScgPair } from '../core/model.ts';
-import { isVarNodeAlias, type PairTypeAlias } from '../core/types.ts';
+import { isVarNodeScType } from '../core/types.ts';
 import {
   DARK_THEME,
   LIGHT_THEME,
@@ -31,7 +31,7 @@ import type { HitResult } from './hitTest.ts';
 import type { Viewport } from './viewport.ts';
 
 export interface PairPreview {
-  readonly type: PairTypeAlias;
+  readonly scType: number;
   readonly points: readonly Point[];
 }
 
@@ -185,7 +185,7 @@ function labelAnchorForElement(el: ScgElement, geometry: SceneGeometry): Point |
       if (box !== undefined && isVisibleLink(el)) {
         return { x: el.pos.x - box.width / 2, y: el.pos.y + box.height / 2 + 12 };
       }
-      const offset = isVarNodeAlias(el.type) ? NODE_VAR_HALF : NODE_RADIUS;
+      const offset = isVarNodeScType(el.scType) ? NODE_VAR_HALF : NODE_RADIUS;
       return { x: el.pos.x + offset + 6, y: el.pos.y - offset - 2 };
     }
     case 'pair': {
@@ -356,7 +356,7 @@ export function renderScene(
   }
 
   if (overlay.pairPreview !== null && overlay.pairPreview !== undefined) {
-    drawPairPolyline(ctx, overlay.pairPreview.type, overlay.pairPreview.points, theme.previewStroke, theme);
+    drawPairPolyline(ctx, overlay.pairPreview.scType, overlay.pairPreview.points, theme.previewStroke, theme);
   }
 
   if (

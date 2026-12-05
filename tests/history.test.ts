@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
 import { CommandHistory, CompositeCommand, cloneElement, type ScgCommand } from '../src/core/history.ts';
+import { ScType } from '../src/core/types.ts';
 import type { ScgDocument } from '../src/core/model.ts';
 
 function setIdtfCommand(id: string, next: string, label = 'Rename'): ScgCommand {
@@ -56,7 +57,7 @@ function makeTaggedShift(
 
 test('CommandHistory: execute, undo, redo, labels, counts, and clear', () => {
   const doc = createDocument();
-  const node = createNode(doc, { type: 'node/const/general', idtf: 'start' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'start' });
   const history = new CommandHistory(doc);
 
   assert.equal(history.canUndo(), false);
@@ -99,7 +100,7 @@ test('CommandHistory: execute, undo, redo, labels, counts, and clear', () => {
 
 test('CommandHistory: executing a new command after undo clears the redo stack', () => {
   const doc = createDocument();
-  const node = createNode(doc, { type: 'node/const/general', idtf: 'v0' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'v0' });
   const history = new CommandHistory(doc);
 
   history.execute(setIdtfCommand(node.id, 'v1', 'One'));
@@ -121,7 +122,7 @@ test('CommandHistory: maxSize evicts oldest entries and rejects invalid limits',
   assert.throws(() => new CommandHistory(doc, { maxSize: -5 }), RangeError);
   assert.throws(() => new CommandHistory(doc, { maxSize: 1.5 }), RangeError);
 
-  const node = createNode(doc, { type: 'node/const/general', idtf: '0' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: '0' });
   const history = new CommandHistory(doc, { maxSize: 2 });
 
   history.execute(setIdtfCommand(node.id, '1', 'C1'));
@@ -163,7 +164,7 @@ test('CompositeCommand: runs forward on execute, reverse on undo, and rolls back
 
 test('CommandHistory: mergeWith coalesces consecutive commands and errors leave stacks unchanged', () => {
   const doc = createDocument();
-  const node = createNode(doc, { type: 'node/const/general', pos: { x: 10, y: 20 } });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 10, y: 20 } });
   const history = new CommandHistory(doc);
 
   history.execute(makeTaggedShift(node.id, 5, 'drag'));
@@ -192,15 +193,15 @@ test('CommandHistory: mergeWith coalesces consecutive commands and errors leave 
 test('cloneElement produces independent deep copies for all element kinds', () => {
   const doc = createDocument();
   const node = createNode(doc, {
-    type: 'node/const/general',
+    scType: ScType.ConstNode.value,
     idtf: 'n',
     pos: { x: 1, y: 2 },
     content: { kind: 'string', mimeType: 'text/plain', fileName: 'a.txt', visible: true, data: 'hi' },
   });
   node.extra = { custom: 'orig' };
-  const target = createNode(doc, { type: 'node/const/general', idtf: 't' });
+  const target = createNode(doc, { scType: ScType.ConstNode.value, idtf: 't' });
   const pair = createPair(doc, {
-    type: 'pair/const/pos/perm/orient/accessory',
+    scType: ScType.ConstPermPosArc.value,
     beginId: node.id,
     endId: target.id,
     points: [{ x: 3, y: 4 }],

@@ -5,7 +5,6 @@
 
 import type { Point } from '../core/model.ts';
 import type { PointerKind } from '../core/pointer.ts';
-import type { NodeTypeAlias, PairTypeAlias } from '../core/types.ts';
 import type { Viewport } from '../rendering/viewport.ts';
 
 export type EditorTool = 'select' | 'node' | 'pair' | 'bus' | 'contour' | 'eraser';
@@ -67,8 +66,8 @@ export interface EditorControllerOptions {
   readonly surfaceHeight?: number;
   readonly tool?: EditorTool;
   readonly touchMode?: TouchMode;
-  readonly activeNodeType?: NodeTypeAlias;
-  readonly activePairType?: PairTypeAlias;
+  readonly activeNodeType?: number;
+  readonly activePairType?: number;
   readonly autoCreateNodesForPair?: boolean;
   readonly multiTouchUndo?: boolean;
 }

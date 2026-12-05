@@ -7,7 +7,7 @@
 
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
-import type { NodeStruct, NodeTypeAlias, PairTypeAlias } from '../../core/types.ts';
+import { SC_TYPE_NODE, ScType, type ScNodeSemantic } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
@@ -76,7 +76,7 @@ class IrDocumentBuilder {
           t.scopeIrId,
           t.src,
           t.dst,
-          t.type,
+          t.scType,
           t.attrs.map((a) => ({ name: a.name, isVar: a.isVar })),
         );
         pending.splice(i, 1);
@@ -164,19 +164,41 @@ class IrDocumentBuilder {
 
   /* ---------------------------------------------------------------- nodes */
 
-  private nodeTypeForSymbol(scopeIrId: string, name: string): NodeTypeAlias {
-    const struct: NodeStruct =
+  private semanticToScType(constancy: 'const' | 'var', semantic: ScNodeSemantic): number {
+    const constBit = constancy === 'const' ? ScType.Const.value : ScType.Var.value;
+    switch (semantic) {
+      case 'general':
+        return SC_TYPE_NODE | constBit;
+      case 'tuple':
+        return ScType.NodeTuple.value | constBit;
+      case 'structure':
+        return ScType.NodeStructure.value | constBit;
+      case 'role':
+        return ScType.NodeRole.value | constBit;
+      case 'non_role':
+        return ScType.NodeNonRole.value | constBit;
+      case 'class':
+        return ScType.NodeClass.value | constBit;
+      case 'superclass':
+        return ScType.NodeSuperclass.value | constBit;
+      case 'material':
+        return ScType.NodeMaterial.value | constBit;
+    }
+  }
+
+  private nodeTypeForSymbol(scopeIrId: string, name: string): number {
+    const struct: ScNodeSemantic =
       this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ??
       this.ir.declaredTypesAny.get(name) ??
       (name.startsWith('nrel_') || name.startsWith('_nrel_')
-        ? 'relation'
+        ? 'non_role'
         : name.startsWith('rrel_') || name.startsWith('_rrel_')
           ? 'role'
           : name.startsWith('concept_') || name.startsWith('_concept_')
-            ? 'group'
+            ? 'class'
             : 'general');
-    const constness = isScsIdtfConst(name) ? 'const' : 'var';
-    return `node/${constness}/${struct}` as NodeTypeAlias;
+    const constancy = isScsIdtfConst(name) ? 'const' : 'var';
+    return this.semanticToScType(constancy, struct);
   }
 
   private getOrCreateSymbolNode(scopeIrId: string, name: string, forceFresh = false): ScgNode {
@@ -188,10 +210,10 @@ class IrDocumentBuilder {
     const linkInfo = this.ir.namedLinks.get(name);
     const constancy =
       linkInfo !== undefined ? (linkInfo.isVar ? 'var' : 'const') : isScsIdtfConst(name) ? 'const' : 'var';
-    const type: NodeTypeAlias =
-      linkInfo !== undefined ? (`node/${constancy}/general` as NodeTypeAlias) : this.nodeTypeForSymbol(scopeIrId, name);
+    const scType =
+      linkInfo !== undefined ? this.semanticToScType(constancy, 'general') : this.nodeTypeForSymbol(scopeIrId, name);
     const node = createNode(this.doc, {
-      type,
+      scType,
       idtf: name,
       parentId: this.scopeOf(scopeIrId),
       ...(linkInfo !== undefined
@@ -220,7 +242,7 @@ class IrDocumentBuilder {
         const existing = this.sharedNodes.get(ref.key);
         if (existing !== undefined) return existing.id;
         const node = createNode(this.doc, {
-          type: ref.isVar ? 'node/var/general' : 'node/const/general',
+          scType: ref.isVar ? ScType.VarNode.value : ScType.ConstNode.value,
           parentId: this.scopeOf(scopeIrId),
         });
         this.sharedNodes.set(ref.key, node);
@@ -231,7 +253,7 @@ class IrDocumentBuilder {
         if (existing !== undefined) return existing.id;
         const struct = this.ir.linkDeclaredStruct.get(ref.key) ?? 'general';
         const node = createNode(this.doc, {
-          type: `node/${ref.isVar ? 'var' : 'const'}/${struct}` as NodeTypeAlias,
+          scType: this.semanticToScType(ref.isVar ? 'var' : 'const', struct),
           parentId: this.scopeOf(scopeIrId),
           content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: ref.data },
         });
@@ -257,18 +279,18 @@ class IrDocumentBuilder {
     scopeIrId: string,
     src: IrRef,
     dst: IrRef,
-    type: PairTypeAlias,
+    scType: number,
     attrs: readonly { name: string; isVar: boolean }[],
   ): void {
     const beginId = this.resolveRef(src, scopeIrId, dst);
     const endId = this.resolveRef(dst, scopeIrId, src);
-    const pair = createPair(this.doc, { type, beginId, endId, parentId: this.scopeOf(scopeIrId) });
+    const pair = createPair(this.doc, { scType, beginId, endId, parentId: this.scopeOf(scopeIrId) });
     this.pairIdByIrId.set(irId, pair.id);
 
     for (const attr of attrs) {
       const attrNode = this.getOrCreateSymbolNode(scopeIrId, attr.name, this.shouldCloneAttr(scopeIrId, attr.name));
       createPair(this.doc, {
-        type: attr.isVar ? 'pair/var/pos/perm/orient/accessory' : 'pair/const/pos/perm/orient/accessory',
+        scType: attr.isVar ? ScType.VarPermPosArc.value : ScType.ConstPermPosArc.value,
         beginId: attrNode.id,
         endId: pair.id,
         endDot: 0.5,

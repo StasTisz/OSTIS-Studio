@@ -18,6 +18,7 @@ export const CONTENT_GWF_BY_KIND: Record<ScgContentKind, string> = {
   int: '2',
   real: '3',
   data: '4',
+  url: '1',
 };
 
 const OBJECT_ATTRS = [

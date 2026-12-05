@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { ScType } from '../src/core/types.ts';
 import { buildSceneGeometry } from '../src/rendering/geometry.ts';
 import { findSnapTarget, hitHandle, hitTest, hitTestScreen } from '../src/rendering/hitTest.ts';
 import { createViewport } from '../src/rendering/viewport.ts';
@@ -23,8 +24,8 @@ test('hitTest prioritizes node > pair > bus > contour and innermost nested conto
   const doc = createDocument();
   const outer = createContour(doc, { points: OUTER });
   const inner = createContour(doc, { points: INNER, parentId: outer.id });
-  const n1 = createNode(doc, { type: 'node/const/general', pos: { x: 60, y: 60 }, parentId: inner.id });
-  const n2 = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 60 }, parentId: outer.id });
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 60, y: 60 }, parentId: inner.id });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 60 }, parentId: outer.id });
   const bus = createBus(doc, {
     ownerId: n1.id,
     points: [
@@ -33,7 +34,7 @@ test('hitTest prioritizes node > pair > bus > contour and innermost nested conto
     ],
     parentId: inner.id,
   });
-  const pair = createPair(doc, { type: 'pair/const/-/-/orient', beginId: n1.id, endId: n2.id });
+  const pair = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: n1.id, endId: n2.id });
 
   const geom = buildSceneGeometry(doc);
 
@@ -53,7 +54,7 @@ test('hitTest prioritizes node > pair > bus > contour and innermost nested conto
 
 test('hitTestScreen scales tolerance by pointerKind and viewport zoom', () => {
   const doc = createDocument();
-  const n = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 100 } });
+  const n = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
   const geom = buildSceneGeometry(doc);
   const vp = createViewport({ panX: 0, panY: 0, zoom: 1 });
 
@@ -68,9 +69,9 @@ test('hitTestScreen scales tolerance by pointerKind and viewport zoom', () => {
 
 test('findSnapTarget respects excludeIds and returns valid dot on line elements', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 100, y: 0 } });
-  const p = createPair(doc, { type: 'pair/const/-/-/orient', beginId: a.id, endId: b.id });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 0 } });
+  const p = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id });
   const geom = buildSceneGeometry(doc);
 
   const hit = findSnapTarget(doc, geom, { x: 50, y: 2 }, 8);
@@ -83,10 +84,10 @@ test('findSnapTarget respects excludeIds and returns valid dot on line elements'
 
 test('hitHandle finds bend vertices and segment midpoints on selected pairs', () => {
   const doc = createDocument();
-  const a = createNode(doc, { type: 'node/const/general', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { type: 'node/const/general', pos: { x: 200, y: 0 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
   const p = createPair(doc, {
-    type: 'pair/const/-/-/orient',
+    scType: ScType.ConstCommonArc.value,
     beginId: a.id,
     endId: b.id,
     points: [{ x: 100, y: 60 }],

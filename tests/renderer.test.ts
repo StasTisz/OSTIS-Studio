@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import { allNodeTypeAliases, allPairTypeAliases } from '../src/core/types.ts';
+import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import type { Canvas2DContext, CanvasTextMetricsLike } from '../src/rendering/canvas.ts';
 import { buildSceneGeometry } from '../src/rendering/geometry.ts';
@@ -124,16 +124,17 @@ test('renderScene renders all 17 node types, all 19 pair types, links, bus, cont
     idtf: 'Outer contour',
   });
 
-  const nodes = allNodeTypeAliases().map((type, i) =>
+  const allNodeTypes = [...CANONICAL_NODE_TYPES_010, ScType.ConstNodeMaterial.value, ScType.VarNodeMaterial.value];
+  const nodes = allNodeTypes.map((scType, i) =>
     createNode(doc, {
-      type,
+      scType,
       idtf: `n_${i}`,
       pos: { x: (i % 6) * 140, y: Math.floor(i / 6) * 120 },
       parentId: outer.id,
     }),
   );
   const linkNode = createNode(doc, {
-    type: 'node/var/group',
+    scType: ScType.VarNodeLinkClass.value,
     pos: { x: 750, y: 320 },
     content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'Hello SCg link\nLine 2' },
   });
@@ -146,10 +147,10 @@ test('renderScene renders all 17 node types, all 19 pair types, links, bus, cont
     ],
   });
 
-  allPairTypeAliases().forEach((type, i) => {
+  CANONICAL_PAIR_TYPES_010.forEach((scType, i) => {
     const target = nodes[(i + 1) % nodes.length]!;
     createPair(doc, {
-      type,
+      scType,
       beginId: i === 0 ? bus.id : nodes[0]!.id,
       endId: target.id,
       beginDot: i === 0 ? 1.5 : 0,
@@ -175,7 +176,7 @@ test('renderScene renders all 17 node types, all 19 pair types, links, bus, cont
           hoveredId: linkNode.id,
           snapTarget: { elementId: nodes[1]!.id, kind: 'node', distance: 0, dot: 0, point: nodes[1]!.pos },
           pairPreview: {
-            type: 'pair/const/pos/perm/orient/accessory',
+            scType: ScType.ConstPermPosArc.value,
             points: [
               { x: 0, y: 0 },
               { x: 100, y: 50 },

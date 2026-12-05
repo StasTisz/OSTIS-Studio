@@ -9,7 +9,7 @@ import type {
   ScgPair,
   ScgText,
 } from '../../core/model.ts';
-import { nodeAliasFromGwf, pairAliasFromGwf } from '../../core/types.ts';
+import { gwfNodeTypeToScType, gwfPairTypeToScType } from './types.ts';
 import { decodeXmlBytes } from '../text/encoding.ts';
 import { parseXml, xmlAttr, XmlError, type XmlElement } from '../xml/xml.ts';
 import {
@@ -69,11 +69,11 @@ export function readGwf(bytes: Uint8Array): GwfReadResult {
     let object: ScgNode | ScgPair | ScgBus | ScgContour;
     switch (element.name) {
       case 'node':
-        object = readNode(element);
+        object = readNode(element, warnings);
         break;
       case 'arc':
       case 'pair':
-        object = readPair(element);
+        object = readPair(element, warnings);
         break;
       case 'bus':
         object = readBus(element);
@@ -177,12 +177,10 @@ function readPoints(element: XmlElement): Point[] {
 
 /* ------------------------------------------------------------ elements */
 
-function readNode(element: XmlElement): ScgNode {
+function readNode(element: XmlElement, warnings: string[]): ScgNode {
   const context = where(element);
   const base = readObjectBase(element);
   const typeRaw = requireAttr(element, 'type');
-  const type = nodeAliasFromGwf(typeRaw);
-  if (type === undefined) throw new GwfError(`${context}: unknown node type "${typeRaw}"`);
 
   const content = element.children.find((child) => child.name === 'content');
   if (content === undefined) throw new GwfError(`${context} has no <content> element`);
@@ -191,6 +189,10 @@ function readNode(element: XmlElement): ScgNode {
   const kind = Object.hasOwn(CONTENT_KIND_BY_GWF, kindRaw) ? CONTENT_KIND_BY_GWF[kindRaw] : undefined;
   if (kind === undefined)
     throw new GwfError(`${context}: <content> type "${kindRaw}" is not supported (KBE understands 0–4)`);
+
+  const mapped = gwfNodeTypeToScType(typeRaw, kind !== 'empty');
+  if (mapped === undefined) throw new GwfError(`${context}: unknown node type "${typeRaw}"`);
+  if (mapped.warning !== undefined) warnings.push(mapped.warning);
 
   // `content_visibility` (current KBE) supersedes `show_content` on the node (GWF 1.6).
   const visibility = xmlAttr(content, 'content_visibility') ?? xmlAttr(element, 'show_content');
@@ -210,7 +212,7 @@ function readNode(element: XmlElement): ScgNode {
   return {
     kind: 'node',
     ...base,
-    type,
+    scType: mapped.scType,
     pos: { x: requireNumber(element, 'x', context), y: requireNumber(element, 'y', context) },
     idtfPos: xmlAttr(element, 'idtf_pos') === undefined ? 0 : intAttr(element, 'idtf_pos', context),
     content: {
@@ -225,12 +227,13 @@ function readNode(element: XmlElement): ScgNode {
   };
 }
 
-function readPair(element: XmlElement): ScgPair {
+function readPair(element: XmlElement, warnings: string[]): ScgPair {
   const context = where(element);
   const base = readObjectBase(element);
   const typeRaw = requireAttr(element, 'type');
-  const type = pairAliasFromGwf(typeRaw);
-  if (type === undefined) throw new GwfError(`${context}: unknown pair type "${typeRaw}"`);
+  const mapped = gwfPairTypeToScType(typeRaw);
+  if (mapped === undefined) throw new GwfError(`${context}: unknown pair type "${typeRaw}"`);
+  if (mapped.warning !== undefined) warnings.push(mapped.warning);
 
   // Validated so that corrupt files are caught, but not kept: KBE ignores these on load
   // and writes fresh values on save (see `anchorOf` in write.ts).
@@ -240,7 +243,8 @@ function readPair(element: XmlElement): ScgPair {
   return {
     kind: 'pair',
     ...base,
-    type,
+    scType: mapped.scType,
+    ...(mapped.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true as const } : {}),
     beginId: requireAttr(element, 'id_b', context),
     endId: requireAttr(element, 'id_e', context),
     beginDot: requireNumber(element, 'dotBBalance', context),

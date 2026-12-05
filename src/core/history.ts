@@ -25,6 +25,7 @@ export function cloneElement<T extends ScgElement>(element: T): T {
     shapeColor: element.shapeColor,
     text: { ...element.text },
     ...(element.extra !== undefined ? { extra: { ...element.extra } } : {}),
+    ...(element.scAddr !== undefined ? { scAddr: element.scAddr } : {}),
   };
 
   switch (element.kind) {
@@ -32,7 +33,9 @@ export function cloneElement<T extends ScgElement>(element: T): T {
       return {
         ...base,
         kind: 'node',
-        type: element.type,
+        scType: element.scType,
+        ...(element.inferredScType !== undefined ? { inferredScType: element.inferredScType } : {}),
+        ...(element.visualAliasOfId !== undefined ? { visualAliasOfId: element.visualAliasOfId } : {}),
         pos: { ...element.pos },
         content: { ...element.content },
         idtfPos: element.idtfPos,
@@ -41,7 +44,8 @@ export function cloneElement<T extends ScgElement>(element: T): T {
       return {
         ...base,
         kind: 'pair',
-        type: element.type,
+        scType: element.scType,
+        ...(element.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true } : {}),
         beginId: element.beginId,
         endId: element.endId,
         beginDot: element.beginDot,

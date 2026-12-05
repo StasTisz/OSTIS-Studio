@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { busOfNode, byKind, validateDocument } from '../src/core/document.ts';
 import type { ScgDocument, ScgElement } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { loadSample, sampleNames } from './helpers/samples.ts';
 
@@ -29,7 +30,15 @@ test('every real sample is read, with the object counts the files contain', () =
   for (const name of sampleNames()) {
     const { document, warnings } = readGwf(loadSample(name));
     const expected = EXPECTED[name as keyof typeof EXPECTED];
-    assert.deepEqual(warnings, [], name);
+    if (name === 'test2.gwf') {
+      assert.equal(warnings.length, 2, name);
+      assert.ok(
+        warnings.every((w) => /Legacy GWF temporal fuzzy arc/.test(w)),
+        name,
+      );
+    } else {
+      assert.deepEqual(warnings, [], name);
+    }
     assert.equal(document.version, '1.6', name);
     assert.equal(document.encoding, 'windows-1251', name);
     assert.deepEqual(
@@ -77,10 +86,10 @@ test('Cyrillic identifiers and coordinates survive windows-1251', () => {
   const phobos = byKind(document, 'node').find((node) => node.idtf === 'Фобос');
   assert.ok(phobos);
   assert.deepEqual(
-    { type: phobos.type, pos: phobos.pos, shapeColor: phobos.shapeColor, parentId: phobos.parentId },
+    { scType: phobos.scType, pos: phobos.pos, shapeColor: phobos.shapeColor, parentId: phobos.parentId },
     {
-      // GWF `node/const/predmet` is what KBE calls an abstract constant node.
-      type: 'node/const/abstract',
+      // GWF `node/const/predmet` is what KBE calls an abstract constant node (superclass in 0.10).
+      scType: ScType.ConstNodeSuperclass.value,
       pos: { x: 207, y: 483 },
       shapeColor: 255,
       parentId: '0',
@@ -113,7 +122,7 @@ test('arcs of a node with a bus start at the bus', () => {
 
   const arcs = byKind(document, 'pair');
   assert.equal(arcs.length, 8);
-  assert.ok(arcs.every((arc) => arc.beginId === bus.id && arc.type === 'pair/const/pos/perm/orient/accessory'));
+  assert.ok(arcs.every((arc) => arc.beginId === bus.id && arc.scType === ScType.ConstPermPosArc.value));
   assert.ok(arcs.every((arc) => arc.points.length === 0));
 
   const idtfOf = new Map(byKind(document, 'node').map((node) => [node.id, node.idtf]));
@@ -142,24 +151,23 @@ test('content kinds are decoded: text verbatim, binary as whitespace-free base64
   );
 });
 
-test('legacy type spellings are normalised exactly the way KBE normalises them', () => {
+test('legacy type spellings are normalised onto OSTIS 0.10 ScType bitmasks', () => {
   const document = read('test2.gwf');
-  const nodeTypes = new Set(byKind(document, 'node').map((node) => node.type));
-  assert.ok(nodeTypes.has('node/-/not_define'));
-  assert.ok(nodeTypes.has('node/var/general'));
-  assert.ok(nodeTypes.has('node/const/group')); // written as node/const/atom
-  assert.ok(nodeTypes.has('node/const/tuple')); // written as node/meta/asymmetry and node/var/asymmetry
-  assert.ok([...nodeTypes].every((type) => !type.includes('/meta/')));
+  const nodeTypes = new Set(byKind(document, 'node').map((node) => node.scType));
+  assert.ok(nodeTypes.has(ScType.Node.value));
+  assert.ok(nodeTypes.has(ScType.VarNode.value));
+  assert.ok(nodeTypes.has(ScType.ConstNodeClass.value)); // written as node/const/atom
+  assert.ok(nodeTypes.has(ScType.ConstNodeTuple.value)); // written as node/const/symmetry & asymmetry
 
-  const pairTypes = new Set(byKind(document, 'pair').map((pair) => pair.type));
-  for (const type of [
-    'pair/-/-/-/orient/accessory',
-    'pair/-/-/-/noorient',
-    'pair/-/-/-/orient',
-    'pair/const/-/-/noorient',
-    'pair/var/-/-/orient',
-    'pair/const/neg/temp/orient/accessory',
+  const pairTypes = new Set(byKind(document, 'pair').map((pair) => pair.scType));
+  for (const scType of [
+    ScType.MembershipArc.value,
+    ScType.CommonEdge.value,
+    ScType.CommonArc.value,
+    ScType.ConstCommonEdge.value,
+    ScType.VarCommonArc.value,
+    ScType.ConstTempNegArc.value,
   ]) {
-    assert.ok(pairTypes.has(type as typeof pairTypes extends Set<infer T> ? T : never), type);
+    assert.ok(pairTypes.has(scType), `0x${scType.toString(16)}`);
   }
 });
