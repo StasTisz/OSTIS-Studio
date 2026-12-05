@@ -1,0 +1,56 @@
+name: Upstream Contract
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/core/**'
+      - 'src/serialization/**'
+      - 'src/app/samples/**'
+      - 'standards/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/upstream-contract.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/core/**'
+      - 'src/serialization/**'
+      - 'src/app/samples/**'
+      - 'standards/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/upstream-contract.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sc-builder-contract:
+    name: SCs Export Contract (sc-builder 0.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Pull ostis/sc-machine:0.10.0
+        run: docker pull ostis/sc-machine:0.10.0
+
+      - name: Run unit checks and real sc-builder compilation
+        run: node scripts/check-upstream.mjs --require-builder

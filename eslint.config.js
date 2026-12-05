@@ -4,7 +4,16 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'references/**', 'standards/**', 'backups/**', 'plans/**', '.zwork/**'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'references/**',
+      'standards/**',
+      'backups/**',
+      'plans/**',
+      '.zwork/**',
+      '.tmp/**',
+    ],
   },
   js.configs.recommended,
   tseslint.configs.recommended,
@@ -31,6 +40,21 @@ export default tseslint.config(
   },
   {
     files: ['tests/**/*.ts'],
+    rules: {
+      'no-console': 'off',
+    },
+  },
+  {
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        Buffer: 'readonly',
+        URL: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+      },
+    },
     rules: {
       'no-console': 'off',
     },

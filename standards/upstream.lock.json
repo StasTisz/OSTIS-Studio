@@ -1,0 +1,17 @@
+{
+  "scMachineImage": "ostis/sc-machine:0.10.0",
+  "scMachineRepo": "ostis-ai/sc-machine",
+  "scMachineRef": "main",
+  "scsGrammar": {
+    "path": "standards/scs-grammar/scs.g4",
+    "upstreamPath": "sc-memory/sc-memory/src/scs/scs.g4",
+    "commit": "53a09ca48e31f59e67e6f32f4b5e2ca15f90688a",
+    "sha256": "edcddcdce8b41b3fed3035ad184864cac6bedd6488408297e502a5cee6c985e7",
+    "connectorCount": 105,
+    "deprecatedConnectorCount": 8
+  },
+  "scTypesHeader": {
+    "upstreamPath": "sc-memory/sc-core/include/sc-core/sc_types.h"
+  },
+  "tsScClientVersion": "0.5.0"
+}

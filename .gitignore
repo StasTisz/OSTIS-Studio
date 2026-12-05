@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+.tmp/
 
 # Re-creatable external clones
 standards/ostis-standard/

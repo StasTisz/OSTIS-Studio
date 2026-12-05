@@ -1,0 +1,18 @@
+services:
+  sc-machine:
+    platform: linux/amd64
+    image: ostis/sc-machine:0.10.0
+    restart: unless-stopped
+    ports:
+      - '8090:8090'
+    volumes:
+      - ${OSTIS_KB_DIR:-../.tmp/kb}:/knowledge-base
+    environment:
+      KB_PATH: /knowledge-base/repo.path
+      BINARY_PATH: /sc-machine/build/Release/bin
+      CONFIG_PATH: /knowledge-base/sc-machine.ini
+      SC_SERVER_HOST: 0.0.0.0
+    command:
+      - run
+      - -c
+      - /knowledge-base/sc-machine.ini
