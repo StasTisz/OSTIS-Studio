@@ -78,7 +78,8 @@ export interface NewNodeInit {
   scType?: number;
   inferredScType?: number;
   visualAliasOfId?: string;
-  idtf?: string;
+  systemIdtf?: string;
+  mainIdtfs?: Readonly<Record<string, string>>;
   pos?: Point;
   parentId?: string;
   shapeColor?: number;
@@ -91,6 +92,15 @@ export interface ScgContentInit {
   fileName: string;
   visible: boolean;
   data: string;
+}
+
+function copyMainIdtfs(src?: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (src === undefined) return out;
+  for (const [lang, value] of Object.entries(src)) {
+    if (value.length > 0) out[lang] = value;
+  }
+  return out;
 }
 
 /**
@@ -107,7 +117,8 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
   return {
     kind: 'node',
     id: id ?? nextId(doc),
-    idtf: init.idtf ?? '',
+    systemIdtf: init.systemIdtf ?? '',
+    mainIdtfs: copyMainIdtfs(init.mainIdtfs),
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: init.shapeColor ?? 0,
     text: { font: 'Arial', fontSize: 12 },
@@ -136,7 +147,8 @@ export interface NewPairInit {
   legacyTemporalFuzzy?: true;
   beginId: string;
   endId: string;
-  idtf?: string;
+  systemIdtf?: string;
+  mainIdtfs?: Readonly<Record<string, string>>;
   parentId?: string;
   shapeColor?: number;
   beginDot?: number;
@@ -153,7 +165,8 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
   return {
     kind: 'pair',
     id: id ?? nextId(doc),
-    idtf: init.idtf ?? '',
+    systemIdtf: init.systemIdtf ?? '',
+    mainIdtfs: copyMainIdtfs(init.mainIdtfs),
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: init.shapeColor ?? 0,
     text: {},
@@ -184,7 +197,8 @@ export function buildBus(doc: ScgDocument, init: NewBusInit, id?: string): ScgBu
   return {
     kind: 'bus',
     id: id ?? nextId(doc),
-    idtf: '',
+    systemIdtf: '',
+    mainIdtfs: {},
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: 0,
     text: {},
@@ -200,7 +214,8 @@ export function createBus(doc: ScgDocument, init: NewBusInit): ScgBus {
 export interface NewContourInit {
   /** At least three points. */
   points: Point[];
-  idtf?: string;
+  systemIdtf?: string;
+  mainIdtfs?: Readonly<Record<string, string>>;
   parentId?: string;
 }
 
@@ -210,7 +225,8 @@ export function buildContour(doc: ScgDocument, init: NewContourInit, id?: string
   return {
     kind: 'contour',
     id: id ?? nextId(doc),
-    idtf: init.idtf ?? '',
+    systemIdtf: init.systemIdtf ?? '',
+    mainIdtfs: copyMainIdtfs(init.mainIdtfs),
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: 0,
     text: {},

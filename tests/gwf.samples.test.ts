@@ -83,7 +83,7 @@ test('the model interprets every attribute that real files contain', () => {
 
 test('Cyrillic identifiers and coordinates survive windows-1251', () => {
   const document = read('sun_system.gwf');
-  const phobos = byKind(document, 'node').find((node) => node.idtf === 'Фобос');
+  const phobos = byKind(document, 'node').find((node) => node.mainIdtfs['lang_ru'] === 'Фобос');
   assert.ok(phobos);
   assert.deepEqual(
     { scType: phobos.scType, pos: phobos.pos, shapeColor: phobos.shapeColor, parentId: phobos.parentId },
@@ -106,14 +106,14 @@ test('Cyrillic identifiers and coordinates survive windows-1251', () => {
     fontSize: 10,
   });
   assert.deepEqual(
-    byKind(document, 'node').map((node) => node.idtf),
+    byKind(document, 'node').map((node) => node.mainIdtfs['lang_ru']),
     ['Фобос', 'Деймос', 'Марс', 'Луна', 'Земля', 'Венера', 'Меркурий', 'Солнце', 'Солнечная система'],
   );
 });
 
 test('arcs of a node with a bus start at the bus', () => {
   const document = read('sun_system.gwf');
-  const owner = byKind(document, 'node').find((node) => node.idtf === 'Солнечная система');
+  const owner = byKind(document, 'node').find((node) => node.mainIdtfs['lang_ru'] === 'Солнечная система');
   const bus = byKind(document, 'bus')[0];
   assert.ok(owner && bus);
   assert.equal(bus.ownerId, owner.id);
@@ -125,7 +125,7 @@ test('arcs of a node with a bus start at the bus', () => {
   assert.ok(arcs.every((arc) => arc.beginId === bus.id && arc.scType === ScType.ConstPermPosArc.value));
   assert.ok(arcs.every((arc) => arc.points.length === 0));
 
-  const idtfOf = new Map(byKind(document, 'node').map((node) => [node.id, node.idtf]));
+  const idtfOf = new Map(byKind(document, 'node').map((node) => [node.id, node.mainIdtfs['lang_ru']]));
   assert.deepEqual(
     arcs.map((arc) => idtfOf.get(arc.endId)),
     ['Фобос', 'Деймос', 'Марс', 'Луна', 'Земля', 'Венера', 'Меркурий', 'Солнце'],

@@ -24,7 +24,7 @@ test('an empty document produces empty text and no warnings', () => {
 
 test('an isolated plain node is declared with its keynode', () => {
   const doc = createDocument();
-  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
   assert.equal(textOf(doc), 'a <- sc_node;;\n');
 });
 
@@ -33,7 +33,7 @@ test('all canonical OSTIS 0.10 node/pair types and legacy GWF variants produce t
   const nodeTypes = [...CANONICAL_NODE_TYPES_010, ScType.ConstNodeMaterial.value, ScType.VarNodeMaterial.value];
   const createdNodes = nodeTypes.map((scType, index) => {
     const prefix = isVarNodeScType(scType) ? `_n_${index}` : `n_${index}`;
-    return createNode(doc, { scType, idtf: prefix });
+    return createNode(doc, { scType, systemIdtf: prefix });
   });
 
   const firstNode = createdNodes[0];
@@ -48,20 +48,20 @@ test('all canonical OSTIS 0.10 node/pair types and legacy GWF variants produce t
   assertValidScs(result.text);
 
   for (const node of createdNodes.slice(2)) {
-    const decl = `${node.idtf} <- ${mapNodeToScs(node.scType).keynode};;`;
+    const decl = `${node.systemIdtf} <- ${mapNodeToScs(node.scType).keynode};;`;
     assert.ok(result.text.includes(decl), decl);
   }
   assert.equal(result.text.match(/<- sc_node;;/g)?.length, 1, 'only the var general node declares plain sc_node');
 
   for (const scType of CANONICAL_PAIR_TYPES_010) {
-    const sentence = `${firstNode.idtf} ${mapPairToScs(scType).connector} ${secondNode.idtf};;`;
-    assert.ok(result.text.includes(sentence), sentence);
+    const predicate = `${mapPairToScs(scType).connector} ${secondNode.systemIdtf}`;
+    assert.ok(result.text.includes(predicate), predicate);
   }
   assert.ok(result.warnings.some((warning) => /unspecified constancy/.test(warning)));
 
   const legacyDoc = createDocument();
-  const l1 = createNode(legacyDoc, { scType: ScType.ConstNode.value, idtf: 'l1' });
-  const l2 = createNode(legacyDoc, { scType: ScType.ConstNode.value, idtf: 'l2' });
+  const l1 = createNode(legacyDoc, { scType: ScType.ConstNode.value, systemIdtf: 'l1' });
+  const l2 = createNode(legacyDoc, { scType: ScType.ConstNode.value, systemIdtf: 'l2' });
   createPair(legacyDoc, { scType: ScType.ConstFuzArc.value, legacyTemporalFuzzy: true, beginId: l1.id, endId: l2.id });
   createPair(legacyDoc, { scType: ScType.VarFuzArc.value, legacyTemporalFuzzy: true, beginId: l1.id, endId: l2.id });
   const legacyResult = writeScs(legacyDoc);
@@ -126,12 +126,12 @@ test('sc-links: sc_link_class is emitted for group nodes, other node subtypes wa
   void linkClass;
 });
 
-test('a cyrillic idtf goes to nrel_main_idtf when enabled, and only the declaration remains when disabled', () => {
+test('a cyrillic mainIdtf goes to nrel_main_idtf (* <- lang_ru;; *) when enabled, and only the declaration remains when disabled', () => {
   const doc = createDocument();
-  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'Марс' });
+  createNode(doc, { scType: ScType.ConstNode.value, mainIdtfs: { lang_ru: 'Марс' } });
   assert.equal(
     textOf(doc),
-    '..node_1 => nrel_main_idtf: [Марс];;\n',
+    '..node_1 => nrel_main_idtf: [Марс] (* <- lang_ru;; *);;\n',
     'the main idtf sentence declares the node, so no type decl',
   );
   assert.equal(textOf(doc, { emitMainIdtf: false }), '..node_1 <- sc_node;;\n');
@@ -139,8 +139,8 @@ test('a cyrillic idtf goes to nrel_main_idtf when enabled, and only the declarat
 
 test('a pair loses its bus: the edge starts at the owner node', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -154,15 +154,15 @@ test('a pair loses its bus: the edge starts at the owner node', () => {
 
 test('pairs on pairs: the alias is declared strictly before its use', () => {
   const twoLevels = createDocument();
-  const a = createNode(twoLevels, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const b = createNode(twoLevels, { scType: ScType.ConstNode.value, idtf: 'b' });
+  const a = createNode(twoLevels, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(twoLevels, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
   const first = createPair(twoLevels, { scType: ARC, beginId: a.id, endId: b.id });
   createPair(twoLevels, { scType: EDGE, beginId: first.id, endId: b.id });
   assert.equal(textOf(twoLevels), ['@pair_1 = (a -> b);;', '@pair_1 => b;;', ''].join('\n'));
 
   const threeLevels = createDocument();
-  const a3 = createNode(threeLevels, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const b3 = createNode(threeLevels, { scType: ScType.ConstNode.value, idtf: 'b' });
+  const a3 = createNode(threeLevels, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b3 = createNode(threeLevels, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
   const p1 = createPair(threeLevels, { scType: ARC, beginId: a3.id, endId: b3.id });
   const p2 = createPair(threeLevels, { scType: EDGE, beginId: p1.id, endId: b3.id });
   createPair(threeLevels, { scType: NEG, beginId: p2.id, endId: b3.id });
@@ -189,7 +189,7 @@ test('nested contours indent their contents; an empty contour is [* *]', () => {
     ],
     parentId: outer.id,
   });
-  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n', parentId: inner.id });
+  createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n', parentId: inner.id });
   createContour(doc, {
     points: [
       { x: 0, y: 0 },
@@ -214,7 +214,7 @@ test('nested contours indent their contents; an empty contour is [* *]', () => {
 
 test('an outer pair used inside a contour is emitted before the contour block', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
   const contour = createContour(doc, {
     points: [
       { x: 0, y: 0 },
@@ -222,8 +222,8 @@ test('an outer pair used inside a contour is emitted before the contour block', 
       { x: 90, y: 70 },
     ],
   });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', parentId: contour.id });
-  const outer = createPair(doc, { scType: EDGE, beginId: a.id, endId: b.id, idtf: 'link' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b', parentId: contour.id });
+  const outer = createPair(doc, { scType: EDGE, beginId: a.id, endId: b.id, systemIdtf: 'link' });
   createPair(doc, { scType: EDGE, beginId: outer.id, endId: b.id, parentId: contour.id });
 
   const expected = [
@@ -240,7 +240,7 @@ test('an outer pair used inside a contour is emitted before the contour block', 
 
 test('an inner pair used outside is declared by its contour before the outer pair', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
   const contour = createContour(doc, {
     points: [
       { x: 0, y: 0 },
@@ -248,8 +248,14 @@ test('an inner pair used outside is declared by its contour before the outer pai
       { x: 90, y: 70 },
     ],
   });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', parentId: contour.id });
-  const inner = createPair(doc, { scType: EDGE, beginId: a.id, endId: b.id, idtf: 'inner', parentId: contour.id });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b', parentId: contour.id });
+  const inner = createPair(doc, {
+    scType: EDGE,
+    beginId: a.id,
+    endId: b.id,
+    systemIdtf: 'inner',
+    parentId: contour.id,
+  });
   createPair(doc, { scType: EDGE, beginId: inner.id, endId: a.id });
 
   assert.equal(
@@ -272,12 +278,12 @@ test('nested sibling contour declaring a referenced pair is emitted before the c
     { x: 100, y: 0 },
     { x: 100, y: 100 },
   ];
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const consumer = createContour(doc, { points: sq, idtf: 'consumer' });
-  const provider = createContour(doc, { points: sq, idtf: 'provider' });
-  const subProvider = createContour(doc, { points: sq, idtf: 'sub_provider', parentId: provider.id });
-  const src = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'src', parentId: subProvider.id });
-  const tgt = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'tgt', parentId: consumer.id });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const consumer = createContour(doc, { points: sq, systemIdtf: 'consumer' });
+  const provider = createContour(doc, { points: sq, systemIdtf: 'provider' });
+  const subProvider = createContour(doc, { points: sq, systemIdtf: 'sub_provider', parentId: provider.id });
+  const src = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'src', parentId: subProvider.id });
+  const tgt = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'tgt', parentId: consumer.id });
   const declared = createPair(doc, { scType: EDGE, beginId: a.id, endId: src.id, parentId: subProvider.id });
   createPair(doc, { scType: EDGE, beginId: declared.id, endId: tgt.id, parentId: consumer.id });
 
@@ -289,19 +295,21 @@ test('nested sibling contour declaring a referenced pair is emitted before the c
 
 test('declarations for the same name in the same scope are emitted once', () => {
   const doc = createDocument();
-  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'dup' });
-  createNode(doc, { scType: ScType.ConstNode.value, idtf: 'dup' });
+  createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'dup' });
+  createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'dup' });
   assert.equal(textOf(doc), 'dup <- sc_node;;\n');
 });
 
 test('a pair identifier is emitted as its main idtf, not as a system name', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
-  const middle = createPair(doc, { scType: ARC, beginId: a.id, endId: b.id, idtf: 'связь' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const middle = createPair(doc, { scType: ARC, beginId: a.id, endId: b.id, mainIdtfs: { lang_ru: 'связь' } });
   createPair(doc, { scType: EDGE, beginId: middle.id, endId: b.id });
   assert.equal(
     textOf(doc),
-    ['@pair_1 = (a -> b);;', '@pair_1 => nrel_main_idtf: [связь];;', '@pair_1 => b;;', ''].join('\n'),
+    ['@pair_1 = (a -> b);;', '@pair_1 => nrel_main_idtf: [связь] (* <- lang_ru;; *);;', '@pair_1 => b;;', ''].join(
+      '\n',
+    ),
   );
 });

@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDocument } from '../core/document.ts';
+import { getDisplayIdtf } from '../core/model.ts';
 import { EditorController } from '../input/controller.ts';
 import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
@@ -50,7 +51,7 @@ export function App() {
     return controller.onElementTap((elementId, screenPt) => {
       const el = controller.getDocument().elements.get(elementId);
       if (el === undefined || el.kind === 'bus' || el.kind === 'pair') return;
-      setQuickIdtf({ elementId, x: screenPt.x, y: screenPt.y, value: el.idtf });
+      setQuickIdtf({ elementId, x: screenPt.x, y: screenPt.y, value: getDisplayIdtf(el) });
     });
   }, [controller]);
 

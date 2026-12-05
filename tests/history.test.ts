@@ -12,13 +12,13 @@ function setIdtfCommand(id: string, next: string, label = 'Rename'): ScgCommand 
     execute(doc: ScgDocument): void {
       const element = doc.elements.get(id);
       if (element === undefined) throw new Error(`Missing "${id}"`);
-      prev = element.idtf;
-      element.idtf = next;
+      prev = element.systemIdtf;
+      element.systemIdtf = next;
     },
     undo(doc: ScgDocument): void {
       const element = doc.elements.get(id);
       if (element === undefined) throw new Error(`Missing "${id}"`);
-      element.idtf = prev;
+      element.systemIdtf = prev;
     },
   };
 }
@@ -57,7 +57,7 @@ function makeTaggedShift(
 
 test('CommandHistory: execute, undo, redo, labels, counts, and clear', () => {
   const doc = createDocument();
-  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'start' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'start' });
   const history = new CommandHistory(doc);
 
   assert.equal(history.canUndo(), false);
@@ -72,21 +72,21 @@ test('CommandHistory: execute, undo, redo, labels, counts, and clear', () => {
   history.execute(setIdtfCommand(node.id, 'first', 'Step 1'));
   history.execute(setIdtfCommand(node.id, 'second', 'Step 2'));
 
-  assert.equal(node.idtf, 'second');
+  assert.equal(node.systemIdtf, 'second');
   assert.equal(history.canUndo(), true);
   assert.equal(history.canRedo(), false);
   assert.equal(history.undoCount, 2);
   assert.equal(history.undoLabel(), 'Step 2');
 
   assert.equal(history.undo(), true);
-  assert.equal(node.idtf, 'first');
+  assert.equal(node.systemIdtf, 'first');
   assert.equal(history.undoCount, 1);
   assert.equal(history.redoCount, 1);
   assert.equal(history.undoLabel(), 'Step 1');
   assert.equal(history.redoLabel(), 'Step 2');
 
   assert.equal(history.redo(), true);
-  assert.equal(node.idtf, 'second');
+  assert.equal(node.systemIdtf, 'second');
   assert.equal(history.undoCount, 2);
   assert.equal(history.redoCount, 0);
 
@@ -100,7 +100,7 @@ test('CommandHistory: execute, undo, redo, labels, counts, and clear', () => {
 
 test('CommandHistory: executing a new command after undo clears the redo stack', () => {
   const doc = createDocument();
-  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'v0' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'v0' });
   const history = new CommandHistory(doc);
 
   history.execute(setIdtfCommand(node.id, 'v1', 'One'));
@@ -109,7 +109,7 @@ test('CommandHistory: executing a new command after undo clears the redo stack',
   assert.equal(history.redoCount, 1);
 
   history.execute(setIdtfCommand(node.id, 'v3', 'Branch'));
-  assert.equal(node.idtf, 'v3');
+  assert.equal(node.systemIdtf, 'v3');
   assert.equal(history.canRedo(), false);
   assert.equal(history.redoCount, 0);
   assert.equal(history.undoCount, 2);
@@ -122,7 +122,7 @@ test('CommandHistory: maxSize evicts oldest entries and rejects invalid limits',
   assert.throws(() => new CommandHistory(doc, { maxSize: -5 }), RangeError);
   assert.throws(() => new CommandHistory(doc, { maxSize: 1.5 }), RangeError);
 
-  const node = createNode(doc, { scType: ScType.ConstNode.value, idtf: '0' });
+  const node = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: '0' });
   const history = new CommandHistory(doc, { maxSize: 2 });
 
   history.execute(setIdtfCommand(node.id, '1', 'C1'));
@@ -131,9 +131,9 @@ test('CommandHistory: maxSize evicts oldest entries and rejects invalid limits',
 
   assert.equal(history.undoCount, 2);
   assert.equal(history.undo(), true);
-  assert.equal(node.idtf, '2');
+  assert.equal(node.systemIdtf, '2');
   assert.equal(history.undo(), true);
-  assert.equal(node.idtf, '1');
+  assert.equal(node.systemIdtf, '1');
   assert.equal(history.undo(), false, 'C1 was evicted when C3 was pushed');
 });
 
@@ -194,12 +194,13 @@ test('cloneElement produces independent deep copies for all element kinds', () =
   const doc = createDocument();
   const node = createNode(doc, {
     scType: ScType.ConstNode.value,
-    idtf: 'n',
+    systemIdtf: 'n',
+    mainIdtfs: { lang_ru: 'Узел' },
     pos: { x: 1, y: 2 },
     content: { kind: 'string', mimeType: 'text/plain', fileName: 'a.txt', visible: true, data: 'hi' },
   });
   node.extra = { custom: 'orig' };
-  const target = createNode(doc, { scType: ScType.ConstNode.value, idtf: 't' });
+  const target = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 't' });
   const pair = createPair(doc, {
     scType: ScType.ConstPermPosArc.value,
     beginId: node.id,
@@ -223,10 +224,12 @@ test('cloneElement produces independent deep copies for all element kinds', () =
 
   const nodeCopy = cloneElement(node);
   nodeCopy.pos.x = 999;
+  nodeCopy.mainIdtfs['lang_ru'] = 'Изменено';
   nodeCopy.content.data = 'mutated';
   nodeCopy.text.font = 'Mono';
   if (nodeCopy.extra !== undefined) nodeCopy.extra.custom = 'changed';
   assert.equal(node.pos.x, 1);
+  assert.equal(node.mainIdtfs['lang_ru'], 'Узел');
   assert.equal(node.content.data, 'hi');
   assert.equal(node.text.font, 'Arial');
   assert.equal(node.extra.custom, 'orig');

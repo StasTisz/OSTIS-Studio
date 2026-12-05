@@ -37,7 +37,8 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
       const dummyNode: ScgNode = {
         kind: 'node',
         id: 'glyph',
-        idtf: '',
+        systemIdtf: '',
+        mainIdtfs: {},
         parentId: '0',
         shapeColor: 0,
         text: {},

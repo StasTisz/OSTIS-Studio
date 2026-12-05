@@ -8,8 +8,8 @@
  *   `TypeResolver::IsConst`, node/link keynode compatibility.
  */
 
+import { isSystemIdtfConst, isValidSystemIdtf, type ScgContent } from '../../core/model.ts';
 import { ScType, decomposeConnectorScType, decomposeNodeScType, type ScNodeSemantic } from '../../core/types.ts';
-import type { ScgContent } from '../../core/model.ts';
 import {
   SC_TYPE_TO_SCS_CONNECTOR,
   SCS_ALL_CONNECTORS_BY_LENGTH,
@@ -144,14 +144,7 @@ export const SCS_RESERVED_KEYNODES: ReadonlySet<string> = new Set([
  * without a name) are excluded.
  */
 export function isValidScsSystemIdtf(idtf: string): boolean {
-  return (
-    idtf.length > 0 &&
-    /^[a-zA-Z0-9_.]+$/.test(idtf) &&
-    idtf !== '...' &&
-    idtf !== '_...' &&
-    !/^\.+$/.test(idtf) &&
-    !/^\.*_$/.test(idtf)
-  );
+  return isValidSystemIdtf(idtf);
 }
 
 /**
@@ -160,9 +153,7 @@ export function isValidScsSystemIdtf(idtf: string): boolean {
  * `var` iff the first remaining character is `_`.
  */
 export function isScsIdtfConst(idtf: string): boolean {
-  let i = 0;
-  while (i < idtf.length - 1 && idtf[i] === '.') i++;
-  return idtf[i] !== '_';
+  return isSystemIdtfConst(idtf);
 }
 
 /**

@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { byKind, validateDocument } from '../src/core/document.ts';
+import { getDisplayIdtf } from '../src/core/model.ts';
 import { buildSceneGeometry } from '../src/rendering/geometry.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
@@ -62,12 +63,19 @@ test('kr_variant_100.gwf reproduces the reference КР (two buses, reversed incl
   }
 
   // Dual role attributes (`субъект'` and `пассажир'`) target the same ticket -> Иван Петров arc.
-  const subjectNode = nodes.find((n) => n.idtf === "субъект'");
-  const passengerNode = nodes.find((n) => n.idtf === "пассажир'");
-  const ivanNode = nodes.find((n) => n.idtf === 'Иван Петров');
+  const subjectNode = nodes.find((n) => n.mainIdtfs['lang_ru'] === "субъект'");
+  const passengerNode = nodes.find((n) => n.mainIdtfs['lang_ru'] === "пассажир'");
+  const ivanNode = nodes.find((n) => n.mainIdtfs['lang_ru'] === 'Иван Петров');
   assert.ok(subjectNode && passengerNode && ivanNode);
 
-  const ivanArc = pairs.find((p) => p.endId === ivanNode.id && nodes.find((n) => n.id === p.beginId)?.idtf === '');
+  const ivanArc = pairs.find(
+    (p) =>
+      p.endId === ivanNode.id &&
+      (() => {
+        const begin = nodes.find((n) => n.id === p.beginId);
+        return begin !== undefined && getDisplayIdtf(begin) === '';
+      })(),
+  );
   assert.ok(ivanArc, 'ticket -> Иван Петров arc must exist');
   assert.ok(pairs.some((p) => p.beginId === subjectNode.id && p.endId === ivanArc.id));
   assert.ok(pairs.some((p) => p.beginId === passengerNode.id && p.endId === ivanArc.id));
@@ -98,19 +106,19 @@ test('kr_variant_100.scs parses with zero orphans, dual rrel_subject/rrel_passen
   }
   const orphans = nodes.filter((n) => !connected.has(n.id));
   assert.deepEqual(
-    orphans.map((n) => n.idtf),
+    orphans.map((n) => getDisplayIdtf(n)),
     [],
   );
 
   // Dual role attributes on ..ticket_ba100 -> rrel_subject: rrel_passenger: ivan_petrov;;
-  const ivan = nodes.find((n) => n.idtf === 'ivan_petrov');
+  const ivan = nodes.find((n) => n.systemIdtf === 'ivan_petrov');
   assert.ok(ivan);
   const ticketToIvan = pairs.find(
-    (p) => p.endId === ivan.id && nodes.find((n) => n.id === p.beginId)?.idtf === '..ticket_ba100',
+    (p) => p.endId === ivan.id && nodes.find((n) => n.id === p.beginId)?.systemIdtf === '..ticket_ba100',
   );
   assert.ok(ticketToIvan);
   const attrBeginIds = new Set(pairs.filter((p) => p.endId === ticketToIvan.id).map((p) => p.beginId));
-  const attrNames = new Set(nodes.filter((n) => attrBeginIds.has(n.id)).map((n) => n.idtf));
+  const attrNames = new Set(nodes.filter((n) => attrBeginIds.has(n.id)).map((n) => n.systemIdtf));
   assert.ok(attrNames.has('rrel_subject'));
   assert.ok(attrNames.has('rrel_passenger'));
 });
@@ -140,7 +148,7 @@ test('readScs does not spawn disconnected orphan nodes for declared cloned attri
 
   const orphans = nodes.filter((n) => !connected.has(n.id));
   assert.deepEqual(
-    orphans.map((n) => n.idtf),
+    orphans.map((n) => getDisplayIdtf(n)),
     [],
   );
 });
@@ -153,7 +161,7 @@ test('infosec_kb.scs layout places all nrel_main_idtf attributes cleanly without
   layoutScgDocument(document);
   const stranded = byKind(document, 'node').filter((n) => n.pos.x === 0 && n.pos.y === 0);
   assert.deepEqual(
-    stranded.map((n) => n.idtf),
+    stranded.map((n) => getDisplayIdtf(n)),
     [],
   );
 });

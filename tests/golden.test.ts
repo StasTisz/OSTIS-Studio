@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Point, ScgDocument } from '../src/core/model.ts';
+import { getDisplayIdtf, type Point, type ScgDocument } from '../src/core/model.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
@@ -23,7 +23,7 @@ const fmtPoints = (points: readonly Point[]): string => `[${points.map(fmtPoint)
 export function layoutDump(doc: ScgDocument): string {
   const lines: string[] = [];
   for (const el of doc.elements.values()) {
-    const head = `${el.id} ${el.kind} idtf=${JSON.stringify(el.idtf)} parent=${el.parentId}`;
+    const head = `${el.id} ${el.kind} idtf=${JSON.stringify(getDisplayIdtf(el))} parent=${el.parentId}`;
     switch (el.kind) {
       case 'node':
         lines.push(`${head} pos=${fmtPoint(el.pos)}`);

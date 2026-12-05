@@ -31,26 +31,27 @@ test('sun_system.gwf: a clean export with 8 arcs and all 9 Russian names', () =>
     'Фобос',
     'Деймос',
   ]) {
-    assert.ok(result.text.includes(`nrel_main_idtf: [${name}]`), name);
+    assert.ok(result.text.includes(`nrel_main_idtf: [${name}] (* <- lang_ru;; *)`), name);
   }
 });
 
-test('mercury.gwf and venus.gwf: sc-links and pair aliases, no warnings', () => {
+test('mercury.gwf and venus.gwf: sc-links and folded attribute arcs without @pair_N clutter', () => {
   for (const name of ['mercury.gwf', 'venus.gwf']) {
     const { document } = readGwf(loadSample(name));
     const result = writeScs(document);
     assert.deepEqual(result.warnings, [], name);
     assertValidScs(result.text);
     assert.equal((result.text.match(/= \[/g) ?? []).length, 8, `${name}: one sc-link per content node`);
-    assert.match(result.text, /@pair_\d+/, `${name}: pairs on pairs become aliases`);
+    assert.doesNotMatch(result.text, /@pair_\d+/, `${name}: simple attribute arcs fold into level-4 syntax`);
+    assert.match(result.text, /nrel_main_idtf:/, `${name}: main idtf arcs fold directly into predicates`);
   }
 });
 
-/** Sentence lines that are pair usages, i.e. not assignments, declarations or idtf lines. */
+/** Predicate/pair lines excluding node/link assignments, type decls, and main_idtf blocks. */
 function pairSentences(text: string): string[] {
   return text
     .split('\n')
-    .filter((line) => line.endsWith(';;'))
+    .filter((line) => line.endsWith(';;') || line.endsWith(';'))
     .filter((line) => !line.includes(' = ') && !line.includes(' <- ') && !line.includes('=> nrel_main_idtf:'));
 }
 
@@ -139,6 +140,10 @@ test('assertValidScs rejects malformed or invalid SCs 0.10 inputs', () => {
     ['space between _ and [', 'a = _ [bar];;\n'],
     ['empty sentence', ';;\n'],
     ['consecutive connectors', 'a -> -> b;;\n'],
+    ['empty internal sentence block', 'a => nrel_main_idtf: [x] (* *);;\n'],
+    ['unclosed internal sentence block', 'a => nrel_main_idtf: [x] (* <- lang_ru;;\n'],
+    ['trailing semicolon before double semicolon', 'a -> b; ;;\n'],
+    ['semicolon inside parentheses', '@p = (a -> b; c);;\n'],
   ];
   for (const [label, sample] of invalidCases) {
     assert.throws(() => assertValidScs(sample), `${label} should fail validation`);

@@ -4,7 +4,14 @@
  */
 
 import { NO_PARENT } from '../../core/document.ts';
-import type { Point, ScgContour, ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
+import {
+  getDisplayIdtf,
+  type Point,
+  type ScgContour,
+  type ScgDocument,
+  type ScgNode,
+  type ScgPair,
+} from '../../core/model.ts';
 import { NODE_RADIUS, estimateLinkBox, isVisibleLink } from '../geometry.ts';
 import {
   CHAR_WIDTH_PX,
@@ -254,7 +261,8 @@ export function nodeExtent(node: ScgNode): ExtentBox {
     const box = estimateLinkBox(node);
     return { left: box.width / 2, right: box.width / 2, top: box.height / 2, bottom: box.height / 2 };
   }
-  const labelW = node.idtf.length > 0 ? Math.min(MAX_LABEL_EXTENT_PX, node.idtf.length * CHAR_WIDTH_PX + 10) : 0;
+  const label = getDisplayIdtf(node);
+  const labelW = label.length > 0 ? Math.min(MAX_LABEL_EXTENT_PX, label.length * CHAR_WIDTH_PX + 10) : 0;
   return {
     left: NODE_RADIUS + 6,
     right: Math.max(NODE_RADIUS + 8, NODE_RADIUS + 6 + labelW),

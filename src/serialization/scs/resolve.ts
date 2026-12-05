@@ -1,22 +1,34 @@
 /*
  * Resolves an SCg document into the shape the SCs writer needs: scope tree (contours),
- * element names, bus-to-owner resolution and a globally consistent order of pairs.
- *
- * The pipeline follows the plan in `plans/2026-11-28-headless-scs-and-history.md`
- * (Task 1.2) and must stay in sync with it.
+ * element names, multilingual `nrel_main_idtf` entries, attribute folding into level-4
+ * predicates, bus-to-owner resolution, and a globally consistent order of pairs.
  */
 
 import { NO_PARENT } from '../../core/document.ts';
 import { topoSort } from '../../core/graph.ts';
-import type { ScgContour, ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
+import type { ScgContour, ScgDocument, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
+import { ScType } from '../../core/types.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, mapNodeToScs, mapPairToScs, SCS_RESERVED_KEYNODES } from './mapping.ts';
+
+export interface ResolvedMainIdtf {
+  readonly text: string;
+  /** Language system identifier (e.g. `lang_ru`, `lang_en`), or undefined for untagged fallback. */
+  readonly lang?: string;
+}
+
+export interface ResolvedPairAttr {
+  /** Canonical resolved node id of the attribute (always a non-link node). */
+  readonly attrNodeId: string;
+  /** True for `::` (`VarPermPosArc`), false for `:` (`ConstPermPosArc`). */
+  readonly isVar: boolean;
+}
 
 export interface ResolvedNode {
   readonly element: ScgNode;
   readonly scsId: string;
   readonly constancy: 'const' | 'var';
   readonly keynode: string;
-  readonly mainIdtf?: string;
+  readonly mainIdtfs: readonly ResolvedMainIdtf[];
   readonly isLink: boolean;
   /** Contour id the node lies in, or NO_PARENT. */
   readonly scopeId: string;
@@ -25,18 +37,20 @@ export interface ResolvedNode {
 export interface ResolvedContour {
   readonly element: ScgContour;
   readonly scsId: string;
-  readonly mainIdtf?: string;
+  readonly mainIdtfs: readonly ResolvedMainIdtf[];
   /** Parent contour id, or NO_PARENT. */
   readonly scopeId: string;
 }
 
 export interface ResolvedPair {
   readonly element: ScgPair;
-  /** e.g. "@pair_1", assigned when referenced by another pair or has a non-empty idtf. */
+  /** e.g. "@pair_1", assigned when referenced by a non-folded pair or carrying `mainIdtfs`. */
   readonly alias?: string;
-  readonly mainIdtf?: string;
+  readonly mainIdtfs: readonly ResolvedMainIdtf[];
   readonly connector: string;
-  /** Resolved element id (never a bus id). */
+  /** Level-4 attributes folded onto this pair (`attr:` / `attr::`). */
+  readonly attrs: readonly ResolvedPairAttr[];
+  /** Resolved element id (never a bus id or visual alias clone). */
   readonly beginTargetId: string;
   readonly endTargetId: string;
   readonly scopeId: string;
@@ -73,8 +87,9 @@ interface MutablePair {
   readonly beginTargetId: string;
   readonly endTargetId: string;
   readonly scopeId: string;
+  readonly mainIdtfs: ResolvedMainIdtf[];
+  readonly attrs: ResolvedPairAttr[];
   alias?: string;
-  mainIdtf?: string;
 }
 
 export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
@@ -82,7 +97,7 @@ export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
 
   const { contourIds, scopeOfElement, scopePlans } = resolveScopes(doc, warnings);
   const { nodes, contours } = resolveNodesAndContours(doc, scopeOfElement, scopePlans, warnings);
-  const pairRecords = resolvePairs(doc, scopeOfElement, warnings);
+  const pairRecords = resolvePairs(doc, nodes, scopeOfElement, warnings);
   orderPairsAndContours(pairRecords, contourIds, scopeOfElement, scopePlans, warnings);
 
   const finalPairs = new Map<string, ResolvedPair>();
@@ -90,8 +105,9 @@ export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
     finalPairs.set(id, {
       element: record.element,
       ...(record.alias !== undefined ? { alias: record.alias } : {}),
-      ...(record.mainIdtf !== undefined ? { mainIdtf: record.mainIdtf } : {}),
+      mainIdtfs: record.mainIdtfs,
       connector: record.connector,
+      attrs: record.attrs,
       beginTargetId: record.beginTargetId,
       endTargetId: record.endTargetId,
       scopeId: record.scopeId,
@@ -115,6 +131,27 @@ export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
 
 function createEmptyScopePlan(): MutableScopePlan {
   return { nodeIds: [], contourIds: [], pairsBeforeContours: [], pairsAfterContours: [] };
+}
+
+/** Collects non-empty multilingual identifiers in deterministic order (`lang_ru`, `lang_en`, others sorted). */
+function collectElementMainIdtfs(element: ScgElement, ownerLabel: string, warnings: string[]): ResolvedMainIdtf[] {
+  const entries: ResolvedMainIdtf[] = [];
+  const otherLangs = Object.keys(element.mainIdtfs)
+    .filter((lang) => lang !== 'lang_ru' && lang !== 'lang_en')
+    .sort((a, b) => a.localeCompare(b));
+  const orderedLangs = ['lang_ru', 'lang_en', ...otherLangs];
+
+  for (const lang of orderedLangs) {
+    const value = Object.hasOwn(element.mainIdtfs, lang) ? element.mainIdtfs[lang] : undefined;
+    if (value === undefined || value.length === 0) continue;
+    if (isValidScsSystemIdtf(lang)) {
+      entries.push({ text: value, lang });
+    } else {
+      warnings.push(`${ownerLabel}: invalid language system identifier "${lang}"; exported without language tag`);
+      entries.push({ text: value });
+    }
+  }
+  return entries;
 }
 
 /** Resolves a node through any `visualAliasOfId` chain back to its canonical semantic node (cycle-safe). */
@@ -201,10 +238,10 @@ function resolveNodesAndContours(
     if (element.kind === 'node' && canonicalNodeIdOf(doc, element.id) !== element.id) continue;
     if (
       (element.kind === 'node' || element.kind === 'contour') &&
-      isValidScsSystemIdtf(element.idtf) &&
-      !SCS_RESERVED_KEYNODES.has(element.idtf)
+      isValidScsSystemIdtf(element.systemIdtf) &&
+      !SCS_RESERVED_KEYNODES.has(element.systemIdtf)
     ) {
-      usedIds.add(element.idtf);
+      usedIds.add(element.systemIdtf);
     }
   }
 
@@ -242,28 +279,30 @@ function resolveNodesAndContours(
       if (canonicalNodeIdOf(doc, element.id) !== element.id) continue;
       const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
+      const mainIdtfs = collectElementMainIdtfs(element, `Node "${element.id}"`, warnings);
 
       let scsId: string;
-      let mainIdtf: string | undefined;
-      if (element.idtf === '') {
+      if (element.systemIdtf === '') {
         scsId = allocNodeId(mapped.constancy);
       } else if (
-        isValidScsSystemIdtf(element.idtf) &&
-        !SCS_RESERVED_KEYNODES.has(element.idtf) &&
-        isScsIdtfConst(element.idtf) === (mapped.constancy === 'const')
+        isValidScsSystemIdtf(element.systemIdtf) &&
+        !SCS_RESERVED_KEYNODES.has(element.systemIdtf) &&
+        isScsIdtfConst(element.systemIdtf) === (mapped.constancy === 'const')
       ) {
-        scsId = element.idtf;
+        scsId = element.systemIdtf;
       } else {
         scsId = allocNodeId(mapped.constancy);
-        mainIdtf = element.idtf;
-        if (isValidScsSystemIdtf(element.idtf)) {
-          const why = SCS_RESERVED_KEYNODES.has(element.idtf)
+        if (!mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
+          mainIdtfs.push({ text: element.systemIdtf });
+        }
+        const why = !isValidScsSystemIdtf(element.systemIdtf)
+          ? 'is not a valid SCs system identifier'
+          : SCS_RESERVED_KEYNODES.has(element.systemIdtf)
             ? 'is a reserved keynode'
             : 'has a "_" prefix that contradicts the node constancy';
-          warnings.push(
-            `Node "${element.id}": idtf "${element.idtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
-          );
-        }
+        warnings.push(
+          `Node "${element.id}": idtf "${element.systemIdtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
+        );
       }
 
       nodes.set(element.id, {
@@ -271,7 +310,7 @@ function resolveNodesAndContours(
         scsId,
         constancy: mapped.constancy,
         keynode: mapped.keynode,
-        ...(mainIdtf !== undefined ? { mainIdtf } : {}),
+        mainIdtfs,
         isLink: element.content.kind !== 'empty',
         scopeId,
       });
@@ -281,29 +320,31 @@ function resolveNodesAndContours(
 
     if (element.kind === 'contour') {
       // Contours are constant constructions in SCs, so their names must be const too.
+      const mainIdtfs = collectElementMainIdtfs(element, `Contour "${element.id}"`, warnings);
       let scsId: string;
-      let mainIdtf: string | undefined;
-      if (element.idtf === '') {
+      if (element.systemIdtf === '') {
         scsId = allocContourId();
       } else if (
-        isValidScsSystemIdtf(element.idtf) &&
-        !SCS_RESERVED_KEYNODES.has(element.idtf) &&
-        isScsIdtfConst(element.idtf)
+        isValidScsSystemIdtf(element.systemIdtf) &&
+        !SCS_RESERVED_KEYNODES.has(element.systemIdtf) &&
+        isScsIdtfConst(element.systemIdtf)
       ) {
-        scsId = element.idtf;
+        scsId = element.systemIdtf;
       } else {
         scsId = allocContourId();
-        mainIdtf = element.idtf;
-        if (isValidScsSystemIdtf(element.idtf)) {
-          const why = SCS_RESERVED_KEYNODES.has(element.idtf)
+        if (!mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
+          mainIdtfs.push({ text: element.systemIdtf });
+        }
+        const why = !isValidScsSystemIdtf(element.systemIdtf)
+          ? 'is not a valid SCs system identifier'
+          : SCS_RESERVED_KEYNODES.has(element.systemIdtf)
             ? 'is a reserved keynode'
             : 'has a "_" prefix that contradicts contour constancy';
-          warnings.push(
-            `Contour "${element.id}": idtf "${element.idtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
-          );
-        }
+        warnings.push(
+          `Contour "${element.id}": idtf "${element.systemIdtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
+        );
       }
-      contours.set(element.id, { element, scsId, ...(mainIdtf !== undefined ? { mainIdtf } : {}), scopeId });
+      contours.set(element.id, { element, scsId, mainIdtfs, scopeId });
       plan?.contourIds.push(element.id);
       continue;
     }
@@ -322,8 +363,20 @@ function resolveNodesAndContours(
   return { nodes, contours };
 }
 
+function buildPairDeps(pairRecords: ReadonlyMap<string, MutablePair>): Map<string, Set<string>> {
+  const depsOf = new Map<string, Set<string>>();
+  for (const record of pairRecords.values()) {
+    const deps = new Set<string>();
+    if (pairRecords.has(record.beginTargetId)) deps.add(record.beginTargetId);
+    if (pairRecords.has(record.endTargetId)) deps.add(record.endTargetId);
+    depsOf.set(record.element.id, deps);
+  }
+  return depsOf;
+}
+
 function resolvePairs(
   doc: ScgDocument,
+  nodes: ReadonlyMap<string, ResolvedNode>,
   scopeOfElement: ReadonlyMap<string, string>,
   warnings: string[],
 ): Map<string, MutablePair> {
@@ -350,12 +403,18 @@ function resolvePairs(
     }
     const mapped = mapPairToScs(element.scType, element.legacyTemporalFuzzy);
     if (mapped.warning !== undefined) warnings.push(`Pair "${element.id}": ${mapped.warning}`);
+    const mainIdtfs = collectElementMainIdtfs(element, `Pair "${element.id}"`, warnings);
+    if (element.systemIdtf !== '' && !mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
+      mainIdtfs.push({ text: element.systemIdtf });
+    }
     pairRecords.set(element.id, {
       element,
       connector: mapped.connector,
       beginTargetId,
       endTargetId,
       scopeId: scopeOfElement.get(element.id) ?? NO_PARENT,
+      mainIdtfs,
+      attrs: [],
     });
   }
 
@@ -374,7 +433,51 @@ function resolvePairs(
     }
   }
 
-  // Assign @pair_N aliases in document order.
+  // Break cycles before attribute folding so cyclic pairs never get partially folded.
+  const depsBeforeFold = buildPairDeps(pairRecords);
+  const { cyclic: cyclicPairs } = topoSort([...pairRecords.keys()], (id) => depsBeforeFold.get(id) ?? []);
+  for (const id of cyclicPairs) {
+    pairRecords.delete(id);
+    warnings.push(`Pair "${id}": cyclic pair reference, skipped`);
+  }
+
+  // Count incoming references per surviving pair so pairs with incoming edges are never folded.
+  const incomingRefCount = new Map<string, number>();
+  for (const record of pairRecords.values()) {
+    if (pairRecords.has(record.beginTargetId)) {
+      incomingRefCount.set(record.beginTargetId, (incomingRefCount.get(record.beginTargetId) ?? 0) + 1);
+    }
+    if (pairRecords.has(record.endTargetId)) {
+      incomingRefCount.set(record.endTargetId, (incomingRefCount.get(record.endTargetId) ?? 0) + 1);
+    }
+  }
+
+  // Fold simple same-scope attribute arcs (node -> basePair via -> / _->) into level-4 `attr:` / `attr::`.
+  for (const element of doc.elements.values()) {
+    if (element.kind !== 'pair') continue;
+    const attrPair = pairRecords.get(element.id);
+    if (attrPair === undefined) continue;
+    const basePair = pairRecords.get(attrPair.endTargetId);
+    if (basePair === undefined) continue;
+    const attrNode = nodes.get(attrPair.beginTargetId);
+    if (attrNode === undefined || attrNode.isLink) continue;
+    if (attrPair.scopeId !== basePair.scopeId) continue;
+    const isAttrArc =
+      (attrPair.element.scType === ScType.ConstPermPosArc.value ||
+        attrPair.element.scType === ScType.VarPermPosArc.value) &&
+      !attrPair.element.legacyTemporalFuzzy;
+    if (!isAttrArc) continue;
+    if ((incomingRefCount.get(attrPair.element.id) ?? 0) !== 0) continue;
+    if (attrPair.mainIdtfs.length > 0) continue;
+
+    basePair.attrs.push({
+      attrNodeId: attrPair.beginTargetId,
+      isVar: attrPair.element.scType === ScType.VarPermPosArc.value,
+    });
+    pairRecords.delete(attrPair.element.id);
+  }
+
+  // Recompute references among remaining non-folded pairs and assign @pair_N aliases in document order.
   const referencedPairIds = new Set<string>();
   for (const record of pairRecords.values()) {
     if (pairRecords.has(record.beginTargetId)) referencedPairIds.add(record.beginTargetId);
@@ -385,11 +488,10 @@ function resolvePairs(
     if (element.kind !== 'pair') continue;
     const record = pairRecords.get(element.id);
     if (record === undefined) continue;
-    if (referencedPairIds.has(element.id) || element.idtf !== '') {
+    if (referencedPairIds.has(element.id) || record.mainIdtfs.length > 0) {
       pairAliasCounter++;
       record.alias = `@pair_${pairAliasCounter}`;
     }
-    if (element.idtf !== '') record.mainIdtf = element.idtf;
   }
 
   return pairRecords;
@@ -418,20 +520,9 @@ function orderPairsAndContours(
   scopePlans: Map<string, MutableScopePlan>,
   warnings: string[],
 ): void {
-  const depsOf = new Map<string, Set<string>>();
-  for (const record of pairRecords.values()) {
-    const deps = new Set<string>();
-    if (pairRecords.has(record.beginTargetId)) deps.add(record.beginTargetId);
-    if (pairRecords.has(record.endTargetId)) deps.add(record.endTargetId);
-    depsOf.set(record.element.id, deps);
-  }
-
+  const depsOf = buildPairDeps(pairRecords);
   const documentOrder = [...pairRecords.keys()];
-  const { ordered: topoOrder, cyclic: cyclicPairs } = topoSort(documentOrder, (id) => depsOf.get(id) ?? []);
-  for (const id of cyclicPairs) {
-    pairRecords.delete(id);
-    warnings.push(`Pair "${id}": cyclic pair reference, skipped`);
-  }
+  const { ordered: topoOrder } = topoSort(documentOrder, (id) => depsOf.get(id) ?? []);
 
   const dependentsOf = new Map<string, string[]>();
   for (const id of topoOrder) {

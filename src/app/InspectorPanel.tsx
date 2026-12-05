@@ -2,9 +2,10 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ReversePairCommand,
   SetContentCommand,
-  SetIdtfCommand,
+  SetMainIdtfCommand,
   SetNodeTypeCommand,
   SetPairTypeCommand,
+  SetSystemIdtfCommand,
 } from '../core/commands.ts';
 import type { ScgContentKind } from '../core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
@@ -85,11 +86,18 @@ export function InspectorPanel({
   // Regenerate only when the document actually changed (revision), not on every pan/hover render.
   const revision = controller.getRevision();
   const scsResult = useMemo(() => (activeTab === 'scs' ? writeScs(doc) : null), [doc, revision, activeTab]);
-  const idtfMergeKey = `idtf-${idtfSession}`;
+  const sysIdtfMergeKey = `sys-idtf-${idtfSession}`;
+  const ruIdtfMergeKey = `main-ru-${idtfSession}`;
+  const enIdtfMergeKey = `main-en-${idtfSession}`;
   const contentMergeKey = `content-${contentSession}`;
-  const rename = useCallback(
-    (id: string, value: string) => controller.executeCommand(new SetIdtfCommand(id, value, idtfMergeKey)),
-    [controller, idtfMergeKey],
+  const setSystemIdtf = useCallback(
+    (id: string, value: string) => controller.executeCommand(new SetSystemIdtfCommand(id, value, sysIdtfMergeKey)),
+    [controller, sysIdtfMergeKey],
+  );
+  const setMainIdtf = useCallback(
+    (id: string, lang: string, value: string, mergeKey: string) =>
+      controller.executeCommand(new SetMainIdtfCommand(id, lang, value, mergeKey)),
+    [controller],
   );
 
   const handleCopyScs = async (text: string): Promise<void> => {
@@ -177,13 +185,35 @@ export function InspectorPanel({
               </div>
 
               <label className="field">
-                <span>Идентификатор (idtf)</span>
+                <span>Системный ID (system_idtf)</span>
                 <input
                   type="text"
-                  value={selected.idtf}
+                  value={selected.systemIdtf}
+                  placeholder="Например: sun"
+                  onFocus={() => setIdtfSession((s) => s + 1)}
+                  onChange={(e) => setSystemIdtf(selected.id, e.target.value)}
+                />
+              </label>
+
+              <label className="field">
+                <span>Основной idtf (lang_ru)</span>
+                <input
+                  type="text"
+                  value={selected.mainIdtfs['lang_ru'] ?? ''}
                   placeholder="Например: Солнце"
                   onFocus={() => setIdtfSession((s) => s + 1)}
-                  onChange={(e) => rename(selected.id, e.target.value)}
+                  onChange={(e) => setMainIdtf(selected.id, 'lang_ru', e.target.value, ruIdtfMergeKey)}
+                />
+              </label>
+
+              <label className="field">
+                <span>Основной idtf (lang_en)</span>
+                <input
+                  type="text"
+                  value={selected.mainIdtfs['lang_en'] ?? ''}
+                  placeholder="Например: Sun"
+                  onFocus={() => setIdtfSession((s) => s + 1)}
+                  onChange={(e) => setMainIdtf(selected.id, 'lang_en', e.target.value, enIdtfMergeKey)}
                 />
               </label>
 

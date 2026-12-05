@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { SetMainIdtfCommand, SetSystemIdtfCommand } from '../src/core/commands.ts';
+import { createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { CommandHistory, cloneElement } from '../src/core/history.ts';
+import { classifyLegacyIdtf, getDisplayIdtf, isSystemIdtfConst, isValidSystemIdtf } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
+import { readGwf } from '../src/serialization/gwf/read.ts';
+import { readScs } from '../src/serialization/scs/read.ts';
+import { resolveDocumentForScs } from '../src/serialization/scs/resolve.ts';
+import { writeScs } from '../src/serialization/scs/write.ts';
+import { assertValidScs } from './helpers/scsCheck.ts';
+
+const SQUARE = [
+  { x: 0, y: 0 },
+  { x: 100, y: 0 },
+  { x: 100, y: 100 },
+  { x: 0, y: 100 },
+];
+
+test('identifier helpers validate ID_SYSTEM, const/var prefix, fallback order, and legacy GWF classification', () => {
+  assert.equal(isValidSystemIdtf('concept_threat'), true);
+  assert.equal(isValidSystemIdtf('..node_1'), true);
+  assert.equal(isValidSystemIdtf('.._var_2'), true);
+  assert.equal(isValidSystemIdtf('...'), false);
+  assert.equal(isValidSystemIdtf('_...'), false);
+  assert.equal(isValidSystemIdtf('.._'), false);
+  assert.equal(isValidSystemIdtf('Угроза'), false);
+  assert.equal(isValidSystemIdtf('has space'), false);
+
+  assert.equal(isSystemIdtfConst('concept_a'), true);
+  assert.equal(isSystemIdtfConst('..node_1'), true);
+  assert.equal(isSystemIdtfConst('_x'), false);
+  assert.equal(isSystemIdtfConst('.._x'), false);
+
+  assert.equal(getDisplayIdtf({ systemIdtf: 'sun', mainIdtfs: { lang_ru: 'Солнце', lang_en: 'Sun' } }), 'Солнце');
+  assert.equal(
+    getDisplayIdtf({ systemIdtf: 'sun', mainIdtfs: { lang_ru: 'Солнце', lang_en: 'Sun' } }, 'lang_en'),
+    'Sun',
+  );
+  assert.equal(getDisplayIdtf({ systemIdtf: 'sun', mainIdtfs: { lang_be: 'Сонца' } }), 'Сонца');
+  assert.equal(getDisplayIdtf({ systemIdtf: 'sun', mainIdtfs: {} }), 'sun');
+
+  assert.deepEqual(classifyLegacyIdtf(''), { systemIdtf: '', mainIdtfs: {} });
+  assert.deepEqual(classifyLegacyIdtf('concept_asset'), { systemIdtf: 'concept_asset', mainIdtfs: {} });
+  assert.deepEqual(classifyLegacyIdtf('Солнце'), { systemIdtf: '', mainIdtfs: { lang_ru: 'Солнце' } });
+  assert.deepEqual(classifyLegacyIdtf('Solar system'), { systemIdtf: '', mainIdtfs: { lang_en: 'Solar system' } });
+});
+
+test('writeScs emits canonical multilingual nrel_main_idtf sorted deterministically and escapes special chars', () => {
+  const doc = createDocument();
+  createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_threat',
+    mainIdtfs: {
+      lang_be: 'Пагроза',
+      lang_en: 'Threat * [1] \\',
+      lang_ru: '*Угроза [1]*',
+    },
+  });
+
+  const result = writeScs(doc);
+  assert.deepEqual(result.warnings, []);
+  assertValidScs(result.text);
+  assert.equal(
+    result.text,
+    [
+      'concept_threat <- sc_node_class;;',
+      'concept_threat',
+      '  => nrel_main_idtf: [\\*Угроза \\[1\\]\\*] (* <- lang_ru;; *);',
+      '  => nrel_main_idtf: [Threat \\* \\[1\\] \\\\] (* <- lang_en;; *);',
+      '  => nrel_main_idtf: [Пагроза] (* <- lang_be;; *);;',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('writeScs deduplicates explicit nrel_main_idtf triples against synthetic mainIdtfs', () => {
+  const imported = readScs(`
+    sc_node_class -> concept_sun;;
+    concept_sun => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;
+  `);
+  assert.deepEqual(imported.warnings, []);
+
+  const sun = [...imported.document.elements.values()].find(
+    (el) => el.kind === 'node' && el.systemIdtf === 'concept_sun',
+  );
+  assert.ok(sun);
+  sun.mainIdtfs['lang_ru'] = 'Солнце';
+  sun.mainIdtfs['lang_en'] = 'Sun';
+
+  const result = writeScs(imported.document);
+  assert.deepEqual(result.warnings, []);
+  assertValidScs(result.text);
+  assert.equal(
+    (result.text.match(/\[Солнце\]/g) ?? []).length,
+    1,
+    'explicit nrel_main_idtf [Солнце] (* <- lang_ru;; *) must not be emitted twice',
+  );
+  assert.ok(result.text.includes('concept_sun => nrel_main_idtf: [Sun] (* <- lang_en;; *);;'));
+});
+
+test('invalid systemIdtf, constancy prefix mismatch, and invalid lang tag warn cleanly with fallback', () => {
+  const doc = createDocument();
+  const varMismatch = createNode(doc, { scType: ScType.VarNode.value, systemIdtf: 'const_looking' });
+  const badSys = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'bad idtf',
+    mainIdtfs: { 'not valid lang': 'Текст' },
+  });
+  const badContour = createContour(doc, { points: SQUARE, systemIdtf: '_var_contour' });
+
+  const result = writeScs(doc);
+  assertValidScs(result.text);
+  assert.match(
+    result.warnings.join('\n'),
+    new RegExp(`Node "${varMismatch.id}": idtf "const_looking" has a "_" prefix`),
+  );
+  assert.match(result.warnings.join('\n'), new RegExp(`Node "${badSys.id}": invalid language system identifier`));
+  assert.match(
+    result.warnings.join('\n'),
+    new RegExp(`Node "${badSys.id}": idtf "bad idtf" is not a valid SCs system identifier`),
+  );
+  assert.match(
+    result.warnings.join('\n'),
+    new RegExp(`Contour "${badContour.id}": idtf "_var_contour" has a "_" prefix`),
+  );
+  assert.ok(result.text.includes('.._node_1 => nrel_main_idtf: [const_looking];;'));
+  assert.ok(result.text.includes('=> nrel_main_idtf: [Текст];'));
+  assert.ok(result.text.includes('=> nrel_main_idtf: [bad idtf];'));
+  assert.ok(result.text.includes('..contour_1 => nrel_main_idtf: [_var_contour];;'));
+});
+
+test('attribute folding produces level-4 SCs, respects scope/incoming refs/meta, and groups predicates by subject', () => {
+  const doc = createDocument();
+  const subj = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'ticket_1' });
+  const person = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'ivan' });
+  const place = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'minsk' });
+  const extraTarget = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'gate_a' });
+
+  const rrelSubject = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_subject' });
+  const rrelPassenger = createNode(doc, { scType: ScType.VarNode.value, systemIdtf: '_rrel_var' });
+  const nrelDest = createNode(doc, { scType: ScType.ConstNodeNonRole.value, systemIdtf: 'nrel_dest' });
+  const outerAttr = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_outer' });
+  const metaOwner = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'meta_owner' });
+
+  // Chained attributes (`rrel_subject:` + `_rrel_var::`) on one pair -> folds with NO @pair_N.
+  const arcToPerson = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: subj.id, endId: person.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: rrelSubject.id, endId: arcToPerson.id });
+  createPair(doc, { scType: ScType.VarPermPosArc.value, beginId: rrelPassenger.id, endId: arcToPerson.id });
+
+  // Second predicate from `ticket_1` with folded `nrel_dest:` -> grouped under `ticket_1`.
+  const edgeToPlace = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: subj.id, endId: place.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: nrelDest.id, endId: edgeToPlace.id });
+
+  // Named or meta-referenced attribute arc must NOT be folded away.
+  const arcToGate = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: subj.id, endId: extraTarget.id });
+  const namedAttrArc = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: nrelDest.id,
+    endId: arcToGate.id,
+    mainIdtfs: { lang_ru: 'метка дуги' },
+  });
+  assert.ok(namedAttrArc);
+
+  // Contour with a cross-scope attribute arc (`outerAttr` is top-level, pair is inside contour) -> NOT folded.
+  const box = createContour(doc, { points: SQUARE, systemIdtf: 'box_1' });
+  const inA = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'in_a', parentId: box.id });
+  const inB = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'in_b', parentId: box.id });
+  const innerPair = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: inA.id,
+    endId: inB.id,
+    parentId: box.id,
+  });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: outerAttr.id, endId: innerPair.id });
+
+  // Non-attribute pair-on-pair preserves @pair_N while folding its own attr inside (...).
+  const metaEdge = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: metaOwner.id, endId: arcToGate.id });
+  assert.ok(metaEdge);
+
+  const resolved = resolveDocumentForScs(doc);
+  assert.equal(resolved.pairs.get(arcToPerson.id)?.alias, undefined);
+  assert.equal(resolved.pairs.get(edgeToPlace.id)?.alias, undefined);
+  assert.ok(resolved.pairs.get(arcToGate.id)?.alias);
+  assert.ok(resolved.pairs.get(innerPair.id)?.alias);
+
+  const exported = writeScs(doc);
+  assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
+  assert.ok(
+    exported.text.includes('-> rrel_subject: _rrel_var:: ivan;'),
+    `expected chained folded attrs in:\n${exported.text}`,
+  );
+  assert.ok(exported.text.includes('=> nrel_dest: minsk;;'), `expected grouped nrel_dest in:\n${exported.text}`);
+  assert.ok(exported.text.includes('nrel_main_idtf: [метка дуги] (* <- lang_ru;; *);;'));
+  assert.ok(exported.text.includes('rrel_outer -> @pair_3;;'), 'cross-scope attr must remain explicit');
+});
+
+test('BSUIR lab samples export cleanly without @pair_N attr clutter and round-trip with 0 warnings', () => {
+  const dir = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
+  for (const name of [
+    'infosec_structural_specification.gwf',
+    'infosec_set_theoretic_ontology.gwf',
+    'kr_variant_100.gwf',
+  ]) {
+    const raw = readFileSync(`${dir}${name}`);
+    const { document, warnings: readWarnings } = readGwf(new Uint8Array(raw));
+    assert.deepEqual(readWarnings, [], name);
+
+    const exported = writeScs(document);
+    assert.deepEqual(exported.warnings, [], name);
+    assertValidScs(exported.text);
+    assert.doesNotMatch(exported.text, /@pair_\d+/, `${name}: lab GWF must export cleanly without @pair_N`);
+    assert.match(exported.text, /\(\* <- lang_ru;; \*\)/, `${name}: Russian labels tagged with lang_ru`);
+
+    const reimported = readScs(exported.text);
+    assert.deepEqual(reimported.warnings, [], `${name}: reimport warnings`);
+  }
+});
+
+test('SetSystemIdtfCommand, SetMainIdtfCommand, and cloneElement handle empty deletion, validation, coalescing, and undo/redo', () => {
+  const doc = createDocument();
+  const node = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_a',
+    mainIdtfs: { lang_ru: 'Понятие А' },
+  });
+  const copy = cloneElement(node);
+  copy.mainIdtfs['lang_ru'] = 'Изменено';
+  assert.equal(node.mainIdtfs['lang_ru'], 'Понятие А');
+
+  assert.throws(() => new SetMainIdtfCommand(node.id, 'bad lang', 'x'), /Invalid language system identifier/);
+
+  const history = new CommandHistory(doc);
+  history.execute(new SetSystemIdtfCommand(node.id, 'concept_b', 'sys'));
+  history.execute(new SetSystemIdtfCommand(node.id, 'concept_c', 'sys'));
+  assert.equal(node.systemIdtf, 'concept_c');
+  assert.equal(history.undoCount, 1);
+
+  history.execute(new SetMainIdtfCommand(node.id, 'lang_ru', '', 'ru'));
+  assert.equal(Object.hasOwn(node.mainIdtfs, 'lang_ru'), false);
+  assert.equal(history.undo(), true);
+  assert.equal(node.mainIdtfs['lang_ru'], 'Понятие А');
+  assert.equal(history.undo(), true);
+  assert.equal(node.systemIdtf, 'concept_a');
+  assert.equal(history.redo(), true);
+  assert.equal(node.systemIdtf, 'concept_c');
+});

@@ -109,7 +109,7 @@ class IrDocumentBuilder {
         const parentId =
           c.parentScopeIrId === NO_PARENT ? NO_PARENT : (this.contourIdByIrId.get(c.parentScopeIrId) ?? NO_PARENT);
         const contour = createContour(this.doc, {
-          ...(c.name !== undefined ? { idtf: c.name } : {}),
+          ...(c.name !== undefined ? { systemIdtf: c.name } : {}),
           parentId,
           points: CONTOUR_PLACEHOLDER.map((p) => ({ ...p })),
         });
@@ -220,7 +220,7 @@ class IrDocumentBuilder {
       scType,
       ...(inferredScType !== undefined ? { inferredScType } : {}),
       ...(forceFresh && canonical !== undefined ? { visualAliasOfId: canonical.id } : {}),
-      idtf: name,
+      systemIdtf: name,
       parentId: this.scopeOf(scopeIrId),
       ...(linkInfo !== undefined
         ? {
