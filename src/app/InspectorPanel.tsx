@@ -7,11 +7,12 @@ import {
   SetPairTypeCommand,
   SetSystemIdtfCommand,
 } from '../core/commands.ts';
-import type { ScgContentKind } from '../core/model.ts';
-import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
+import type { ScgContentKind, ScgElement } from '../core/model.ts';
+import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
+import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
 import { writeScs } from '../serialization/scs/write.ts';
-import { getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
+import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
 
 export type RightPanelTab = 'inspector' | 'scs';
 
@@ -23,15 +24,47 @@ interface InspectorPanelProps {
   readonly onChangeTab: (tab: RightPanelTab) => void;
   readonly onClose: () => void;
   readonly onDownloadScs: (text: string) => void;
+  readonly mapStandardKeynodes?: boolean;
+  readonly onToggleMapStandardKeynodes?: () => void;
   readonly onToast: (msg: string) => void;
 }
 
 const CONTENT_KINDS: readonly { readonly value: ScgContentKind; readonly label: string }[] = [
-  { value: 'empty', label: 'Нет контента' },
-  { value: 'string', label: 'Строка (term)' },
+  { value: 'empty', label: 'Нет содержимого' },
+  { value: 'string', label: 'Строка ([...])' },
+  { value: 'url', label: 'Ссылка URL ("...")' },
   { value: 'int', label: 'Целое число' },
   { value: 'real', label: 'Вещественное число' },
 ];
+
+const LINK_TYPE_OPTIONS: readonly number[] = [
+  ScType.ConstNodeLink.value,
+  ScType.VarNodeLink.value,
+  ScType.ConstNodeLinkClass.value,
+  ScType.VarNodeLinkClass.value,
+];
+
+function validateSystemIdtfForElement(el: ScgElement): string | null {
+  if (el.systemIdtf === '') return null;
+  if (!isValidScsSystemIdtf(el.systemIdtf)) {
+    return 'Допустимы только латинские буквы, цифры, «_» и точка (формат ID_SYSTEM)';
+  }
+  if (SCS_RESERVED_KEYNODES.has(el.systemIdtf)) {
+    return 'Зарезервированный ключевой узел SCs';
+  }
+  if (el.kind === 'contour') {
+    if (!isScsIdtfConst(el.systemIdtf)) return 'Контур константен — системный ID не должен начинаться с «_»';
+  } else if (el.kind === 'node') {
+    const t = ScType.from(el.scType);
+    if (t.isVar() && isScsIdtfConst(el.systemIdtf)) {
+      return 'У переменного узла системный ID должен начинаться с «_»';
+    }
+    if (t.isConst() && !isScsIdtfConst(el.systemIdtf)) {
+      return 'У константного узла системный ID не должен начинаться с «_»';
+    }
+  }
+  return null;
+}
 
 export function InspectorPanel({
   controller,
@@ -41,6 +74,8 @@ export function InspectorPanel({
   onChangeTab,
   onClose,
   onDownloadScs,
+  mapStandardKeynodes = true,
+  onToggleMapStandardKeynodes,
   onToast,
 }: InspectorPanelProps) {
   const [copied, setCopied] = useState(false);
@@ -83,9 +118,12 @@ export function InspectorPanel({
   const doc = controller.getDocument();
   const selectedIds = [...controller.getSelectedIds()];
   const selected = selectedIds.length === 1 ? doc.elements.get(selectedIds[0]!) : undefined;
-  // Regenerate only when the document actually changed (revision), not on every pan/hover render.
+  // Regenerate only when the document actually changed (revision) or options toggle.
   const revision = controller.getRevision();
-  const scsResult = useMemo(() => (activeTab === 'scs' ? writeScs(doc) : null), [doc, revision, activeTab]);
+  const scsResult = useMemo(
+    () => (activeTab === 'scs' ? writeScs(doc, { mapStandardKeynodes }) : null),
+    [doc, revision, activeTab, mapStandardKeynodes],
+  );
   const sysIdtfMergeKey = `sys-idtf-${idtfSession}`;
   const ruIdtfMergeKey = `main-ru-${idtfSession}`;
   const enIdtfMergeKey = `main-en-${idtfSession}`;
@@ -110,6 +148,27 @@ export function InspectorPanel({
       onToast('Не удалось скопировать в буфер');
     }
   };
+
+  const selectedBadge =
+    selected === undefined
+      ? ''
+      : ELEMENT_KIND_LABELS[selected.kind === 'node' && selected.content.kind !== 'empty' ? 'link' : selected.kind];
+  const systemIdtfError = selected !== undefined ? validateSystemIdtfForElement(selected) : null;
+  const extraLangs =
+    selected === undefined
+      ? []
+      : Object.keys(selected.mainIdtfs)
+          .filter((lang) => lang !== 'lang_ru' && lang !== 'lang_en' && (selected.mainIdtfs[lang] ?? '') !== '')
+          .sort((a, b) => a.localeCompare(b));
+
+  const nodeTypeOptions = useMemo(() => {
+    if (selected?.kind !== 'node') return CANONICAL_NODE_TYPES_010;
+    const base =
+      selected.content.kind !== 'empty'
+        ? [...LINK_TYPE_OPTIONS, ...CANONICAL_NODE_TYPES_010]
+        : [...CANONICAL_NODE_TYPES_010];
+    return base.includes(selected.scType) ? base : [selected.scType, ...base];
+  }, [selected]);
 
   return (
     <aside
@@ -174,63 +233,104 @@ export function InspectorPanel({
                   </button>
                 </>
               ) : (
-                <p>Выберите узел, пару, шину или контур на холсте, чтобы редактировать его свойства.</p>
+                <p>Выберите узел, ссылку, коннектор, шину или контур на холсте, чтобы редактировать свойства.</p>
               )}
             </div>
           ) : (
             <div className="inspector-form">
               <div className="meta-row">
-                <span className="badge">{selected.kind.toUpperCase()}</span>
-                <span className="muted">id: {selected.id}</span>
+                <span className="badge">{selectedBadge.toUpperCase()}</span>
+                <span className="muted">#{selected.id}</span>
               </div>
 
+              {selected.kind === 'node' && selected.visualAliasOfId !== undefined && (
+                <div className="info-banner">
+                  <span>Визуальный клон узла #{selected.visualAliasOfId}</span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => controller.select([selected.visualAliasOfId!])}
+                  >
+                    К оригиналу
+                  </button>
+                </div>
+              )}
+
+              {selected.kind === 'node' && selected.inferredScType !== undefined && (
+                <div className="info-banner muted-banner">
+                  Значок по префиксу: {getNodeTypeLabel(selected.inferredScType)} (в памяти задан общий scType).
+                </div>
+              )}
+
               <label className="field">
-                <span>Системный ID (system_idtf)</span>
+                <span className="field-head">
+                  <span>Системный идентификатор</span>
+                  <code className="field-code">system_idtf</code>
+                </span>
                 <input
                   type="text"
                   value={selected.systemIdtf}
-                  placeholder="Например: sun"
+                  placeholder="Например: concept_threat"
                   onFocus={() => setIdtfSession((s) => s + 1)}
                   onChange={(e) => setSystemIdtf(selected.id, e.target.value)}
                 />
+                {systemIdtfError !== null && <span className="field-error">{systemIdtfError}</span>}
               </label>
 
               <label className="field">
-                <span>Основной idtf (lang_ru)</span>
+                <span className="field-head">
+                  <span>Основной идентификатор (рус.)</span>
+                  <code className="field-code">lang_ru</code>
+                </span>
                 <input
                   type="text"
                   value={selected.mainIdtfs['lang_ru'] ?? ''}
-                  placeholder="Например: Солнце"
+                  placeholder="Например: Угроза"
                   onFocus={() => setIdtfSession((s) => s + 1)}
                   onChange={(e) => setMainIdtf(selected.id, 'lang_ru', e.target.value, ruIdtfMergeKey)}
                 />
               </label>
 
               <label className="field">
-                <span>Основной idtf (lang_en)</span>
+                <span className="field-head">
+                  <span>Основной идентификатор (англ.)</span>
+                  <code className="field-code">lang_en</code>
+                </span>
                 <input
                   type="text"
                   value={selected.mainIdtfs['lang_en'] ?? ''}
-                  placeholder="Например: Sun"
+                  placeholder="Например: Threat"
                   onFocus={() => setIdtfSession((s) => s + 1)}
                   onChange={(e) => setMainIdtf(selected.id, 'lang_en', e.target.value, enIdtfMergeKey)}
                 />
               </label>
 
+              {extraLangs.map((lang) => (
+                <label key={lang} className="field">
+                  <span className="field-head">
+                    <span>Дополнительный язык</span>
+                    <code className="field-code">{lang}</code>
+                  </span>
+                  <input
+                    type="text"
+                    value={selected.mainIdtfs[lang] ?? ''}
+                    onFocus={() => setIdtfSession((s) => s + 1)}
+                    onChange={(e) => setMainIdtf(selected.id, lang, e.target.value, `main-${lang}-${idtfSession}`)}
+                  />
+                </label>
+              ))}
+
               {selected.kind === 'node' && (
                 <>
                   <label className="field">
-                    <span>Тип SCg-узла</span>
+                    <span>Тип sc-элемента (OSTIS 0.10)</span>
                     <select
                       value={selected.scType}
                       onChange={(e) =>
                         controller.executeCommand(new SetNodeTypeCommand(selected.id, Number(e.target.value)))
                       }
                     >
-                      {!CANONICAL_NODE_TYPES_010.includes(selected.scType) && (
-                        <option value={selected.scType}>{getNodeTypeLabel(selected.scType)}</option>
-                      )}
-                      {CANONICAL_NODE_TYPES_010.map((scType) => (
+                      {nodeTypeOptions.map((scType) => (
                         <option key={scType} value={scType}>
                           {getNodeTypeLabel(scType)}
                         </option>
@@ -239,21 +339,28 @@ export function InspectorPanel({
                   </label>
 
                   <label className="field">
-                    <span>Контент (sc-link)</span>
+                    <span>Содержимое (sc-ссылка)</span>
                     <select
-                      value={selected.content.kind === 'data' ? 'string' : selected.content.kind}
+                      value={selected.content.kind}
                       onChange={(e) => {
                         const kind = e.target.value as ScgContentKind;
+                        const mimeType =
+                          kind === 'empty'
+                            ? ''
+                            : kind === 'url'
+                              ? 'text/uri-list'
+                              : selected.content.mimeType || 'content/term';
                         controller.executeCommand(
                           new SetContentCommand(selected.id, {
                             ...selected.content,
                             kind,
-                            mimeType: kind === 'empty' ? '' : selected.content.mimeType || 'content/term',
-                            visible: kind === 'empty' ? false : true,
+                            mimeType,
+                            visible: kind !== 'empty',
                           }),
                         );
                       }}
                     >
+                      {selected.content.kind === 'data' && <option value="data">Бинарные данные (base64)</option>}
                       {CONTENT_KINDS.map((item) => (
                         <option key={item.value} value={item.value}>
                           {item.label}
@@ -264,24 +371,32 @@ export function InspectorPanel({
 
                   {selected.content.kind !== 'empty' && (
                     <>
-                      <label className="field">
-                        <span>Значение ссылки</span>
-                        <textarea
-                          rows={3}
-                          value={selected.content.data}
-                          placeholder="Содержимое sc-ссылки..."
-                          onFocus={() => setContentSession((s) => s + 1)}
-                          onChange={(e) =>
-                            controller.executeCommand(
-                              new SetContentCommand(
-                                selected.id,
-                                { ...selected.content, data: e.target.value },
-                                contentMergeKey,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
+                      {selected.content.kind === 'data' ? (
+                        <div className="info-banner muted-banner">
+                          Бинарный контент (base64, {selected.content.mimeType || 'application/octet-stream'})
+                        </div>
+                      ) : (
+                        <label className="field">
+                          <span>{selected.content.kind === 'url' ? 'Адрес ссылки (URL)' : 'Текст или значение'}</span>
+                          <textarea
+                            rows={selected.content.kind === 'url' ? 2 : 3}
+                            value={selected.content.data}
+                            placeholder={
+                              selected.content.kind === 'url' ? 'https://ostis.net' : 'Содержимое sc-ссылки...'
+                            }
+                            onFocus={() => setContentSession((s) => s + 1)}
+                            onChange={(e) =>
+                              controller.executeCommand(
+                                new SetContentCommand(
+                                  selected.id,
+                                  { ...selected.content, data: e.target.value },
+                                  contentMergeKey,
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                      )}
                       <label className="checkbox-row">
                         <input
                           type="checkbox"
@@ -302,7 +417,7 @@ export function InspectorPanel({
               {selected.kind === 'pair' && (
                 <>
                   <label className="field">
-                    <span>Тип SCg-пары / дуги</span>
+                    <span>Тип sc-коннектора (OSTIS 0.10)</span>
                     <select
                       value={selected.scType}
                       onChange={(e) =>
@@ -348,6 +463,13 @@ export function InspectorPanel({
               Скачать .scs
             </button>
           </div>
+
+          {onToggleMapStandardKeynodes !== undefined && (
+            <label className="checkbox-row scs-option-row">
+              <input type="checkbox" checked={mapStandardKeynodes} onChange={onToggleMapStandardKeynodes} />
+              <span>Подставлять ключевые узлы OSTIS (nrel_*, rrel_*, lang_*)</span>
+            </label>
+          )}
 
           {scsResult !== null && scsResult.warnings.length > 0 && (
             <details className="warnings-box">

@@ -129,6 +129,24 @@ select {
   margin: 0 4px;
 }
 
+.cad-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.cad-brand-logo {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
 .cad-doc-tab {
   height: 28px;
   padding: 0 10px;
@@ -451,6 +469,19 @@ select {
   color: var(--muted);
 }
 
+.palette-section + .palette-section {
+  border-top: 1px solid var(--border);
+}
+
+.palette-section-title {
+  padding: 4px 6px 0;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
 .palette-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -633,6 +664,62 @@ select {
   color: var(--muted);
 }
 
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.field-code {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--panel-header);
+  color: var(--text);
+}
+
+.field-error {
+  font-size: 10.5px;
+  color: var(--danger);
+  line-height: 1.3;
+}
+
+.info-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.info-banner.muted-banner {
+  border-color: var(--border);
+  background: var(--panel-header);
+  color: var(--muted);
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
 .field input,
 .field select,
 .field textarea {
@@ -715,6 +802,12 @@ select {
   flex: 1;
 }
 
+.scs-option-row {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
 .warnings-box {
   padding: 6px 8px;
   border-radius: 2px;
@@ -758,13 +851,13 @@ select {
 }
 
 /* Dynamic Input (AutoCAD-style inline name field) */
-.quick-idtf {
+.quick-idtf-wrap {
   position: absolute;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
   width: 248px;
-  padding: 4px;
+  padding: 5px;
   border-radius: 2px;
   background: var(--panel);
   border: 1px solid var(--accent);
@@ -772,7 +865,13 @@ select {
   z-index: 35;
 }
 
-.quick-idtf input {
+.quick-idtf-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-idtf-row input {
   flex: 1;
   min-width: 0;
   height: 30px;
@@ -786,9 +885,20 @@ select {
   user-select: text;
 }
 
-.quick-idtf input:focus {
+.quick-idtf-row input:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.quick-idtf-hint {
+  font-size: 10px;
+  color: var(--muted);
+  padding: 0 2px;
+  line-height: 1.25;
+}
+
+.quick-idtf-hint.warn {
+  color: var(--danger);
 }
 
 .quick-ok {
@@ -823,6 +933,7 @@ select {
 }
 
 @media (max-width: 680px) {
+  .cad-brand,
   .cad-doc-tab {
     display: none;
   }

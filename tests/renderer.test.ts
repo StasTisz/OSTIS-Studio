@@ -209,3 +209,58 @@ test('renderScene renders every real GWF sample without non-finite coordinates',
     assert.ok(ctx.ops.length > 20, `${name} should emit draw operations`);
   }
 });
+
+test('drawPairPolyline renders center badges for actual (~), inactual (%), and partial (?) arcs', () => {
+  const mkDoc = (scType: number) => {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+    const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
+    createPair(doc, { scType, beginId: a.id, endId: b.id });
+    return doc;
+  };
+
+  const renderOps = (scType: number): string[] => {
+    const doc = mkDoc(scType);
+    const ctx = new MockCanvas2DContext();
+    renderScene(ctx, doc, buildSceneGeometry(doc), createViewport(), {
+      width: 400,
+      height: 200,
+      pixelRatio: 1,
+    });
+    return ctx.ops;
+  };
+
+  assert.ok(renderOps(ScType.ConstActualTempPosArc.value).includes('fillText:~'));
+  assert.ok(renderOps(ScType.VarActualTempNegArc.value).includes('fillText:~'));
+  assert.ok(renderOps(ScType.ConstInactualTempPosArc.value).includes('fillText:%'));
+  assert.ok(renderOps(ScType.VarInactualTempNegArc.value).includes('fillText:%'));
+  assert.ok(renderOps(ScType.MembershipArc.value).includes('fillText:?'));
+
+  for (const classical of [ScType.ConstPermPosArc.value, ScType.ConstCommonArc.value, ScType.ConstTempPosArc.value]) {
+    const ops = renderOps(classical);
+    assert.ok(!ops.includes('fillText:~') && !ops.includes('fillText:%') && !ops.includes('fillText:?'));
+  }
+});
+
+test('renderScene renders url and sc_link_class cards cleanly in light & dark themes', () => {
+  const doc = createDocument();
+  createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    pos: { x: 100, y: 100 },
+    content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net' },
+  });
+  createNode(doc, {
+    scType: ScType.ConstNodeLinkClass.value,
+    pos: { x: 300, y: 100 },
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'Link class' },
+  });
+
+  const geom = buildSceneGeometry(doc);
+  const vp = createViewport();
+  for (const theme of [LIGHT_THEME, DARK_THEME]) {
+    const ctx = new MockCanvas2DContext();
+    renderScene(ctx, doc, geom, vp, { width: 500, height: 250, pixelRatio: 1 }, { theme });
+    assert.ok(ctx.ops.includes('fillText:https://ostis.net'));
+    assert.ok(ctx.ops.includes('fillText:Link class'));
+  }
+});

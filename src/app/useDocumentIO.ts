@@ -52,7 +52,11 @@ function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
   return { document: result.document, warnings: result.warnings, encoding: result.document.encoding };
 }
 
-export function useDocumentIO(controller: EditorController, showToast: (message: string) => void): DocumentIO {
+export function useDocumentIO(
+  controller: EditorController,
+  showToast: (message: string) => void,
+  mapStandardKeynodes = false,
+): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
   const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
   const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('utf-8');
@@ -179,12 +183,12 @@ export function useDocumentIO(controller: EditorController, showToast: (message:
 
   const saveScsFile = useCallback((): void => {
     try {
-      const { text } = writeScs(controller.getDocument());
+      const { text } = writeScs(controller.getDocument(), { mapStandardKeynodes });
       downloadScs(text);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
     }
-  }, [controller, downloadScs, showToast]);
+  }, [controller, downloadScs, mapStandardKeynodes, showToast]);
 
   return {
     docName,

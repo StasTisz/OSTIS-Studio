@@ -6,10 +6,12 @@
 
 import type { Point, ScgBus, ScgContour, ScgNode, ScgPair, ScgText } from '../core/model.ts';
 import {
+  ScType,
   decomposeConnectorScType,
   decomposeNodeScType,
   isNotDefineNodeScType,
   isVarNodeScType,
+  type DecomposedConnectorScType,
   type ScNodeSemantic,
 } from '../core/types.ts';
 import type { Canvas2DContext } from './canvas.ts';
@@ -316,6 +318,9 @@ function drawLinkCard(
   const x = node.pos.x - box.width / 2;
   const y = node.pos.y - box.height / 2;
   const isVar = isVarNodeScType(node.scType);
+  const isUrl = node.content.kind === 'url';
+  const isLinkClass = ScType.from(node.scType).isLinkClass();
+  const borderColor = color === theme.defaultStroke ? (isUrl ? theme.labelColor : theme.linkBorder) : color;
 
   ctx.save();
   if (state.selected || state.hovered) {
@@ -327,16 +332,29 @@ function drawLinkCard(
   }
 
   ctx.fillStyle = theme.linkFill;
-  ctx.strokeStyle = color === theme.defaultStroke ? theme.linkBorder : color;
+  ctx.strokeStyle = borderColor;
   ctx.lineWidth = 2;
   ctx.setLineDash(isVar ? [10, 8] : []);
   traceRoundedRect(ctx, x, y, box.width, box.height, 4);
   ctx.fill();
   ctx.stroke();
 
+  if (isLinkClass) {
+    ctx.lineWidth = 1;
+    ctx.setLineDash(isVar ? [6, 5] : []);
+    traceRoundedRect(ctx, x + 2.5, y + 2.5, Math.max(2, box.width - 5), Math.max(2, box.height - 5), 2.5);
+    ctx.stroke();
+  }
+
   ctx.clip();
   ctx.setLineDash([]);
-  ctx.fillStyle = theme.linkText;
+  if (isUrl) {
+    ctx.fillStyle = borderColor;
+    ctx.fillRect(x, y, 3, box.height);
+  }
+
+  const textColor = isUrl && color === theme.defaultStroke ? theme.labelColor : theme.linkText;
+  ctx.fillStyle = textColor;
   ctx.font = '12px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -344,16 +362,70 @@ function drawLinkCard(
   const lineHeight = 16;
   const totalTextHeight = box.lines.length * lineHeight;
   const startY = node.pos.y - totalTextHeight / 2 + lineHeight / 2;
+  const maxTextWidth = box.width - 12;
   for (let i = 0; i < box.lines.length; i++) {
     const line = box.lines[i];
     if (line !== undefined) {
-      ctx.fillText(line, node.pos.x, startY + i * lineHeight, box.width - 12);
+      const lineY = startY + i * lineHeight;
+      ctx.fillText(line, node.pos.x, lineY, maxTextWidth);
+      if (isUrl && line.length > 0) {
+        const lineWidth = Math.min(maxTextWidth, ctx.measureText(line).width);
+        ctx.fillRect(node.pos.x - lineWidth / 2, lineY + 6.5, lineWidth, 1);
+      }
     }
   }
   ctx.restore();
 }
 
 /* ---------------------------------------------------------------- pairs */
+
+function resolvePairBadge(scType: number, decomposed: DecomposedConnectorScType): '~' | '%' | '?' | null {
+  if (decomposed.actuality === 'actual') return '~';
+  if (decomposed.actuality === 'inactual') return '%';
+  if (
+    decomposed.kind === 'arc' ||
+    decomposed.kind === 'connector' ||
+    scType === ScType.MembershipArc.value ||
+    (decomposed.kind === 'membership_arc' &&
+      decomposed.positivity !== 'fuz' &&
+      (decomposed.constancy === 'unspecified' ||
+        decomposed.positivity === 'unspecified' ||
+        decomposed.permanency === 'unspecified'))
+  ) {
+    return '?';
+  }
+  return null;
+}
+
+function drawPairCenterBadge(
+  ctx: Canvas2DContext,
+  polyline: readonly Point[],
+  badge: '~' | '%' | '?',
+  color: string,
+  theme: RenderTheme,
+): void {
+  const totalLen = polylineLength(polyline);
+  if (totalLen < 18) return;
+  const mid = samplePolylineAtLength(polyline, totalLen / 2);
+  if (mid === null) return;
+
+  ctx.save();
+  ctx.fillStyle = theme.nodeFill;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(mid.point.x, mid.point.y, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badge, mid.point.x, mid.point.y + 0.5);
+  ctx.restore();
+}
 
 function drawArrowHead(ctx: Canvas2DContext, from: Point, tip: Point, color: string): void {
   const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
@@ -490,6 +562,11 @@ export function drawPairPolyline(
 
   if (style.oriented) {
     drawArrowHead(ctx, prevPt, tipPt, color);
+  }
+
+  const badge = resolvePairBadge(scType, decomposed);
+  if (badge !== null) {
+    drawPairCenterBadge(ctx, drawPts, badge, color, theme);
   }
 
   ctx.restore();

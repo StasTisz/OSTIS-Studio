@@ -1,13 +1,16 @@
 /*
  * In-place identifier popover: rename a node or contour right beside it. Classifies
- * legacy/quick input into `systemIdtf` vs `mainIdtfs` (`lang_ru`/`lang_en`); Escape cancels.
+ * legacy/quick input into `systemIdtf` vs `mainIdtfs` (`lang_ru`/`lang_en`) and displays a
+ * live target indicator; Escape cancels.
  */
 
 import { useEffect, useRef } from 'react';
 import { SetMainIdtfCommand, SetSystemIdtfCommand } from '../core/commands.ts';
 import { CompositeCommand, type ScgCommand } from '../core/history.ts';
 import { classifyLegacyIdtf, getDisplayIdtf, type ScgElement } from '../core/model.ts';
+import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
+import { isScsIdtfConst } from '../serialization/scs/mapping.ts';
 
 export interface QuickIdtfState {
   readonly elementId: string;
@@ -38,6 +41,32 @@ function displayedLangKey(el: Pick<ScgElement, 'mainIdtfs'>): string | undefined
   return undefined;
 }
 
+function describeQuickClassification(
+  value: string,
+  el: ScgElement | undefined,
+): { readonly label: string; readonly warn: boolean } {
+  if (value === '') return { label: 'Очистить отображаемое имя', warn: false };
+  const classified = classifyLegacyIdtf(value);
+  if (classified.systemIdtf !== '') {
+    if (el !== undefined) {
+      const idConst = isScsIdtfConst(classified.systemIdtf);
+      if (el.kind === 'contour' && !idConst) {
+        return { label: 'system_idtf: уберите префикс «_» для контура', warn: true };
+      }
+      if (el.kind === 'node') {
+        const t = ScType.from(el.scType);
+        if (t.isVar() && idConst) return { label: 'system_idtf: нужен префикс «_» (var)', warn: true };
+        if (t.isConst() && !idConst) return { label: 'system_idtf: уберите «_» (const)', warn: true };
+      }
+    }
+    return { label: '→ системный ID (system_idtf)', warn: false };
+  }
+  if (classified.mainIdtfs['lang_ru'] !== undefined) {
+    return { label: '→ основной idtf (lang_ru)', warn: false };
+  }
+  return { label: '→ основной idtf (lang_en)', warn: false };
+}
+
 export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickIdtfProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -48,16 +77,18 @@ export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickId
     input.select();
   }, [state.elementId]);
 
+  const current = controller.getDocument().elements.get(state.elementId);
+  const preview = describeQuickClassification(state.value, current);
+
   return (
     <form
-      className="quick-idtf"
+      className="quick-idtf-wrap"
       style={{
         left: `${Math.min(Math.max(52, state.x - 135), Math.max(52, window.innerWidth - 296))}px`,
         top: `${Math.min(Math.max(12, state.y + 18), Math.max(24, (window.innerHeight - 40) * 0.44))}px`,
       }}
       onSubmit={(e) => {
         e.preventDefault();
-        const current = controller.getDocument().elements.get(state.elementId);
         if (current !== undefined && getDisplayIdtf(current) !== state.value) {
           const activeLang = displayedLangKey(current);
           const cmds: ScgCommand[] = [];
@@ -84,27 +115,30 @@ export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickId
             }
           }
           if (cmds.length === 1) controller.executeCommand(cmds[0]!);
-          else if (cmds.length > 1) controller.executeCommand(new CompositeCommand('Rename element', cmds));
+          else if (cmds.length > 1) controller.executeCommand(new CompositeCommand('Переименовать элемент', cmds));
         }
         onClose();
       }}
     >
-      <input
-        ref={inputRef}
-        type="text"
-        value={state.value}
-        placeholder="IDTF..."
-        onChange={(e) => onValueChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            onClose();
-          }
-        }}
-      />
-      <button type="submit" className="quick-ok" title="Сохранить" aria-label="Сохранить">
-        ✓
-      </button>
+      <div className="quick-idtf-row">
+        <input
+          ref={inputRef}
+          type="text"
+          value={state.value}
+          placeholder="Имя или system_idtf..."
+          onChange={(e) => onValueChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              onClose();
+            }
+          }}
+        />
+        <button type="submit" className="quick-ok" title="Сохранить" aria-label="Сохранить">
+          ✓
+        </button>
+      </div>
+      <div className={`quick-idtf-hint ${preview.warn ? 'warn' : ''}`}>{preview.label}</div>
     </form>
   );
 }

@@ -10,6 +10,8 @@ import type { EditorController } from '../input/controller.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
 import { BUILTIN_SAMPLES } from './samples.ts';
 import type { DocumentIO } from './useDocumentIO';
+import logoUrl from '../../assets/logo.png';
+import logoDarkUrl from '../../assets/logo_dark.png';
 import {
   ChevronIcon,
   CodeIcon,
@@ -93,7 +95,7 @@ export function TopBar(props: TopBarProps) {
                   setOpenMenu(null);
                 }}
               >
-                Новый чертёж
+                Новый документ
               </button>
               <button
                 type="button"
@@ -127,10 +129,10 @@ export function TopBar(props: TopBarProps) {
               </button>
               <div className="divider" />
               <label className="menu-field">
-                <span>Кодировка GWF</span>
+                <span>Кодировка .gwf</span>
                 <select
                   className="bar-select"
-                  aria-label="Кодировка GWF"
+                  aria-label="Кодировка .gwf"
                   value={io.saveEncoding}
                   onChange={(e) => io.setSaveEncoding(e.target.value as ByteEncodingName)}
                 >
@@ -185,6 +187,11 @@ export function TopBar(props: TopBarProps) {
 
         <div className="cad-sep" />
 
+        <div className="cad-brand">
+          <img src={props.themeMode === 'dark' ? logoDarkUrl : logoUrl} alt="" className="cad-brand-logo" />
+          <span>OSTIS Studio</span>
+        </div>
+
         <span className="cad-doc-tab" title={io.docName}>
           {io.docName}
         </span>
@@ -231,7 +238,7 @@ export function TopBar(props: TopBarProps) {
                   setOpenMenu(null);
                 }}
               >
-                <span>Вписать граф (ZOOM EXTENTS)</span>
+                <span>Показать весь граф</span>
                 <span className="menu-badge">{props.zoomPercent}%</span>
               </button>
               <button
@@ -281,12 +288,13 @@ export function TopBar(props: TopBarProps) {
                 </div>
               </div>
               <button type="button" className="menu-item" onClick={props.onToggleTheme}>
-                <span>Пространство</span>
-                <span className="menu-badge">{props.themeMode === 'light' ? 'Бумага (Светл.)' : 'Тёмная'}</span>
+                <span>Тема</span>
+                <span className="menu-badge">{props.themeMode === 'light' ? 'Светлая' : 'Тёмная'}</span>
               </button>
               <div className="divider" />
               <div className="menu-stats">
-                N:{props.counts.nodes} · P:{props.counts.pairs} · B:{props.counts.buses} · C:{props.counts.contours}
+                Узлы: {props.counts.nodes} · Связи: {props.counts.pairs} · Шины: {props.counts.buses} · Контуры:{' '}
+                {props.counts.contours}
               </div>
               {props.activeToolHint !== undefined && <div className="menu-hint">{props.activeToolHint}</div>}
             </div>
