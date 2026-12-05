@@ -1,0 +1,597 @@
+// ==============================================================================
+// База знаний предметной области «Информационная безопасность»
+// ==============================================================================
+
+
+// ==============================================================================
+// Базовая семантическая окрестность понятия concept_threat (Угроза)
+// ==============================================================================
+
+sc_node_structure -> basic_semantic_neighborhood_of_concept_threat;;
+basic_semantic_neighborhood_of_concept_threat
+    => nrel_main_idtf: [Базовая семантическая окрестность понятия угроза] (* <- lang_ru;; *);
+    => nrel_main_idtf: [Basic semantic neighborhood of concept threat] (* <- lang_en;; *);;
+
+basic_semantic_neighborhood_of_concept_threat = [*
+    sc_node_class -> concept_threat;;
+    concept_threat => nrel_main_idtf: [Угроза] (* <- lang_ru;; *);;
+    concept_threat => nrel_main_idtf: [Threat] (* <- lang_en;; *);;
+    concept_threat => nrel_idtf: [угроза информационной безопасности] (* <- lang_ru;; *);;
+
+    concept_threat <- rrel_key_sc_element: definition_of_concept_threat
+    (*
+        <- definition;;
+        => nrel_main_idtf: [Опр. (угроза)] (* <- lang_ru;; *);;
+        <= nrel_sc_text_translation: translation_of_definition_of_concept_threat
+        (*
+            -> rrel_example: 
+                [Угроза информационной безопасности — потенциальная возможность нанесения ущерба информационным активам путем эксплуатации их уязвимостей.] 
+                (* <- lang_ru;; *);;
+        *);;
+        <= nrel_using_constants: constants_of_definition_of_concept_threat
+        (*
+            -> concept_asset;;
+            -> concept_vulnerability;;
+            -> nrel_exploits;;
+            -> nrel_threatens;;
+        *);;
+    *);;
+
+    concept_threat <= nrel_subdividing: subdividing_of_concept_threat
+    (*
+        -> concept_malware;;
+        -> concept_network_attack;;
+    *);;
+
+    concept_threat -> rrel_example: WannaCry_Ransomware;;
+*];;
+
+
+// ==============================================================================
+// Базовая семантическая окрестность понятия nrel_threatens (угрожает*)
+// ==============================================================================
+
+sc_node_structure -> basic_semantic_neighborhood_of_nrel_threatens;;
+basic_semantic_neighborhood_of_nrel_threatens
+    => nrel_main_idtf: [Базовая семантическая окрестность отношения угрожает*] (* <- lang_ru;; *);
+    => nrel_main_idtf: [Basic semantic neighborhood of relation threatens*] (* <- lang_en;; *);;
+
+basic_semantic_neighborhood_of_nrel_threatens = [*
+    sc_node_norole_relation -> nrel_threatens;;
+    nrel_threatens => nrel_main_idtf: [угрожает*] (* <- lang_ru;; *);;
+    nrel_threatens => nrel_main_idtf: [threatens*] (* <- lang_en;; *);;
+
+    nrel_threatens => nrel_first_domain: concept_threat;;
+    nrel_threatens => nrel_second_domain: concept_asset;;
+    nrel_threatens => nrel_definitional_domain: definitional_domain_of_nrel_threatens
+    (*
+        <= nrel_combination: combination_of_domains_of_nrel_threatens
+        (*
+            -> concept_threat;;
+            -> concept_asset;;
+        *);;
+    *);;
+
+    relation -> nrel_threatens;;
+    binary_relation -> nrel_threatens;;
+    oriented_relation -> nrel_threatens;;
+    antireflexive_relation -> nrel_threatens;;
+    asymmetric_relation -> nrel_threatens;;
+    antitransitive_relation -> nrel_threatens;;
+
+    nrel_threatens <- rrel_key_sc_element: definition_of_nrel_threatens
+    (*
+        <- definition;;
+        => nrel_main_idtf: [Опр. (угрожает*)] (* <- lang_ru;; *);;
+        <= nrel_sc_text_translation: translation_of_definition_of_nrel_threatens
+        (*
+            -> rrel_example: 
+                [Угрожает* — бинарное ориентированное отношение, связывающее угрозу безопасности и защищаемый информационный актив, находящийся под риском воздействия данной угрозы.] 
+                (* <- lang_ru;; *);;
+        *);;
+        <= nrel_using_constants: constants_of_definition_of_nrel_threatens
+        (*
+            -> concept_threat;;
+            -> concept_asset;;
+        *);;
+    *);;
+*];;
+
+
+// ==============================================================================
+// Системные типы и идентификаторы понятий и отношений
+// ==============================================================================
+
+// ------------------------------------------------------------------------------
+// 12 классов онтологии
+// ------------------------------------------------------------------------------
+sc_node_class -> concept_asset;;
+concept_asset => nrel_main_idtf: [Актив] (* <- lang_ru;; *);;
+concept_asset => nrel_main_idtf: [Asset] (* <- lang_en;; *);;
+
+sc_node_class -> concept_hardware_asset;;
+concept_hardware_asset => nrel_main_idtf: [Аппаратный актив] (* <- lang_ru;; *);;
+concept_hardware_asset => nrel_main_idtf: [Hardware asset] (* <- lang_en;; *);;
+
+sc_node_class -> concept_software_asset;;
+concept_software_asset => nrel_main_idtf: [Программный актив] (* <- lang_ru;; *);;
+concept_software_asset => nrel_main_idtf: [Software asset] (* <- lang_en;; *);;
+
+sc_node_class -> concept_operating_system;;
+concept_operating_system => nrel_main_idtf: [Операционная система] (* <- lang_ru;; *);;
+concept_operating_system => nrel_main_idtf: [Operating system] (* <- lang_en;; *);;
+
+sc_node_class -> concept_security_control;;
+concept_security_control => nrel_main_idtf: [Мера защиты] (* <- lang_ru;; *);;
+concept_security_control => nrel_main_idtf: [Security control] (* <- lang_en;; *);;
+
+sc_node_class -> concept_preventive_control;;
+concept_preventive_control => nrel_main_idtf: [Превентивная мера защиты] (* <- lang_ru;; *);;
+concept_preventive_control => nrel_main_idtf: [Preventive security control] (* <- lang_en;; *);;
+
+sc_node_class -> concept_detective_control;;
+concept_detective_control => nrel_main_idtf: [Детективная мера защиты] (* <- lang_ru;; *);;
+concept_detective_control => nrel_main_idtf: [Detective security control] (* <- lang_en;; *);;
+
+sc_node_class -> concept_malware;;
+concept_malware => nrel_main_idtf: [Вредоносная программа] (* <- lang_ru;; *);;
+concept_malware => nrel_main_idtf: [Malware] (* <- lang_en;; *);;
+
+sc_node_class -> concept_ransomware;;
+concept_ransomware => nrel_main_idtf: [Программа-вымогатель] (* <- lang_ru;; *);;
+concept_ransomware => nrel_main_idtf: [Ransomware] (* <- lang_en;; *);;
+
+sc_node_class -> concept_network_attack;;
+concept_network_attack => nrel_main_idtf: [Сетевая атака] (* <- lang_ru;; *);;
+concept_network_attack => nrel_main_idtf: [Network attack] (* <- lang_en;; *);;
+
+sc_node_class -> concept_vulnerability;;
+concept_vulnerability => nrel_main_idtf: [Уязвимость] (* <- lang_ru;; *);;
+concept_vulnerability => nrel_main_idtf: [Vulnerability] (* <- lang_en;; *);;
+
+// ------------------------------------------------------------------------------
+// Неролевые отношения (13 отношений + частная предметная область + обратное отношение)
+// ------------------------------------------------------------------------------
+sc_node_norole_relation -> nrel_exploits;;
+nrel_exploits => nrel_main_idtf: [эксплуатирует*] (* <- lang_ru;; *);;
+nrel_exploits => nrel_main_idtf: [exploits*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_is_exploited_by;;
+nrel_is_exploited_by => nrel_main_idtf: [эксплуатируется*] (* <- lang_ru;; *);;
+nrel_is_exploited_by => nrel_main_idtf: [is exploited by*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_has_vulnerability;;
+nrel_has_vulnerability => nrel_main_idtf: [имеет уязвимость*] (* <- lang_ru;; *);;
+nrel_has_vulnerability => nrel_main_idtf: [has vulnerability*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_protects;;
+nrel_protects => nrel_main_idtf: [защищает*] (* <- lang_ru;; *);;
+nrel_protects => nrel_main_idtf: [protects*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_is_protected_by;;
+nrel_is_protected_by => nrel_main_idtf: [защищается*] (* <- lang_ru;; *);;
+nrel_is_protected_by => nrel_main_idtf: [is protected by*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_mitigates;;
+nrel_mitigates => nrel_main_idtf: [нейтрализует*] (* <- lang_ru;; *);;
+nrel_mitigates => nrel_main_idtf: [mitigates*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_part_of;;
+nrel_part_of => nrel_main_idtf: [часть*] (* <- lang_ru;; *);;
+nrel_part_of => nrel_main_idtf: [part of*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_runs_on;;
+nrel_runs_on => nrel_main_idtf: [выполняется на*] (* <- lang_ru;; *);;
+nrel_runs_on => nrel_main_idtf: [runs on*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_cve_id;;
+nrel_cve_id => nrel_main_idtf: [идентификатор CVE*] (* <- lang_ru;; *);;
+nrel_cve_id => nrel_main_idtf: [CVE ID*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_has_severity_level;;
+nrel_has_severity_level => nrel_main_idtf: [уровень критичности*] (* <- lang_ru;; *);;
+nrel_has_severity_level => nrel_main_idtf: [severity level*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_ip_address;;
+nrel_ip_address => nrel_main_idtf: [IP-адрес*] (* <- lang_ru;; *);;
+nrel_ip_address => nrel_main_idtf: [IP address*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_is_compromised;;
+nrel_is_compromised => nrel_main_idtf: [скомпрометирован*] (* <- lang_ru;; *);;
+nrel_is_compromised => nrel_main_idtf: [is compromised*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_private_subject_domain;;
+nrel_private_subject_domain => nrel_main_idtf: [частная предметная область*] (* <- lang_ru;; *);;
+nrel_private_subject_domain => nrel_main_idtf: [private subject domain*] (* <- lang_en;; *);;
+
+sc_node_norole_relation -> nrel_reverse_relation;;
+nrel_reverse_relation => nrel_main_idtf: [обратное отношение*] (* <- lang_ru;; *);;
+nrel_reverse_relation => nrel_main_idtf: [reverse relation*] (* <- lang_en;; *);;
+
+// ------------------------------------------------------------------------------
+// Классы математических отношений
+// ------------------------------------------------------------------------------
+sc_node_class -> 
+    relation;
+    binary_relation;
+    oriented_relation;
+    antireflexive_relation;
+    asymmetric_relation;
+    antitransitive_relation;
+    transitive_relation;
+    unambiguous_correspondence;;
+
+relation => nrel_main_idtf: [отношение] (* <- lang_ru;; *);;
+relation => nrel_main_idtf: [relation] (* <- lang_en;; *);;
+
+binary_relation => nrel_main_idtf: [бинарное отношение] (* <- lang_ru;; *);;
+binary_relation => nrel_main_idtf: [binary relation] (* <- lang_en;; *);;
+
+oriented_relation => nrel_main_idtf: [ориентированное отношение] (* <- lang_ru;; *);;
+oriented_relation => nrel_main_idtf: [oriented relation] (* <- lang_en;; *);;
+
+antireflexive_relation => nrel_main_idtf: [антирефлексивное бинарное отношение] (* <- lang_ru;; *);;
+antireflexive_relation => nrel_main_idtf: [antireflexive binary relation] (* <- lang_en;; *);;
+
+asymmetric_relation => nrel_main_idtf: [асимметричное бинарное отношение] (* <- lang_ru;; *);;
+asymmetric_relation => nrel_main_idtf: [asymmetric binary relation] (* <- lang_en;; *);;
+
+antitransitive_relation => nrel_main_idtf: [антитранзитивное бинарное отношение] (* <- lang_ru;; *);;
+antitransitive_relation => nrel_main_idtf: [antitransitive binary relation] (* <- lang_en;; *);;
+
+transitive_relation => nrel_main_idtf: [транзитивное бинарное отношение] (* <- lang_ru;; *);;
+transitive_relation => nrel_main_idtf: [transitive binary relation] (* <- lang_en;; *);;
+
+unambiguous_correspondence => nrel_main_idtf: [однозначное соответствие] (* <- lang_ru;; *);;
+unambiguous_correspondence => nrel_main_idtf: [unambiguous correspondence] (* <- lang_en;; *);;
+
+// ------------------------------------------------------------------------------
+// Ролевые отношения
+// ------------------------------------------------------------------------------
+sc_node_role_relation -> rrel_attacker;;
+rrel_attacker => nrel_main_idtf: [атакующий'] (* <- lang_ru;; *);;
+rrel_attacker => nrel_main_idtf: [attacker'] (* <- lang_en;; *);;
+
+sc_node_role_relation -> rrel_target;;
+rrel_target => nrel_main_idtf: [цель'] (* <- lang_ru;; *);;
+rrel_target => nrel_main_idtf: [target'] (* <- lang_en;; *);;
+
+sc_node_role_relation -> rrel_maximum_studied_object_class;;
+rrel_maximum_studied_object_class => nrel_main_idtf: [максимальный класс исследуемых объектов'] (* <- lang_ru;; *);;
+rrel_maximum_studied_object_class => nrel_main_idtf: [maximum studied object class'] (* <- lang_en;; *);;
+
+sc_node_role_relation -> rrel_not_maximum_studied_object_class;;
+rrel_not_maximum_studied_object_class => nrel_main_idtf: [немаксимальный класс исследуемых объектов'] (* <- lang_ru;; *);;
+rrel_not_maximum_studied_object_class => nrel_main_idtf: [not maximum studied object class'] (* <- lang_en;; *);;
+
+sc_node_role_relation -> rrel_explored_relation;;
+rrel_explored_relation => nrel_main_idtf: [исследуемое отношение'] (* <- lang_ru;; *);;
+rrel_explored_relation => nrel_main_idtf: [explored relation'] (* <- lang_en;; *);;
+
+// ------------------------------------------------------------------------------
+// Структуры предметных областей и онтологий
+// ------------------------------------------------------------------------------
+sc_node_structure -> subject_domain_of_information_security;;
+sc_node_structure -> structural_specification_of_subject_domain_of_information_security;;
+sc_node_structure -> set_theoretic_ontology_of_subject_domain_of_information_security;;
+
+sc_node_structure -> subject_domain_of_computer_science;;
+subject_domain_of_computer_science => nrel_main_idtf: [Предметная область компьютерных наук] (* <- lang_ru;; *);;
+subject_domain_of_computer_science => nrel_main_idtf: [Subject domain of computer science] (* <- lang_en;; *);;
+
+sc_node_structure -> subject_domain_of_network_security;;
+subject_domain_of_network_security => nrel_main_idtf: [Предметная область сетевой безопасности] (* <- lang_ru;; *);;
+subject_domain_of_network_security => nrel_main_idtf: [Subject domain of network security] (* <- lang_en;; *);;
+
+
+// ==============================================================================
+// 1. ДЕКЛАРАЦИЯ ПРЕДМЕТНОЙ ОБЛАСТИ И ОНТОЛОГИЙ
+// ==============================================================================
+subject_domain_of_information_security
+    => nrel_main_idtf: 
+        [Предметная область информационной безопасности] (* <- lang_ru;; *);
+    => nrel_main_idtf: 
+        [Subject domain of information security] (* <- lang_en;; *);
+
+    <- concept_subject_domain;
+    
+    => nrel_ontology: 
+        structural_specification_of_subject_domain_of_information_security;
+        set_theoretic_ontology_of_subject_domain_of_information_security;;
+
+
+// ==============================================================================
+// 2. СТРУКТУРНАЯ СПЕЦИФИКАЦИЯ (ОНТОЛОГИЯ) ПРЕДМЕТНОЙ ОБЛАСТИ
+// ==============================================================================
+structural_specification_of_subject_domain_of_information_security
+    <- concept_structural_specification_of_subject_domain;;
+
+structural_specification_of_subject_domain_of_information_security = [*
+    subject_domain_of_information_security
+        -> rrel_maximum_studied_object_class: 
+            concept_asset;
+            concept_security_control;
+            concept_threat;
+            concept_vulnerability;
+
+        -> rrel_not_maximum_studied_object_class: 
+            concept_hardware_asset;
+            concept_software_asset;
+            concept_operating_system;
+            concept_detective_control;
+            concept_preventive_control;
+            concept_malware;
+            concept_network_attack;
+            concept_ransomware;
+
+        -> rrel_explored_relation: 
+            nrel_exploits;
+            nrel_is_exploited_by;
+            nrel_has_vulnerability;
+            nrel_is_protected_by;
+            nrel_mitigates;
+            nrel_part_of;
+            nrel_protects;
+            nrel_runs_on;
+            nrel_threatens;
+            nrel_cve_id;
+            nrel_has_severity_level;
+            nrel_ip_address;
+            nrel_is_compromised;
+
+        <= nrel_private_subject_domain: 
+            subject_domain_of_computer_science;
+        => nrel_private_subject_domain: 
+            subject_domain_of_network_security;;
+*];;
+
+
+// ==============================================================================
+// 3. ТЕОРЕТИКО-МНОЖЕСТВЕННАЯ ОНТОЛОГИЯ (ТАКСОНОМИЯ И СВОЙСТВА ОТНОШЕНИЙ)
+// ==============================================================================
+set_theoretic_ontology_of_subject_domain_of_information_security
+    <- concept_set_theoretic_ontology_of_subject_domain;;
+
+set_theoretic_ontology_of_subject_domain_of_information_security = [*
+    // Таксономия активов
+    concept_asset <= nrel_subdividing: {
+        concept_hardware_asset;
+        concept_software_asset
+    };;
+    concept_asset => nrel_inclusion: concept_hardware_asset;;
+    concept_asset => nrel_inclusion: concept_software_asset;;
+    concept_software_asset => nrel_inclusion: concept_operating_system;;
+
+    // Таксономия угроз
+    concept_threat <= nrel_subdividing: {
+        concept_malware;
+        concept_network_attack
+    };;
+    concept_threat => nrel_inclusion: concept_malware;;
+    concept_threat => nrel_inclusion: concept_network_attack;;
+
+    concept_malware => nrel_inclusion: concept_ransomware;;
+
+    // Таксономия мер защиты
+    concept_security_control <= nrel_subdividing: {
+        concept_preventive_control;
+        concept_detective_control
+    };;
+    concept_security_control => nrel_inclusion: concept_preventive_control;;
+    concept_security_control => nrel_inclusion: concept_detective_control;;
+
+    // Домены исследуемых объектных отношений
+    nrel_has_vulnerability => nrel_first_domain: concept_asset;;
+    nrel_has_vulnerability => nrel_second_domain: concept_vulnerability;;
+
+    nrel_exploits => nrel_first_domain: concept_threat;;
+    nrel_exploits => nrel_second_domain: concept_vulnerability;;
+
+    nrel_is_exploited_by => nrel_first_domain: concept_vulnerability;;
+    nrel_is_exploited_by => nrel_second_domain: concept_threat;;
+
+    nrel_protects => nrel_first_domain: concept_security_control;;
+    nrel_protects => nrel_second_domain: concept_asset;;
+
+    nrel_is_protected_by => nrel_first_domain: concept_asset;;
+    nrel_is_protected_by => nrel_second_domain: concept_security_control;;
+
+    nrel_mitigates => nrel_first_domain: concept_security_control;;
+    nrel_mitigates => nrel_second_domain: concept_threat;;
+
+    nrel_runs_on => nrel_first_domain: concept_software_asset;;
+    nrel_runs_on => nrel_second_domain: concept_asset;;
+
+    nrel_part_of => nrel_first_domain: concept_asset;;
+    nrel_part_of => nrel_second_domain: concept_asset;;
+    transitive_relation -> nrel_part_of;;
+
+    nrel_threatens => nrel_first_domain: concept_threat;;
+    nrel_threatens => nrel_second_domain: concept_asset;;
+
+    // Области определения отношений через объединение доменов
+    nrel_threatens => nrel_definitional_domain: ...
+    (*
+        <= nrel_combination: {
+            concept_threat;
+            concept_asset
+        };;
+    *);;
+
+    nrel_has_vulnerability => nrel_definitional_domain: ...
+    (*
+        <= nrel_combination: {
+            concept_asset;
+            concept_vulnerability
+        };;
+    *);;
+
+    // Обратные отношения
+    nrel_protects <=> nrel_reverse_relation: nrel_is_protected_by;;
+    nrel_exploits <=> nrel_reverse_relation: nrel_is_exploited_by;;
+
+    // Домены и характеристики атрибутивных отношений
+    nrel_cve_id => nrel_first_domain: concept_vulnerability;;
+    nrel_has_severity_level => nrel_first_domain: concept_vulnerability;;
+    nrel_ip_address => nrel_first_domain: concept_hardware_asset;;
+    nrel_is_compromised => nrel_first_domain: concept_asset;;
+
+    unambiguous_correspondence -> nrel_cve_id; nrel_has_severity_level;;
+*];;
+
+
+// ==============================================================================
+// 4. НАПОЛНЕНИЕ ПРЕДМЕТНОЙ ОБЛАСТИ (ФАКТЫ И ИНДИВИДЫ)
+// ==============================================================================
+subject_domain_of_information_security = [*
+
+    // --------------------------------------------------------------------------
+    // Аппаратные активы
+    // --------------------------------------------------------------------------
+    Cisco_Router_Core 
+        <- concept_hardware_asset;
+        <- concept_asset;
+        => nrel_main_idtf: [Cisco_Router_Core] (* <- lang_en;; *);
+        => nrel_main_idtf: [Маршрутизатор ядра Cisco] (* <- lang_ru;; *);
+        => nrel_ip_address: [10.0.0.1];;
+
+    Main_DB_Server_01 
+        <- concept_hardware_asset;
+        <- concept_asset;
+        => nrel_main_idtf: [Main_DB_Server_01] (* <- lang_en;; *);
+        => nrel_main_idtf: [Сервер базы данных 01] (* <- lang_ru;; *);
+        => nrel_has_vulnerability: Weak_Admin_Password;
+        => nrel_ip_address: [192.168.10.50];
+        => nrel_is_compromised: [false];;
+
+    // --------------------------------------------------------------------------
+    // Программные активы и операционная система
+    // --------------------------------------------------------------------------
+    Corporate_Web_Portal 
+        <- concept_software_asset;
+        <- concept_asset;
+        => nrel_main_idtf: [Corporate_Web_Portal] (* <- lang_en;; *);
+        => nrel_main_idtf: [Корпоративный веб-портал] (* <- lang_ru;; *);
+        => nrel_runs_on: Ubuntu_Server_22_04;
+        => nrel_part_of: Ubuntu_Server_22_04;
+        => nrel_has_vulnerability: CVE_2021_44228_Log4Shell;
+        => nrel_is_protected_by: PaloAlto_Firewall;;
+
+    PostgreSQL_15 
+        <- concept_software_asset;
+        <- concept_asset;
+        => nrel_main_idtf: [PostgreSQL_15] (* <- lang_en;; *);
+        => nrel_main_idtf: [СУБД PostgreSQL 15] (* <- lang_ru;; *);
+        => nrel_runs_on: Ubuntu_Server_22_04;
+        => nrel_part_of: Corporate_Web_Portal;;
+
+    Ubuntu_Server_22_04 
+        <- concept_operating_system;
+        <- concept_software_asset;
+        <- concept_asset;
+        => nrel_main_idtf: [Ubuntu_Server_22_04] (* <- lang_en;; *);
+        => nrel_main_idtf: [ОС Ubuntu Server 22.04] (* <- lang_ru;; *);
+        => nrel_runs_on: Main_DB_Server_01;;
+
+    // --------------------------------------------------------------------------
+    // Угрозы и атаки
+    // --------------------------------------------------------------------------
+    Pegasus_Spyware 
+        <- concept_malware;
+        <- concept_threat;
+        => nrel_main_idtf: [Pegasus_Spyware] (* <- lang_en;; *);
+        => nrel_main_idtf: [Шпионское ПО Pegasus] (* <- lang_ru;; *);
+        => nrel_threatens: Ubuntu_Server_22_04;;
+
+    WannaCry_Ransomware 
+        <- concept_ransomware;
+        <- concept_malware;
+        <- concept_threat;
+        => nrel_main_idtf: [WannaCry_Ransomware] (* <- lang_en;; *);
+        => nrel_main_idtf: [Программа-вымогатель WannaCry] (* <- lang_ru;; *);
+        => nrel_exploits: Weak_Admin_Password;
+        => nrel_threatens: Main_DB_Server_01;;
+
+    DDoS_Syn_Flood 
+        <- concept_network_attack;
+        <- concept_threat;
+        => nrel_main_idtf: [DDoS_Syn_Flood] (* <- lang_en;; *);
+        => nrel_main_idtf: [Сетевая атака SYN Flood] (* <- lang_ru;; *);
+        => nrel_threatens: Corporate_Web_Portal;;
+
+    SQL_Injection_Attempt 
+        <- concept_network_attack;
+        <- concept_threat;
+        => nrel_main_idtf: [SQL_Injection_Attempt] (* <- lang_en;; *);
+        => nrel_main_idtf: [Попытка внедрения SQL-кода] (* <- lang_ru;; *);
+        => nrel_threatens: PostgreSQL_15;
+        -> rrel_attacker: WannaCry_Ransomware;
+        -> rrel_target: PostgreSQL_15;;
+
+    Spear_Phishing_Campaign 
+        <- concept_network_attack;
+        <- concept_threat;
+        => nrel_main_idtf: [Spear_Phishing_Campaign] (* <- lang_en;; *);
+        => nrel_main_idtf: [Кампания целевого фишинга] (* <- lang_ru;; *);
+        => nrel_threatens: Corporate_Web_Portal;;
+
+    Brute_Force_SSH 
+        <- concept_network_attack;
+        <- concept_threat;
+        => nrel_main_idtf: [Brute_Force_SSH] (* <- lang_en;; *);
+        => nrel_main_idtf: [Атака подбором SSH-паролей] (* <- lang_ru;; *);
+        => nrel_exploits: Default_SSH_Config;
+        => nrel_threatens: Main_DB_Server_01;;
+
+
+    // --------------------------------------------------------------------------
+    // Меры и средства защиты
+    // --------------------------------------------------------------------------
+    Kaspersky_Endpoint_Security 
+        <- concept_preventive_control;
+        <- concept_security_control;
+        => nrel_main_idtf: [Kaspersky_Endpoint_Security] (* <- lang_en;; *);
+        => nrel_main_idtf: [Комплекс защиты Kaspersky Endpoint Security] (* <- lang_ru;; *);
+        => nrel_mitigates: WannaCry_Ransomware;
+        => nrel_protects: Main_DB_Server_01;;
+
+    PaloAlto_Firewall 
+        <- concept_preventive_control;
+        <- concept_security_control;
+        => nrel_main_idtf: [PaloAlto_Firewall] (* <- lang_en;; *);
+        => nrel_main_idtf: [Межсетевой экран Palo Alto] (* <- lang_ru;; *);
+        => nrel_protects: Corporate_Web_Portal;;
+
+    Splunk_SIEM 
+        <- concept_detective_control;
+        <- concept_security_control;
+        => nrel_main_idtf: [Splunk_SIEM] (* <- lang_en;; *);
+        => nrel_main_idtf: [Система мониторинга Splunk SIEM] (* <- lang_ru;; *);
+        => nrel_protects: Main_DB_Server_01;;
+
+    // --------------------------------------------------------------------------
+    // Уязвимости
+    // --------------------------------------------------------------------------
+    CVE_2021_44228_Log4Shell 
+        <- concept_vulnerability;
+        => nrel_main_idtf: [CVE_2021_44228_Log4Shell] (* <- lang_en;; *);
+        => nrel_main_idtf: [Уязвимость Log4Shell (CVE-2021-44228)] (* <- lang_ru;; *);
+        => nrel_cve_id: [CVE-2021-44228];
+        => nrel_has_severity_level: [10];;
+
+    Weak_Admin_Password 
+        <- concept_vulnerability;
+        => nrel_main_idtf: [Weak_Admin_Password] (* <- lang_en;; *);
+        => nrel_main_idtf: [Уязвимость слабого пароля администратора] (* <- lang_ru;; *);
+        => nrel_has_severity_level: [8];
+        => nrel_is_exploited_by: WannaCry_Ransomware;;
+
+    Default_SSH_Config 
+        <- concept_vulnerability;
+        => nrel_main_idtf: [Default_SSH_Config] (* <- lang_en;; *);
+        => nrel_main_idtf: [Уязвимость стандартной конфигурации SSH] (* <- lang_ru;; *);
+        => nrel_has_severity_level: [5];
+        => nrel_is_exploited_by: Brute_Force_SSH;;
+
+
+*];;

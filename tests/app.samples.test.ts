@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { byKind, validateDocument } from '../src/core/document.ts';
-import { CANONICAL_PAIR_TYPES_010, ScType, decomposeConnectorScType } from '../src/core/types.ts';
+import { buildSceneGeometry } from '../src/rendering/geometry.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
@@ -13,11 +13,12 @@ import { assertValidScs } from './helpers/scsCheck.ts';
 const APP_SAMPLES_DIR = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
 
 const EXPECTED_FILES = [
-  'scg_alphabet_010.gwf',
-  'search_template.scs',
-  'solar_system.gwf',
-  'subject_domain_astronomy.scs',
-  'university_bsuir.scs',
+  'infosec_kb.scs',
+  'infosec_set_theoretic_ontology.gwf',
+  'infosec_structural_specification.gwf',
+  'infosec_templates.scs',
+  'kr_variant_100.gwf',
+  'kr_variant_100.scs',
 ];
 
 test('all built-in app samples load cleanly, validate, lay out, and export to OSTIS 0.10 SCs with zero warnings', () => {
@@ -41,76 +42,77 @@ test('all built-in app samples load cleanly, validate, lay out, and export to OS
   }
 });
 
-test('solar_system.gwf uses canonical OSTIS 0.10 types and keeps satellites out of concept_planet', () => {
-  const raw = readFileSync(`${APP_SAMPLES_DIR}solar_system.gwf`);
-  const { document } = readGwf(new Uint8Array(raw));
+test('kr_variant_100.gwf reproduces the reference КР (two buses, reversed inclusion arcs, dual passenger roles)', () => {
+  const raw = readFileSync(`${APP_SAMPLES_DIR}kr_variant_100.gwf`);
+  const { document, warnings } = readGwf(new Uint8Array(raw));
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(validateDocument(document), []);
+
   const nodes = byKind(document, 'node');
   const pairs = byKind(document, 'pair');
   const buses = byKind(document, 'bus');
+  assert.equal(buses.length, 2, 'must have two vertical buses (самолёт and рейс*)');
 
-  const byIdtf = new Map(nodes.filter((n) => n.idtf.length > 0).map((n) => [n.idtf, n]));
-
-  for (const bodyName of ['sun', 'mercury', 'venus', 'earth', 'mars', 'moon', 'phobos', 'deimos']) {
-    const node = byIdtf.get(bodyName);
-    assert.equal(
-      node?.scType,
-      ScType.ConstNode.value,
-      `${bodyName} must be an ordinary sc_node, not sc_node_superclass`,
+  // Both buses receive a reversed `<= включение*` arc (bus is endId).
+  for (const bus of buses) {
+    assert.ok(
+      pairs.some((p) => p.endId === bus.id),
+      `bus "${bus.id}" must have an incoming включение* pair`,
     );
   }
 
-  for (const className of ['concept_celestial_body', 'concept_star', 'concept_planet', 'concept_natural_satellite']) {
-    assert.equal(byIdtf.get(className)?.scType, ScType.ConstNodeClass.value);
-  }
-  assert.equal(byIdtf.get('solar_system')?.scType, ScType.ConstNodeStructure.value);
+  // Dual role attributes (`субъект'` and `пассажир'`) target the same ticket -> Иван Петров arc.
+  const subjectNode = nodes.find((n) => n.idtf === "субъект'");
+  const passengerNode = nodes.find((n) => n.idtf === "пассажир'");
+  const ivanNode = nodes.find((n) => n.idtf === 'Иван Петров');
+  assert.ok(subjectNode && passengerNode && ivanNode);
 
-  const planetBusIds = new Set(buses.filter((b) => b.ownerId === byIdtf.get('concept_planet')?.id).map((b) => b.id));
-  planetBusIds.add(byIdtf.get('concept_planet')!.id);
-  const planetMemberIds = new Set(pairs.filter((p) => planetBusIds.has(p.beginId)).map((p) => p.endId));
+  const ivanArc = pairs.find((p) => p.endId === ivanNode.id && nodes.find((n) => n.id === p.beginId)?.idtf === '');
+  assert.ok(ivanArc, 'ticket -> Иван Петров arc must exist');
+  assert.ok(pairs.some((p) => p.beginId === subjectNode.id && p.endId === ivanArc.id));
+  assert.ok(pairs.some((p) => p.beginId === passengerNode.id && p.endId === ivanArc.id));
 
-  for (const satName of ['moon', 'phobos', 'deimos']) {
-    assert.equal(planetMemberIds.has(byIdtf.get(satName)!.id), false, `${satName} must not belong to concept_planet`);
-  }
+  const exported = writeScs(document);
+  assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
 });
 
-test('scg_alphabet_010.gwf covers all canonical 0.10 node and connector types without legacy fuz/temp', () => {
-  const raw = readFileSync(`${APP_SAMPLES_DIR}scg_alphabet_010.gwf`);
-  const { document } = readGwf(new Uint8Array(raw));
+test('kr_variant_100.scs parses with zero orphans, dual rrel_subject/rrel_passenger attributes, and clean layout', () => {
+  const src = readFileSync(`${APP_SAMPLES_DIR}kr_variant_100.scs`, 'utf8');
+  const { document, warnings } = readScs(src);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(validateDocument(document), []);
+
+  layoutScgDocument(document);
+  const geom = buildSceneGeometry(document);
+  assert.ok(geom.bounds !== null);
+  assert.ok(Number.isFinite(geom.bounds.minX) && Number.isFinite(geom.bounds.maxX));
+  assert.ok(Number.isFinite(geom.bounds.minY) && Number.isFinite(geom.bounds.maxY));
+
   const nodes = byKind(document, 'node');
   const pairs = byKind(document, 'pair');
-
-  const expectedCanonicalNodes = [
-    ScType.ConstNode.value,
-    ScType.ConstNodeTuple.value,
-    ScType.ConstNodeStructure.value,
-    ScType.ConstNodeRole.value,
-    ScType.ConstNodeNonRole.value,
-    ScType.ConstNodeClass.value,
-    ScType.ConstNodeSuperclass.value,
-    ScType.VarNode.value,
-    ScType.VarNodeTuple.value,
-    ScType.VarNodeStructure.value,
-    ScType.VarNodeRole.value,
-    ScType.VarNodeNonRole.value,
-    ScType.VarNodeClass.value,
-    ScType.VarNodeSuperclass.value,
-  ];
-  for (const scType of expectedCanonicalNodes) {
-    assert.ok(
-      nodes.some((n) => n.scType === scType),
-      `missing canonical node 0x${scType.toString(16)}`,
-    );
+  const connected = new Set<string>();
+  for (const p of pairs) {
+    connected.add(p.beginId);
+    connected.add(p.endId);
   }
-
-  const gwfRepresentablePairs = CANONICAL_PAIR_TYPES_010.filter(
-    (scType) => decomposeConnectorScType(scType).actuality === 'unspecified',
+  const orphans = nodes.filter((n) => !connected.has(n.id));
+  assert.deepEqual(
+    orphans.map((n) => n.idtf),
+    [],
   );
-  for (const scType of gwfRepresentablePairs) {
-    assert.ok(
-      pairs.some((p) => p.scType === scType),
-      `missing canonical pair 0x${scType.toString(16)}`,
-    );
-  }
+
+  // Dual role attributes on ..ticket_ba100 -> rrel_subject: rrel_passenger: ivan_petrov;;
+  const ivan = nodes.find((n) => n.idtf === 'ivan_petrov');
+  assert.ok(ivan);
+  const ticketToIvan = pairs.find(
+    (p) => p.endId === ivan.id && nodes.find((n) => n.id === p.beginId)?.idtf === '..ticket_ba100',
+  );
+  assert.ok(ticketToIvan);
+  const attrBeginIds = new Set(pairs.filter((p) => p.endId === ticketToIvan.id).map((p) => p.beginId));
+  const attrNames = new Set(nodes.filter((n) => attrBeginIds.has(n.id)).map((n) => n.idtf));
+  assert.ok(attrNames.has('rrel_subject'));
+  assert.ok(attrNames.has('rrel_passenger'));
 });
 
 test('readScs does not spawn disconnected orphan nodes for declared cloned attributes or language tags', () => {
@@ -139,6 +141,19 @@ test('readScs does not spawn disconnected orphan nodes for declared cloned attri
   const orphans = nodes.filter((n) => !connected.has(n.id));
   assert.deepEqual(
     orphans.map((n) => n.idtf),
+    [],
+  );
+});
+
+test('infosec_kb.scs layout places all nrel_main_idtf attributes cleanly without stranding nodes at (0, 0)', () => {
+  const src = readFileSync(`${APP_SAMPLES_DIR}infosec_kb.scs`, 'utf8');
+  const { document, warnings } = readScs(src);
+  assert.deepEqual(warnings, []);
+
+  layoutScgDocument(document);
+  const stranded = byKind(document, 'node').filter((n) => n.pos.x === 0 && n.pos.y === 0);
+  assert.deepEqual(
+    stranded.map((n) => n.idtf),
     [],
   );
 });

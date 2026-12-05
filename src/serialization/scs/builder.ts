@@ -7,7 +7,7 @@
 
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
-import { SC_TYPE_NODE, ScType, type ScNodeSemantic } from '../../core/types.ts';
+import { SC_TYPE_NODE, ScType, isMembershipArcScType, type ScNodeSemantic } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
@@ -135,12 +135,13 @@ class IrDocumentBuilder {
       if (t.src.kind === 'symbol') {
         const k = `${t.scopeIrId}\0${t.src.name}`;
         this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
-        if (t.dst.kind === 'link') this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
+        if (t.dst.kind === 'link' && t.attrs.length === 0 && isMembershipArcScType(t.scType)) {
+          this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
+        }
       }
       if (t.dst.kind === 'symbol') {
         const k = `${t.scopeIrId}\0${t.dst.name}`;
         this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
-        if (t.src.kind === 'link') this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
       }
     }
   }

@@ -5,6 +5,7 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgNode } from '../../core/model.ts';
+import { isMembershipArcScType } from '../../core/types.ts';
 import { isVisibleLink } from '../geometry.ts';
 import { addToList, proxyInScope, resolveBus } from './context.ts';
 import type { LayoutContext } from './types.ts';
@@ -23,7 +24,6 @@ export function extractSatellites(ctx: LayoutContext, scopeId: string, scopeNode
     if (onlyPair === undefined) continue;
 
     const targetEl = ctx.doc.elements.get(resolveBus(ctx, onlyPair.endId));
-    const beginEl = ctx.doc.elements.get(resolveBus(ctx, onlyPair.beginId));
 
     // Edge-attribute satellite: node --(onlyPair)--> pair whose both ends are visible in this scope.
     if (onlyPair.beginId === node.id && targetEl?.kind === 'pair') {
@@ -36,14 +36,16 @@ export function extractSatellites(ctx: LayoutContext, scopeId: string, scopeNode
       }
     }
 
-    // Link-tag satellite (e.g. lang_ru): node <-> visible sc-link in the same scope.
-    const otherEl = resolveBus(ctx, onlyPair.beginId) === node.id ? targetEl : beginEl;
+    // Link-tag satellite (e.g. lang_ru): node --(plain membership arc without attributes)--> visible sc-link in the same scope.
     if (
-      otherEl?.kind === 'node' &&
-      isVisibleLink(otherEl) &&
-      (ctx.effectiveParent.get(otherEl.id) ?? NO_PARENT) === scopeId
+      (ctx.incidentPairs.get(onlyPair.id) ?? []).length === 0 &&
+      resolveBus(ctx, onlyPair.beginId) === node.id &&
+      isMembershipArcScType(onlyPair.scType) &&
+      targetEl?.kind === 'node' &&
+      isVisibleLink(targetEl) &&
+      (ctx.effectiveParent.get(targetEl.id) ?? NO_PARENT) === scopeId
     ) {
-      addToList(linkTagsByLinkId, otherEl.id, { node, pair: onlyPair });
+      addToList(linkTagsByLinkId, targetEl.id, { node, pair: onlyPair });
       satelliteNodeIds.add(node.id);
     }
   }
