@@ -326,6 +326,44 @@ test('humanized SCs export merges duplicate legacy GWF constant nodes and handle
     'duplicate GWF role nodes merge into one canonical sc-element',
   );
 
+  // Visual clones sharing systemIdtf within the same contour must merge without duplicate membership lists.
+  assert.match(
+    gwfOut.text,
+    /\.\.node_13 ->\n\s+Corporate_Web_Portal;\n\s+PostgreSQL_15;;/,
+    'Corporate_Web_Portal appears once in ..node_13 membership list',
+  );
+  assert.match(gwfOut.text, /\.\.node_11 -> WannaCry_Ransomware;;/, 'WannaCry_Ransomware appears once');
+  assert.match(
+    gwfOut.text,
+    /\.\.node_12 ->\n\s+Main_DB_Server_01;\n\s+Cisco_Router_Core;;/,
+    'Main_DB_Server_01 appears once in ..node_12 membership list',
+  );
+  assert.equal(
+    (gwfOut.text.match(/^\s+WannaCry_Ransomware$/gm) ?? []).length,
+    1,
+    'WannaCry_Ransomware consolidates into a single subject statement in ..contour_2',
+  );
+
+  // Content-mirrored GWF links inline cleanly without redundant standalone declarations or nrel_main_idtf.
+  assert.match(gwfOut.text, /=> \.\.node_29: \[CVE-2021-44228\]/);
+  assert.match(gwfOut.text, /=> \.\.node_30: \[10\]/);
+  assert.match(gwfOut.text, /=> \.\.node_31: \[192\.168\.10\.50\]/);
+  assert.match(gwfOut.text, /=> \.\.node_31: \[10\.0\.0\.1\]/);
+  assert.doesNotMatch(gwfOut.text, /=> nrel_main_idtf: \[CVE-2021-44228\]/);
+  assert.doesNotMatch(gwfOut.text, /\b10 = \[10\];;/);
+  assert.doesNotMatch(gwfOut.text, /192\.168\.10\.50 = \[192\.168\.10\.50\];;/);
+  assert.doesNotMatch(gwfOut.text, /10\.0\.0\.1 = \[10\.0\.0\.1\];;/);
+
+  // Inside contours, facts/skeleton appear before bare declarations separated by a blank line.
+  const c1 = gwfOut.text.slice(gwfOut.text.indexOf('..contour_1 = [*'), gwfOut.text.indexOf('..contour_2 =>'));
+  assert.ok(c1.indexOf('..node_2\n    -> ..node_5:') < c1.indexOf('..node_5\n    <- sc_node_role_relation;'));
+  const c2 = gwfOut.text.slice(gwfOut.text.indexOf('..contour_2 = [*'));
+  assert.ok(c2.indexOf('Cisco_Router_Core => ..node_31: [10.0.0.1];;') < c2.indexOf("=> nrel_main_idtf: [атакующий']"));
+
+  const gwfRoundtrip = readScs(gwfOut.text);
+  assert.deepEqual(gwfRoundtrip.warnings, []);
+  assertValidScs(writeScs(gwfRoundtrip.document).text);
+
   // Edge cases: named sc-link, sc_link_class, multi-incoming link, and aliased pair guardrails.
   const doc = createDocument();
   const host = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'host' });
@@ -384,4 +422,76 @@ test('kr_variant_100.gwf preserves pinned node identity referenced inside { ... 
 
   const roundtrip = readScs(exported.text);
   assert.deepEqual(roundtrip.warnings, []);
+});
+
+test('sc-link drops redundant idtf matching content.data and keeps distinct idtfs', () => {
+  const doc = createDocument();
+  const host = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'host' });
+
+  const mirroredMain = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    mainIdtfs: { lang_en: 'CVE-2021-44228', lang_ru: 'Уязвимость Log4Shell' },
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'CVE-2021-44228' },
+  });
+  const onlyMirroredMain = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    mainIdtfs: { lang_en: '10.0.0.1' },
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: '10.0.0.1' },
+  });
+  const mirroredSys = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: '10',
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: '10' },
+  });
+  const distinctSys = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'ip_link',
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: '192.168.1.1' },
+  });
+
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: mirroredMain.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: onlyMirroredMain.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: mirroredSys.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: distinctSys.id });
+
+  const out = writeScs(doc);
+  assert.deepEqual(out.warnings, []);
+  assertValidScs(out.text);
+
+  assert.doesNotMatch(out.text, /=> nrel_main_idtf: \[CVE-2021-44228\]/);
+  assert.match(out.text, /=> nrel_main_idtf: \[Уязвимость Log4Shell\] \(\* <- lang_ru;; \*\)/);
+  assert.doesNotMatch(out.text, /=> nrel_main_idtf: \[10\.0\.0\.1\]/);
+  assert.ok(out.text.includes('[10.0.0.1];'), 'link with only redundant mainIdtf inlines');
+  assert.doesNotMatch(out.text, /\b10 = \[10\];;/);
+  assert.ok(out.text.includes('[10];'), 'link with systemIdtf === content.data inlines');
+  assert.ok(out.text.includes('ip_link = [192.168.1.1];;'), 'distinct systemIdtf link stays standalone');
+});
+
+test('resolveDocumentForScs deduplicates identical parallel pairs while protecting referenced and named pairs', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c' });
+
+  // Unreferenced duplicates collapse to one edge.
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+
+  // One unreferenced duplicate + one referenced by a non-folded meta-pair: referenced duplicate wins.
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: b.id, endId: c.id });
+  const pRef = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: b.id, endId: c.id });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: pRef.id });
+
+  // Two independently referenced duplicates are both preserved.
+  const q1 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: c.id, endId: a.id });
+  const q2 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: c.id, endId: a.id });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: q1.id });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: b.id, endId: q2.id });
+
+  const out = writeScs(doc);
+  assert.deepEqual(out.warnings, []);
+  assertValidScs(out.text);
+  assert.equal((out.text.match(/a -> b;;/g) ?? []).length, 1, 'unreferenced duplicate pair emitted once');
+  assert.equal((out.text.match(/= \(b => c\);;/g) ?? []).length, 1, 'referenced duplicate wins over unreferenced');
+  assert.equal((out.text.match(/= \(c => a\);;/g) ?? []).length, 2, 'two independently referenced pairs preserved');
 });

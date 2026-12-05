@@ -26,6 +26,7 @@ export interface ResolvedPairAttr {
 export interface ResolvedNode {
   readonly element: ScgNode;
   readonly scsId: string;
+  readonly hasExplicitSystemIdtf: boolean;
   readonly constancy: 'const' | 'var';
   readonly keynode: string;
   readonly mainIdtfs: readonly ResolvedMainIdtf[];
@@ -134,6 +135,20 @@ function createEmptyScopePlan(): MutableScopePlan {
   return { nodeIds: [], contourIds: [], pairsBeforeContours: [], pairsAfterContours: [] };
 }
 
+function isTextLikeLink(element: ScgNode): boolean {
+  return (
+    element.content.data.length > 0 &&
+    (element.content.kind === 'string' ||
+      element.content.kind === 'int' ||
+      element.content.kind === 'real' ||
+      element.content.kind === 'url')
+  );
+}
+
+function isRedundantLinkSystemIdtf(element: ScgNode): boolean {
+  return isTextLikeLink(element) && element.systemIdtf === element.content.data;
+}
+
 /** Collects non-empty multilingual identifiers in deterministic order (`lang_ru`, `lang_en`, others sorted). */
 function collectElementMainIdtfs(element: ScgElement, ownerLabel: string, warnings: string[]): ResolvedMainIdtf[] {
   const entries: ResolvedMainIdtf[] = [];
@@ -179,15 +194,24 @@ function buildCanonicalNodeMap(doc: ScgDocument): Map<string, string> {
   for (const element of doc.elements.values()) {
     if (element.kind !== 'node') continue;
     if (explicitCanon(element.id) !== element.id) continue;
-    if (element.content.kind !== 'empty' || element.systemIdtf !== '' || !ScType.from(element.scType).isConst()) {
+    if (element.content.kind !== 'empty' || !ScType.from(element.scType).isConst()) {
       continue;
     }
     const entries = Object.entries(element.mainIdtfs)
       .filter(([, val]) => val.length > 0)
       .sort(([langA], [langB]) => langA.localeCompare(langB));
-    if (entries.length === 0) continue;
+    const entriesKey = entries.map(([lang, val]) => `${lang}\x01${val}`).join('\0');
 
-    const key = `${element.scType}\0${entries.map(([lang, val]) => `${lang}\x01${val}`).join('\0')}`;
+    let key: string | undefined;
+    if (element.systemIdtf === '') {
+      if (entries.length > 0) {
+        key = `main\0${element.scType}\0${entriesKey}`;
+      }
+    } else if (isValidScsSystemIdtf(element.systemIdtf) && !SCS_RESERVED_KEYNODES.has(element.systemIdtf)) {
+      key = `sys\0${element.parentId}\0${element.scType}\0${element.systemIdtf}\0${entriesKey}`;
+    }
+    if (key === undefined) continue;
+
     const existing = firstBySemanticKey.get(key);
     if (existing === undefined) {
       firstBySemanticKey.set(key, element.id);
@@ -273,7 +297,12 @@ function resolveNodesAndContours(
 } {
   const usedIds = new Set<string>();
   for (const element of doc.elements.values()) {
-    if (element.kind === 'node' && canonicalNodeMap.get(element.id) !== element.id) continue;
+    if (
+      element.kind === 'node' &&
+      (canonicalNodeMap.get(element.id) !== element.id || isRedundantLinkSystemIdtf(element))
+    ) {
+      continue;
+    }
     if (
       (element.kind === 'node' || element.kind === 'contour') &&
       isValidScsSystemIdtf(element.systemIdtf) &&
@@ -317,35 +346,40 @@ function resolveNodesAndContours(
       if (canonicalNodeMap.get(element.id) !== element.id) continue;
       const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
-      const mainIdtfs = collectElementMainIdtfs(element, `Node "${element.id}"`, warnings);
+      const rawMainIdtfs = collectElementMainIdtfs(element, `Node "${element.id}"`, warnings);
+      const mainIdtfs = isTextLikeLink(element)
+        ? rawMainIdtfs.filter((entry) => entry.text !== element.content.data)
+        : rawMainIdtfs;
+      const effectiveSystemIdtf = isRedundantLinkSystemIdtf(element) ? '' : element.systemIdtf;
 
       let scsId: string;
-      if (element.systemIdtf === '') {
+      if (effectiveSystemIdtf === '') {
         scsId = allocNodeId(mapped.constancy);
       } else if (
-        isValidScsSystemIdtf(element.systemIdtf) &&
-        !SCS_RESERVED_KEYNODES.has(element.systemIdtf) &&
-        isScsIdtfConst(element.systemIdtf) === (mapped.constancy === 'const')
+        isValidScsSystemIdtf(effectiveSystemIdtf) &&
+        !SCS_RESERVED_KEYNODES.has(effectiveSystemIdtf) &&
+        isScsIdtfConst(effectiveSystemIdtf) === (mapped.constancy === 'const')
       ) {
-        scsId = element.systemIdtf;
+        scsId = effectiveSystemIdtf;
       } else {
         scsId = allocNodeId(mapped.constancy);
-        if (!mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
-          mainIdtfs.push({ text: element.systemIdtf });
+        if (!mainIdtfs.some((entry) => entry.text === effectiveSystemIdtf)) {
+          mainIdtfs.push({ text: effectiveSystemIdtf });
         }
-        const why = !isValidScsSystemIdtf(element.systemIdtf)
+        const why = !isValidScsSystemIdtf(effectiveSystemIdtf)
           ? 'is not a valid SCs system identifier'
-          : SCS_RESERVED_KEYNODES.has(element.systemIdtf)
+          : SCS_RESERVED_KEYNODES.has(effectiveSystemIdtf)
             ? 'is a reserved keynode'
             : 'has a "_" prefix that contradicts the node constancy';
         warnings.push(
-          `Node "${element.id}": idtf "${element.systemIdtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
+          `Node "${element.id}": idtf "${effectiveSystemIdtf}" ${why}; exported as "${scsId}" with nrel_main_idtf`,
         );
       }
 
       nodes.set(element.id, {
         element,
         scsId,
+        hasExplicitSystemIdtf: effectiveSystemIdtf !== '',
         constancy: mapped.constancy,
         keynode: mapped.keynode,
         mainIdtfs,
@@ -509,11 +543,48 @@ function resolvePairs(
     if ((incomingRefCount.get(attrPair.element.id) ?? 0) !== 0) continue;
     if (attrPair.mainIdtfs.length > 0) continue;
 
-    basePair.attrs.push({
-      attrNodeId: attrPair.beginTargetId,
-      isVar: attrPair.element.scType === ScType.VarPermPosArc.value,
-    });
+    const isVar = attrPair.element.scType === ScType.VarPermPosArc.value;
+    const attrScsId = attrNode.scsId;
+    if (
+      !basePair.attrs.some(
+        (existing) =>
+          (nodes.get(existing.attrNodeId)?.scsId ?? existing.attrNodeId) === attrScsId && existing.isVar === isVar,
+      )
+    ) {
+      basePair.attrs.push({ attrNodeId: attrPair.beginTargetId, isVar });
+    }
     pairRecords.delete(attrPair.element.id);
+  }
+
+  // Deduplicate identical parallel pairs inside the same scope (e.g. visual clones in GWF),
+  // while keeping any pair referenced by another surviving pair or carrying mainIdtfs.
+  const referencedBeforeDedup = new Set<string>();
+  for (const record of pairRecords.values()) {
+    if (pairRecords.has(record.beginTargetId)) referencedBeforeDedup.add(record.beginTargetId);
+    if (pairRecords.has(record.endTargetId)) referencedBeforeDedup.add(record.endTargetId);
+  }
+  const isProtectedPair = (id: string, record: MutablePair): boolean =>
+    referencedBeforeDedup.has(id) || record.mainIdtfs.length > 0;
+  const endpointKey = (id: string): string => nodes.get(id)?.scsId ?? id;
+  const firstBySig = new Map<string, string>();
+  for (const [id, record] of [...pairRecords.entries()]) {
+    const attrsKey = record.attrs
+      .map((a) => `${nodes.get(a.attrNodeId)?.scsId ?? a.attrNodeId}${a.isVar ? '::' : ':'}`)
+      .sort()
+      .join('\x01');
+    const sig = `${record.scopeId}\0${endpointKey(record.beginTargetId)}\0${record.connector}\0${attrsKey}\0${endpointKey(record.endTargetId)}`;
+    const prevId = firstBySig.get(sig);
+    if (prevId === undefined) {
+      firstBySig.set(sig, id);
+      continue;
+    }
+    const prevRecord = pairRecords.get(prevId);
+    if (!isProtectedPair(id, record)) {
+      pairRecords.delete(id);
+    } else if (prevRecord !== undefined && !isProtectedPair(prevId, prevRecord)) {
+      pairRecords.delete(prevId);
+      firstBySig.set(sig, id);
+    }
   }
 
   // Recompute references among remaining non-folded pairs and assign @pair_N aliases in document order.

@@ -67,7 +67,9 @@
 ..node_36 <= ..node_3: {
   ..node_2: [108208930]
 };;
-..node_24 <- sc_node_role_relation;;
+..node_24
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [км_] (* <- lang_ru;; *);;
 ..node_31
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [большая полуось\*] (* <- lang_ru;; *);;
@@ -89,4 +91,3 @@
 ..node_39 <= ..node_3: {
   ..node_2: [6051.8]
 };;
-..node_24 => nrel_main_idtf: [км_] (* <- lang_ru;; *);;

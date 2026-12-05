@@ -1,8 +1,12 @@
 ..node_1
   <- sc_node_role_relation;
   => nrel_main_idtf: [день_] (* <- lang_ru;; *);;
-..node_10 <- sc_node_role_relation;;
-..node_5 <- sc_node_non_role_relation;;
+..node_10
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [представление в десятичной системе счисления_] (* <- lang_ru;; *);;
+..node_5
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [идентификация\*] (* <- lang_ru;; *);;
 ..node_4
   <- sc_node_class;
   -> ..node_1: ...
@@ -11,8 +15,6 @@
       ..node_10: [58.646]
     };;
   *);;
-..node_5 => nrel_main_idtf: [идентификация\*] (* <- lang_ru;; *);;
-..node_10 => nrel_main_idtf: [представление в десятичной системе счисления_] (* <- lang_ru;; *);;
 ..node_13
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [период вращения\*] (* <- lang_ru;; *);;
