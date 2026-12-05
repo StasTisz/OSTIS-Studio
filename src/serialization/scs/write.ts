@@ -66,6 +66,7 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
         collectInlineParticipants(scopeId, m.inlineTarget);
       }
     } else {
+      if (inline.named) markScopeNode(scopeId, inline.nodeId);
       for (const p of inline.predicates) {
         for (const attr of p.attrs) markScopeNode(scopeId, attr.attrNodeId);
         markScopeNode(scopeId, p.endId);
@@ -181,7 +182,8 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
     const innerPad = `${targetPad}${indent}`;
     const preds = inline.predicates.map(edgeToPredicate);
     const bodyLines = formatPredicatesBody(preds, innerPad);
-    return `...\n${targetPad}(*\n${bodyLines.join('\n')}\n${targetPad}*)`;
+    const prefix = inline.named ? refOf(inline.nodeId) : '...';
+    return `${prefix}\n${targetPad}(*\n${bodyLines.join('\n')}\n${targetPad}*)`;
   };
 
   const edgeToPredicate = (edge: VirtualEdge): PredicateEntry => ({
@@ -190,7 +192,15 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       edge.inlineTarget !== undefined ? renderInline(edge.inlineTarget, targetPad) : refOf(edge.endId),
   });
 
-  /** Groups consecutive/same-header predicates into `;`-separated target lists. */
+  /** Canonical header priority: node keynode (`<- sc_*`), then `=> nrel_main_idtf:`, `=> nrel_idtf:`, then others. */
+  const headerPriority = (header: string): number => {
+    if (header === '<-') return 0;
+    if (header === '=> nrel_main_idtf:') return 1;
+    if (header === '=> nrel_idtf:') return 2;
+    return 3;
+  };
+
+  /** Groups predicates with the same header into `;`-separated target lists, prioritizing keynode & idtfs. */
   const groupPredicatesByHeader = (
     predicates: readonly PredicateEntry[],
   ): { header: string; renderers: ((targetPad: string) => string)[] }[] => {
@@ -205,7 +215,7 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       }
       groups[idx]!.renderers.push(pred.renderTarget);
     }
-    return groups;
+    return groups.sort((a, b) => headerPriority(a.header) - headerPriority(b.header));
   };
 
   /** Formats predicates inside `(* ... *)` (ending in `;;` at `pad`). */
