@@ -95,9 +95,10 @@ interface MutablePair {
 export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
   const warnings: string[] = [];
 
+  const canonicalNodeMap = buildCanonicalNodeMap(doc);
   const { contourIds, scopeOfElement, scopePlans } = resolveScopes(doc, warnings);
-  const { nodes, contours } = resolveNodesAndContours(doc, scopeOfElement, scopePlans, warnings);
-  const pairRecords = resolvePairs(doc, nodes, scopeOfElement, warnings);
+  const { nodes, contours } = resolveNodesAndContours(doc, canonicalNodeMap, scopeOfElement, scopePlans, warnings);
+  const pairRecords = resolvePairs(doc, nodes, canonicalNodeMap, scopeOfElement, warnings);
   orderPairsAndContours(pairRecords, contourIds, scopeOfElement, scopePlans, warnings);
 
   const finalPairs = new Map<string, ResolvedPair>();
@@ -154,18 +155,54 @@ function collectElementMainIdtfs(element: ScgElement, ownerLabel: string, warnin
   return entries;
 }
 
-/** Resolves a node through any `visualAliasOfId` chain back to its canonical semantic node (cycle-safe). */
-function canonicalNodeIdOf(doc: ScgDocument, id: string): string {
-  const seen = new Set<string>([id]);
-  let current = id;
-  for (;;) {
-    const el = doc.elements.get(current);
-    if (el?.kind !== 'node' || el.visualAliasOfId === undefined) return current;
-    const next = doc.elements.get(el.visualAliasOfId);
-    if (next?.kind !== 'node' || seen.has(next.id)) return current;
-    seen.add(next.id);
-    current = next.id;
+/**
+ * Maps every node id to its canonical semantic node id: first follows `visualAliasOfId`,
+ * then deduplicates legacy GWF constant nodes sharing exact `(scType, mainIdtfs)`.
+ */
+function buildCanonicalNodeMap(doc: ScgDocument): Map<string, string> {
+  const explicitCanon = (id: string): string => {
+    const seen = new Set<string>([id]);
+    let current = id;
+    for (;;) {
+      const el = doc.elements.get(current);
+      if (el?.kind !== 'node' || el.visualAliasOfId === undefined) return current;
+      const next = doc.elements.get(el.visualAliasOfId);
+      if (next?.kind !== 'node' || seen.has(next.id)) return current;
+      seen.add(next.id);
+      current = next.id;
+    }
+  };
+
+  const firstBySemanticKey = new Map<string, string>();
+  const semanticAliasOf = new Map<string, string>();
+
+  for (const element of doc.elements.values()) {
+    if (element.kind !== 'node') continue;
+    if (explicitCanon(element.id) !== element.id) continue;
+    if (element.content.kind !== 'empty' || element.systemIdtf !== '' || !ScType.from(element.scType).isConst()) {
+      continue;
+    }
+    const entries = Object.entries(element.mainIdtfs)
+      .filter(([, val]) => val.length > 0)
+      .sort(([langA], [langB]) => langA.localeCompare(langB));
+    if (entries.length === 0) continue;
+
+    const key = `${element.scType}\0${entries.map(([lang, val]) => `${lang}\x01${val}`).join('\0')}`;
+    const existing = firstBySemanticKey.get(key);
+    if (existing === undefined) {
+      firstBySemanticKey.set(key, element.id);
+    } else {
+      semanticAliasOf.set(element.id, existing);
+    }
   }
+
+  const resolvedMap = new Map<string, string>();
+  for (const element of doc.elements.values()) {
+    if (element.kind !== 'node') continue;
+    const explicit = explicitCanon(element.id);
+    resolvedMap.set(element.id, semanticAliasOf.get(explicit) ?? explicit);
+  }
+  return resolvedMap;
 }
 
 function resolveScopes(
@@ -226,6 +263,7 @@ function resolveScopes(
 
 function resolveNodesAndContours(
   doc: ScgDocument,
+  canonicalNodeMap: ReadonlyMap<string, string>,
   scopeOfElement: ReadonlyMap<string, string>,
   scopePlans: ReadonlyMap<string, MutableScopePlan>,
   warnings: string[],
@@ -235,7 +273,7 @@ function resolveNodesAndContours(
 } {
   const usedIds = new Set<string>();
   for (const element of doc.elements.values()) {
-    if (element.kind === 'node' && canonicalNodeIdOf(doc, element.id) !== element.id) continue;
+    if (element.kind === 'node' && canonicalNodeMap.get(element.id) !== element.id) continue;
     if (
       (element.kind === 'node' || element.kind === 'contour') &&
       isValidScsSystemIdtf(element.systemIdtf) &&
@@ -276,7 +314,7 @@ function resolveNodesAndContours(
     const plan = scopePlans.get(scopeId);
 
     if (element.kind === 'node') {
-      if (canonicalNodeIdOf(doc, element.id) !== element.id) continue;
+      if (canonicalNodeMap.get(element.id) !== element.id) continue;
       const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
       const mainIdtfs = collectElementMainIdtfs(element, `Node "${element.id}"`, warnings);
@@ -377,6 +415,7 @@ function buildPairDeps(pairRecords: ReadonlyMap<string, MutablePair>): Map<strin
 function resolvePairs(
   doc: ScgDocument,
   nodes: ReadonlyMap<string, ResolvedNode>,
+  canonicalNodeMap: ReadonlyMap<string, string>,
   scopeOfElement: ReadonlyMap<string, string>,
   warnings: string[],
 ): Map<string, MutablePair> {
@@ -385,9 +424,9 @@ function resolvePairs(
     if (element === undefined) return undefined;
     if (element.kind === 'bus') {
       const owner = doc.elements.get(element.ownerId);
-      return owner?.kind === 'node' ? canonicalNodeIdOf(doc, owner.id) : undefined;
+      return owner?.kind === 'node' ? (canonicalNodeMap.get(owner.id) ?? owner.id) : undefined;
     }
-    if (element.kind === 'node') return canonicalNodeIdOf(doc, element.id);
+    if (element.kind === 'node') return canonicalNodeMap.get(element.id) ?? element.id;
     return element.id;
   };
 

@@ -169,7 +169,10 @@ test('visualAliasOfId merges visual clones in resolveDocumentForScs/writeScs wit
   const exportedManual = writeScs(doc);
   assertValidScs(exportedManual.text);
   assert.equal((exportedManual.text.match(/nrel_main_idtf: \[Самолёт\] \(\* <- lang_ru;; \*\)/g) ?? []).length, 1);
-  assert.match(exportedManual.text, /\.\.node_1\n\s+-> boeing_1;\n\s+-> boeing_2;;/);
+  assert.match(
+    exportedManual.text,
+    /\.\.node_1\n\s+<- sc_node_class;\n\s+=> nrel_main_idtf: \[Самолёт\] \(\* <- lang_ru;; \*\);\n\s+->\n\s+boeing_1;\n\s+boeing_2;;/,
+  );
 });
 
 test('prefix heuristic sets inferredScType without mutating undeclared node.scType', () => {

@@ -1,46 +1,36 @@
-..node_10 = [Фобос];;
-..node_1 <- sc_node_superclass;;
-..node_11 = [Деймос];;
-..node_2 <- sc_node_superclass;;
-..node_12 = [Марс];;
-..node_3 <- sc_node_superclass;;
-..node_13 = [Луна];;
-..node_4 <- sc_node_superclass;;
-..node_14 = [Земля];;
-..node_5 <- sc_node_superclass;;
-..node_15 = [Венера];;
-..node_6 <- sc_node_superclass;;
-..node_16 = [Меркурий];;
-..node_7 <- sc_node_superclass;;
-..node_17 = [Солнце];;
-..node_8 <- sc_node_superclass;;
-..node_18 = [Солнечная система];;
-..node_9 <- sc_node_superclass;;
-lang_ru
-  -> ..node_10;
-  -> ..node_11;
-  -> ..node_12;
-  -> ..node_13;
-  -> ..node_14;
-  -> ..node_15;
-  -> ..node_16;
-  -> ..node_17;
-  -> ..node_18;;
-..node_1 => nrel_main_idtf: ..node_10;;
-..node_2 => nrel_main_idtf: ..node_11;;
-..node_3 => nrel_main_idtf: ..node_12;;
-..node_4 => nrel_main_idtf: ..node_13;;
-..node_5 => nrel_main_idtf: ..node_14;;
-..node_6 => nrel_main_idtf: ..node_15;;
-..node_7 => nrel_main_idtf: ..node_16;;
-..node_8 => nrel_main_idtf: ..node_17;;
+..node_1
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Фобос] (* <- lang_ru;; *);;
+..node_2
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Деймос] (* <- lang_ru;; *);;
+..node_3
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Марс] (* <- lang_ru;; *);;
+..node_4
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Луна] (* <- lang_ru;; *);;
+..node_5
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Земля] (* <- lang_ru;; *);;
+..node_6
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Венера] (* <- lang_ru;; *);;
+..node_7
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Меркурий] (* <- lang_ru;; *);;
+..node_8
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;
 ..node_9
-  => nrel_main_idtf: ..node_18;
-  -> ..node_1;
-  -> ..node_2;
-  -> ..node_3;
-  -> ..node_4;
-  -> ..node_5;
-  -> ..node_6;
-  -> ..node_7;
-  -> ..node_8;;
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Солнечная система] (* <- lang_ru;; *);
+  ->
+    ..node_1;
+    ..node_2;
+    ..node_3;
+    ..node_4;
+    ..node_5;
+    ..node_6;
+    ..node_7;
+    ..node_8;;
