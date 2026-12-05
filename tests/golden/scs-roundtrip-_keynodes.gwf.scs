@@ -1,121 +1,90 @@
-..node_31 = [представление в десятичной системе счисления_];;
-..node_1 <- sc_node_role_relation;;
-..node_32 = [день_];;
-..node_2 <- sc_node_role_relation;;
-..node_33 = [км_];;
-..node_3 <- sc_node_role_relation;;
-..node_34 = [планета];;
-..node_4 <- sc_node_class;;
-..node_35 = [звезда];;
-..node_5 <- sc_node_class;;
-..node_36 = [атмосфера\*];;
-..node_6 <- sc_node_non_role_relation;;
-..node_37 = [химический состав\*];;
-..node_7 <- sc_node_non_role_relation;;
-..node_38 = [альбедо\*];;
-..node_8 <- sc_node_non_role_relation;;
-..node_39 = [наклон оси вращения\*];;
-..node_9 <- sc_node_non_role_relation;;
-..node_40 = [вторая космическая скорость\*];;
-..node_10 <- sc_node_non_role_relation;;
-..node_41 = [ускорение свободного падения на экваторе\*];;
-..node_11 <- sc_node_non_role_relation;;
-..node_42 = [период вращения\*];;
-..node_12 <- sc_node_non_role_relation;;
-..node_43 = [средняя плотность\*];;
-..node_13 <- sc_node_non_role_relation;;
-..node_44 = [масса\*];;
-..node_14 <- sc_node_non_role_relation;;
-..node_45 = [объём\*];;
-..node_15 <- sc_node_non_role_relation;;
-..node_46 = [площадь поверхности\*];;
-..node_16 <- sc_node_non_role_relation;;
-..node_47 = [синодический период\*];;
-..node_17 <- sc_node_non_role_relation;;
-..node_48 = [сжатие\*];;
-..node_18 <- sc_node_non_role_relation;;
-..node_49 = [число спутников\*];;
-..node_19 <- sc_node_non_role_relation;;
-..node_50 = [аргумент перицентра\*];;
-..node_20 <- sc_node_non_role_relation;;
-..node_51 = [долгота восходящего узла\*];;
-..node_21 <- sc_node_non_role_relation;;
-..node_52 = [наклонение\*];;
-..node_22 <- sc_node_non_role_relation;;
-..node_53 = [орбитальная скорость\*];;
-..node_23 <- sc_node_non_role_relation;;
-..node_54 = [сидерический период\*];;
-..node_24 <- sc_node_non_role_relation;;
-..node_55 = [большая полуось\*];;
-..node_25 <- sc_node_non_role_relation;;
-..node_56 = [перигелий\*];;
-..node_26 <- sc_node_non_role_relation;;
-..node_57 = [афелий\*];;
-..node_27 <- sc_node_non_role_relation;;
-..node_58 = [орбитальный эксцентриситет\*];;
-..node_28 <- sc_node_non_role_relation;;
-..node_59 = [вращаться вокруг\*];;
-..node_29 <- sc_node_non_role_relation;;
-..node_60 = [средний радиус\*];;
-..node_30 <- sc_node_non_role_relation;;
-lang_ru
-  -> ..node_31;
-  -> ..node_32;
-  -> ..node_33;
-  -> ..node_34;
-  -> ..node_35;
-  -> ..node_36;
-  -> ..node_37;
-  -> ..node_38;
-  -> ..node_39;
-  -> ..node_40;
-  -> ..node_41;
-  -> ..node_42;
-  -> ..node_43;
-  -> ..node_44;
-  -> ..node_45;
-  -> ..node_46;
-  -> ..node_47;
-  -> ..node_48;
-  -> ..node_49;
-  -> ..node_50;
-  -> ..node_51;
-  -> ..node_52;
-  -> ..node_53;
-  -> ..node_54;
-  -> ..node_55;
-  -> ..node_56;
-  -> ..node_57;
-  -> ..node_58;
-  -> ..node_59;
-  -> ..node_60;;
-..node_1 => nrel_main_idtf: ..node_31;;
-..node_2 => nrel_main_idtf: ..node_32;;
-..node_3 => nrel_main_idtf: ..node_33;;
-..node_4 => nrel_main_idtf: ..node_34;;
-..node_5 => nrel_main_idtf: ..node_35;;
-..node_6 => nrel_main_idtf: ..node_36;;
-..node_7 => nrel_main_idtf: ..node_37;;
-..node_8 => nrel_main_idtf: ..node_38;;
-..node_9 => nrel_main_idtf: ..node_39;;
-..node_10 => nrel_main_idtf: ..node_40;;
-..node_11 => nrel_main_idtf: ..node_41;;
-..node_12 => nrel_main_idtf: ..node_42;;
-..node_13 => nrel_main_idtf: ..node_43;;
-..node_14 => nrel_main_idtf: ..node_44;;
-..node_15 => nrel_main_idtf: ..node_45;;
-..node_16 => nrel_main_idtf: ..node_46;;
-..node_17 => nrel_main_idtf: ..node_47;;
-..node_18 => nrel_main_idtf: ..node_48;;
-..node_19 => nrel_main_idtf: ..node_49;;
-..node_20 => nrel_main_idtf: ..node_50;;
-..node_21 => nrel_main_idtf: ..node_51;;
-..node_22 => nrel_main_idtf: ..node_52;;
-..node_23 => nrel_main_idtf: ..node_53;;
-..node_24 => nrel_main_idtf: ..node_54;;
-..node_25 => nrel_main_idtf: ..node_55;;
-..node_26 => nrel_main_idtf: ..node_56;;
-..node_27 => nrel_main_idtf: ..node_57;;
-..node_28 => nrel_main_idtf: ..node_58;;
-..node_29 => nrel_main_idtf: ..node_59;;
-..node_30 => nrel_main_idtf: ..node_60;;
+..node_1
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [представление в десятичной системе счисления_] (* <- lang_ru;; *);;
+..node_2
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [день_] (* <- lang_ru;; *);;
+..node_3
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [км_] (* <- lang_ru;; *);;
+..node_4
+  <- sc_node_class;
+  => nrel_main_idtf: [планета] (* <- lang_ru;; *);;
+..node_5
+  <- sc_node_class;
+  => nrel_main_idtf: [звезда] (* <- lang_ru;; *);;
+..node_6
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [атмосфера\*] (* <- lang_ru;; *);;
+..node_7
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [химический состав\*] (* <- lang_ru;; *);;
+..node_8
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [альбедо\*] (* <- lang_ru;; *);;
+..node_9
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [наклон оси вращения\*] (* <- lang_ru;; *);;
+..node_10
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [вторая космическая скорость\*] (* <- lang_ru;; *);;
+..node_11
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [ускорение свободного падения на экваторе\*] (* <- lang_ru;; *);;
+..node_12
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [период вращения\*] (* <- lang_ru;; *);;
+..node_13
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [средняя плотность\*] (* <- lang_ru;; *);;
+..node_14
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [масса\*] (* <- lang_ru;; *);;
+..node_15
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [объём\*] (* <- lang_ru;; *);;
+..node_16
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [площадь поверхности\*] (* <- lang_ru;; *);;
+..node_17
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [синодический период\*] (* <- lang_ru;; *);;
+..node_18
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [сжатие\*] (* <- lang_ru;; *);;
+..node_19
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [число спутников\*] (* <- lang_ru;; *);;
+..node_20
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [аргумент перицентра\*] (* <- lang_ru;; *);;
+..node_21
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [долгота восходящего узла\*] (* <- lang_ru;; *);;
+..node_22
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [наклонение\*] (* <- lang_ru;; *);;
+..node_23
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [орбитальная скорость\*] (* <- lang_ru;; *);;
+..node_24
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [сидерический период\*] (* <- lang_ru;; *);;
+..node_25
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [большая полуось\*] (* <- lang_ru;; *);;
+..node_26
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [перигелий\*] (* <- lang_ru;; *);;
+..node_27
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [афелий\*] (* <- lang_ru;; *);;
+..node_28
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [орбитальный эксцентриситет\*] (* <- lang_ru;; *);;
+..node_29
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [вращаться вокруг\*] (* <- lang_ru;; *);;
+..node_30
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [средний радиус\*] (* <- lang_ru;; *);;

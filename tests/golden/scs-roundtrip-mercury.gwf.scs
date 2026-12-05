@@ -1,136 +1,91 @@
-..node_48 = [день_];;
-..node_1 <- sc_node_role_relation;;
-..node_49 = [идентификация\*];;
-..node_5 <- sc_node_non_role_relation;;
-..node_50 = [представление в десятичной системе счисления_];;
+..node_1
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [день_] (* <- lang_ru;; *);;
 ..node_10 <- sc_node_role_relation;;
-..node_51 = [представление в десятичной системе счисления_];;
-..node_11 <- sc_node_role_relation;;
-..node_52 = [идентификация\*];;
-..node_12 <- sc_node_non_role_relation;;
-..node_53 = [период вращения\*];;
-..node_15 <- sc_node_non_role_relation;;
-..node_54 = [средний радиус\*];;
-..node_16 <- sc_node_non_role_relation;;
-..node_55 = [Английский язык];;
-..node_17 <- sc_node_class;;
-..node_56 = [Русский язык];;
-..node_19 <- sc_node_class;;
-..node_57 = [идентификация\*];;
-..node_22 <- sc_node_non_role_relation;;
-..node_58 = [км_];;
-..node_23 <- sc_node_role_relation;;
-..node_59 = [большая полуось\*];;
-..node_24 <- sc_node_non_role_relation;;
-..node_60 = [день_];;
-..node_28 <- sc_node_role_relation;;
-..node_61 = [сидерический период\*];;
-..node_29 <- sc_node_non_role_relation;;
-..node_62 = [перигелий\*];;
-..node_34 <- sc_node_non_role_relation;;
-..node_63 = [км_];;
-..node_36 <- sc_node_role_relation;;
-..node_64 = [афелий\*];;
-..node_39 <- sc_node_non_role_relation;;
-..node_65 = [км_];;
-..node_40 <- sc_node_role_relation;;
-..node_66 = [Меркурий];;
-..node_44 <- sc_node_superclass;;
-..node_67 = [км_];;
-..node_45 <- sc_node_role_relation;;
-..node_4 <- sc_node_class;;
-..node_13 <- sc_node_tuple;;
-..node_3 = [58.646];;
-..node_21 <- sc_node_tuple;;
-..node_18 = [Mercury];;
-..node_20 = [Меркурий];;
-..node_26 <- sc_node_tuple;;
-..node_6 = [57909068];;
-..node_30 <- sc_node_tuple;;
-..node_7 = [87.969];;
-..node_35 <- sc_node_tuple;;
-..node_8 = [46001210];;
-..node_42 <- sc_node_tuple;;
-..node_9 = [69816927];;
-..node_46 <- sc_node_tuple;;
-..node_2 = [2439.7];;
-lang_ru
-  -> ..node_48;
-  -> ..node_49;
-  -> ..node_50;
-  -> ..node_51;
-  -> ..node_52;
-  -> ..node_53;
-  -> ..node_54;
-  -> ..node_55;
-  -> ..node_56;
-  -> ..node_57;
-  -> ..node_58;
-  -> ..node_59;
-  -> ..node_60;
-  -> ..node_61;
-  -> ..node_62;
-  -> ..node_63;
-  -> ..node_64;
-  -> ..node_65;
-  -> ..node_66;
-  -> ..node_67;;
-..node_1 => nrel_main_idtf: ..node_48;;
-..node_5 => nrel_main_idtf: ..node_49;;
-..node_10 => nrel_main_idtf: ..node_50;;
-..node_11 => nrel_main_idtf: ..node_51;;
-..node_12 => nrel_main_idtf: ..node_52;;
-..node_15 => nrel_main_idtf: ..node_53;;
-..node_16 => nrel_main_idtf: ..node_54;;
-..node_17
-  => nrel_main_idtf: ..node_55;
-  -> ..node_18;;
-..node_19
-  => nrel_main_idtf: ..node_56;
-  -> ..node_20;;
-..node_22 => nrel_main_idtf: ..node_57;;
-..node_23 => nrel_main_idtf: ..node_58;;
-..node_24 => nrel_main_idtf: ..node_59;;
-..node_28 => nrel_main_idtf: ..node_60;;
-..node_29 => nrel_main_idtf: ..node_61;;
-..node_34 => nrel_main_idtf: ..node_62;;
-..node_36 => nrel_main_idtf: ..node_63;;
-..node_39 => nrel_main_idtf: ..node_64;;
-..node_40 => nrel_main_idtf: ..node_65;;
-..node_44
-  => nrel_main_idtf: ..node_66;
-  => ..node_15: ..node_4;
-  => ..node_24: ..node_25;
-  => ..node_29: ..node_31;
-  => ..node_34: ..node_33;
-  => ..node_39: ..node_38;
-  => ..node_16: ..node_47;;
-..node_45 => nrel_main_idtf: ..node_67;;
+..node_5 <- sc_node_non_role_relation;;
+..node_4
+  <- sc_node_class;
+  -> ..node_1: ...
+  (*
+    <= ..node_5: {
+      ..node_10: [58.646]
+    };;
+  *);;
+..node_5 => nrel_main_idtf: [идентификация\*] (* <- lang_ru;; *);;
+..node_10 => nrel_main_idtf: [представление в десятичной системе счисления_] (* <- lang_ru;; *);;
 ..node_13
-  => ..node_12: ..node_14;
-  -> ..node_11: ..node_3;;
-..node_4 -> ..node_1: ..node_14;;
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [период вращения\*] (* <- lang_ru;; *);;
+..node_14
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [средний радиус\*] (* <- lang_ru;; *);;
+..node_15
+  <- sc_node_class;
+  => nrel_main_idtf: [Английский язык] (* <- lang_ru;; *);
+  -> ..node_16;;
+..node_16 = [Mercury];;
+..node_17
+  <- sc_node_class;
+  => nrel_main_idtf: [Русский язык] (* <- lang_ru;; *);
+  -> ..node_18;;
+..node_18 = [Меркурий];;
+..node_20
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [км_] (* <- lang_ru;; *);;
 ..node_21
-  -> ..node_18;
-  -> ..node_20;
-  => ..node_22: ..node_44;;
-..node_25 -> ..node_23: ..node_27;;
-..node_26
-  => ..node_5: ..node_27;
-  -> ..node_10: ..node_6;;
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [большая полуось\*] (* <- lang_ru;; *);;
+..node_24 <= ..node_5: {
+  ..node_10: [57909068]
+};;
+..node_25
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [сидерический период\*] (* <- lang_ru;; *);;
+..node_28 <= ..node_5: {
+  ..node_10: [87.969]
+};;
 ..node_30
-  => ..node_5: ..node_32;
-  -> ..node_10: ..node_7;;
-..node_31 -> ..node_28: ..node_32;;
-..node_33 -> ..node_36: ..node_37;;
-..node_35
-  => ..node_5: ..node_37;
-  -> ..node_10: ..node_8;;
-..node_47 -> ..node_45: ..node_43;;
-..node_38 -> ..node_40: ..node_41;;
-..node_42
-  -> ..node_10: ..node_9;
-  => ..node_5: ..node_41;;
-..node_46
-  -> ..node_10: ..node_2;
-  => ..node_5: ..node_43;;
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [перигелий\*] (* <- lang_ru;; *);;
+..node_32 <= ..node_5: {
+  ..node_10: [46001210]
+};;
+..node_34
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [афелий\*] (* <- lang_ru;; *);;
+..node_35 <= ..node_5: {
+  ..node_10: [69816927]
+};;
+..node_38
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Меркурий] (* <- lang_ru;; *);
+  => ..node_13: ..node_4;
+  <= ..node_5: {
+    ..node_16;
+    ..node_18
+  };
+  => ..node_21: ...
+  (*
+    -> ..node_20: ..node_24;;
+  *);
+  => ..node_25: ...
+  (*
+    -> ..node_1: ..node_28;;
+  *);
+  => ..node_30: ...
+  (*
+    -> ..node_20: ..node_32;;
+  *);
+  => ..node_34: ...
+  (*
+    -> ..node_20: ..node_35;;
+  *);
+  => ..node_14: ...
+  (*
+    -> ..node_20: ...
+    (*
+      <= ..node_5: {
+        ..node_10: [2439.7]
+      };;
+    *);;
+  *);;

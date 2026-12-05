@@ -33,10 +33,12 @@ type TokenKind =
   | '*]'
   | '(*'
   | '*)'
+  | '{'
+  | '}'
   | ';;';
 
 interface BlockFrame {
-  kind: 'root' | 'contour' | 'internal';
+  kind: 'root' | 'contour' | 'internal' | 'set';
   parenDepth: number;
   hasAssign: boolean;
   atSentenceStart: boolean;
@@ -160,6 +162,7 @@ export function assertValidScs(text: string): void {
 
     if (char === ';') {
       if (text.startsWith(';;', pos)) {
+        if (frame.kind === 'set') fail('";;" is not allowed directly inside "{ ... }"', pos);
         if (frame.atSentenceStart) fail('empty sentence before ";;"', pos);
         if (lastToken === ';') fail('trailing ";" before ";;"', pos);
         if (frame.parenDepth !== 0) fail('brackets are not balanced at the sentence terminator', pos);
@@ -170,10 +173,11 @@ export function assertValidScs(text: string): void {
         frame.sentenceCount++;
         continue;
       }
-      // Single ';' is valid only at sentence level (never inside '(...)') as a clause separator.
+      // Single ';' is valid only at sentence/set level (never inside '(...)') as a separator.
       if (frame.parenDepth !== 0) fail('a lone ";" cannot appear inside parentheses', pos);
       if (
         frame.atSentenceStart ||
+        lastToken === '{' ||
         lastToken === ';' ||
         lastToken === 'connector' ||
         lastToken === ':' ||
@@ -183,6 +187,28 @@ export function assertValidScs(text: string): void {
       }
       pos += 1;
       lastToken = ';';
+      continue;
+    }
+
+    if (char === '{') {
+      frames.push({ kind: 'set', parenDepth: 0, hasAssign: false, atSentenceStart: false, sentenceCount: 0 });
+      pos++;
+      lastToken = '{';
+      frame.atSentenceStart = false;
+      continue;
+    }
+
+    if (char === '}') {
+      if (frame.kind !== 'set') fail('"}" without a matching "{"', pos);
+      if (frame.parenDepth !== 0) fail('parentheses are not balanced before "}"', pos);
+      if (lastToken === '{') fail('empty set "{ }" is not allowed in scs.g4', pos);
+      if (lastToken === ';' || lastToken === ':' || lastToken === 'connector') {
+        fail('unexpected "}" after incomplete set element', pos);
+      }
+      frames.pop();
+      pos++;
+      lastToken = '}';
+      topFrame().atSentenceStart = false;
       continue;
     }
 
@@ -196,6 +222,7 @@ export function assertValidScs(text: string): void {
           lastToken !== 'url' &&
           lastToken !== '@alias' &&
           lastToken !== ')' &&
+          lastToken !== '}' &&
           lastToken !== '*]' &&
           lastToken !== '*)'
         ) {
@@ -306,6 +333,7 @@ export function assertValidScs(text: string): void {
     if (frames.length !== 1) {
       const top = topFrame();
       if (top.kind === 'contour') assert.fail(`contours are not balanced: unclosed contour at the end of the file`);
+      if (top.kind === 'set') assert.fail(`set "{ ... }" is not closed at the end of the file`);
       assert.fail(`internal sentence block "(* ... *)" is not closed at the end of the file`);
     }
     if (frames[0]!.parenDepth !== 0) assert.fail('brackets are not balanced at the end of the file');

@@ -67,11 +67,12 @@ test('writeScs emits canonical multilingual nrel_main_idtf sorted deterministica
   assert.equal(
     result.text,
     [
-      'concept_threat <- sc_node_class;;',
       'concept_threat',
-      '  => nrel_main_idtf: [\\*Угроза \\[1\\]\\*] (* <- lang_ru;; *);',
-      '  => nrel_main_idtf: [Threat \\* \\[1\\] \\\\] (* <- lang_en;; *);',
-      '  => nrel_main_idtf: [Пагроза] (* <- lang_be;; *);;',
+      '  <- sc_node_class;',
+      '  => nrel_main_idtf:',
+      '    [\\*Угроза \\[1\\]\\*] (* <- lang_ru;; *);',
+      '    [Threat \\* \\[1\\] \\\\] (* <- lang_en;; *);',
+      '    [Пагроза] (* <- lang_be;; *);;',
       '',
     ].join('\n'),
   );
@@ -99,7 +100,7 @@ test('writeScs deduplicates explicit nrel_main_idtf triples against synthetic ma
     1,
     'explicit nrel_main_idtf [Солнце] (* <- lang_ru;; *) must not be emitted twice',
   );
-  assert.ok(result.text.includes('concept_sun => nrel_main_idtf: [Sun] (* <- lang_en;; *);;'));
+  assert.ok(result.text.includes('[Sun] (* <- lang_en;; *);'));
 });
 
 test('invalid systemIdtf, constancy prefix mismatch, and invalid lang tag warn cleanly with fallback', () => {
@@ -128,8 +129,7 @@ test('invalid systemIdtf, constancy prefix mismatch, and invalid lang tag warn c
     new RegExp(`Contour "${badContour.id}": idtf "_var_contour" has a "_" prefix`),
   );
   assert.ok(result.text.includes('.._node_1 => nrel_main_idtf: [const_looking];;'));
-  assert.ok(result.text.includes('=> nrel_main_idtf: [Текст];'));
-  assert.ok(result.text.includes('=> nrel_main_idtf: [bad idtf];'));
+  assert.ok(result.text.includes('=> nrel_main_idtf:\n  [Текст];\n  [bad idtf];;'));
   assert.ok(result.text.includes('..contour_1 => nrel_main_idtf: [_var_contour];;'));
 });
 
@@ -248,4 +248,84 @@ test('SetSystemIdtfCommand, SetMainIdtfCommand, and cloneElement handle empty de
   assert.equal(node.systemIdtf, 'concept_a');
   assert.equal(history.redo(), true);
   assert.equal(node.systemIdtf, 'concept_c');
+});
+
+test('humanized SCs export of infosec_kb.scs eliminates all ..node_N and ..set_N and preserves structure', () => {
+  const dir = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
+  const raw = readFileSync(`${dir}infosec_kb.scs`, 'utf8');
+  const imported = readScs(raw);
+  assert.deepEqual(imported.warnings, []);
+
+  const exported = writeScs(imported.document);
+  assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
+
+  assert.doesNotMatch(exported.text, /\.\.node_\d+/, 'zero synthetic ..node_N in infosec_kb.scs');
+  assert.doesNotMatch(exported.text, /\.\.set_\d+/, 'zero synthetic ..set_N in infosec_kb.scs');
+  assert.match(exported.text, /<= nrel_combination: \{\n/, 'inlined { ... } sets for combination');
+  assert.match(exported.text, /=> nrel_definitional_domain: \.\.\.\n\s+\(\*/, 'inlined helper (* ... *)');
+  assert.match(exported.text, /=> nrel_ip_address: \[10\.0\.0\.1\]/, 'inlined single-use literal sc-link');
+  assert.equal(
+    (exported.text.match(/concept_asset <- sc_node_class/g) ?? []).length +
+      (exported.text.match(/concept_asset\n\s+<- sc_node_class;/g) ?? []).length,
+    1,
+    'concept_asset type declaration appears once globally, not repeated inside every contour',
+  );
+
+  const roundtrip = readScs(exported.text);
+  assert.deepEqual(roundtrip.warnings, []);
+});
+
+test('humanized SCs export merges duplicate legacy GWF constant nodes and handles inlining edge cases', () => {
+  const dir = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
+  const raw = readFileSync(`${dir}infosec_structural_specification.gwf`);
+  const gwfDoc = readGwf(new Uint8Array(raw)).document;
+  const gwfOut = writeScs(gwfDoc);
+  assert.deepEqual(gwfOut.warnings, []);
+  assertValidScs(gwfOut.text);
+  // All 4 occurrences of "максимальный класс исследуемых объектов'" must merge into one sc-element.
+  assert.equal(
+    (gwfOut.text.match(/\[максимальный класс исследуемых объектов'\]/g) ?? []).length,
+    1,
+    'duplicate GWF role nodes merge into one canonical sc-element',
+  );
+
+  // Edge cases: named sc-link, sc_link_class, multi-incoming link, and aliased pair guardrails.
+  const doc = createDocument();
+  const host = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'host' });
+  const namedLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'web_ref',
+    content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net' },
+  });
+  const classLink = createNode(doc, {
+    scType: ScType.ConstNodeLinkClass.value,
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'cls text' },
+  });
+  const sharedLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'shared' },
+  });
+  const aliasedTargetLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    content: { kind: 'string', mimeType: 'content/term', fileName: '', visible: true, data: 'in alias' },
+  });
+
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: namedLink.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: host.id, endId: classLink.id });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: host.id, endId: sharedLink.id });
+  createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: namedLink.id, endId: sharedLink.id });
+  const p = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: host.id, endId: aliasedTargetLink.id });
+  createPair(doc, { scType: ScType.ConstCommonEdge.value, beginId: p.id, endId: host.id });
+
+  const out = writeScs(doc);
+  assert.deepEqual(out.warnings, []);
+  assertValidScs(out.text);
+  assert.ok(out.text.includes('web_ref = "https://ostis.net";;'), 'named link keeps standalone assignment');
+  assert.ok(out.text.includes('<- sc_link_class;;'), 'sc_link_class is not inlined');
+  assert.ok(out.text.includes('= [shared];;'), 'multi-incoming link is not inlined');
+  assert.ok(
+    out.text.includes('@pair_1 = (host => ..node_'),
+    'aliased pair keeps atomic node id instead of inline [...]',
+  );
 });

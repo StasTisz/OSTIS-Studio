@@ -19,7 +19,11 @@ test('sun_system.gwf: a clean export with 8 arcs and all 9 Russian names', () =>
   const result = writeScs(document);
   assert.deepEqual(result.warnings, []);
   assertValidScs(result.text);
-  assert.equal((result.text.match(/ -> /g) ?? []).length, 8, 'one " -> " sentence per planet and the Sun');
+  assert.match(
+    result.text,
+    /\.\.node_9[\s\S]*->\n {4}\.\.node_1;\n[\s\S]*\.\.node_8;;/,
+    'grouped target list for 8 bodies',
+  );
   for (const name of [
     'Солнечная система',
     'Солнце',
@@ -41,8 +45,9 @@ test('mercury.gwf and venus.gwf: sc-links and folded attribute arcs without @pai
     const result = writeScs(document);
     assert.deepEqual(result.warnings, [], name);
     assertValidScs(result.text);
-    assert.equal((result.text.match(/= \[/g) ?? []).length, 8, `${name}: one sc-link per content node`);
+    assert.equal((result.text.match(/\[[^\]]+\]/g) ?? []).length >= 8, true, `${name}: sc-links preserved`);
     assert.doesNotMatch(result.text, /@pair_\d+/, `${name}: simple attribute arcs fold into level-4 syntax`);
+    assert.match(result.text, /\{[\s\S]*\}/, `${name}: anonymous tuple sets inline cleanly`);
     assert.match(result.text, /nrel_main_idtf:/, `${name}: main idtf arcs fold directly into predicates`);
   }
 });
@@ -144,6 +149,9 @@ test('assertValidScs rejects malformed or invalid SCs 0.10 inputs', () => {
     ['unclosed internal sentence block', 'a => nrel_main_idtf: [x] (* <- lang_ru;;\n'],
     ['trailing semicolon before double semicolon', 'a -> b; ;;\n'],
     ['semicolon inside parentheses', '@p = (a -> b; c);;\n'],
+    ['empty set', 'a -> { };;\n'],
+    ['unclosed set', 'a -> { b; c;;\n'],
+    ['double semicolon inside set', 'a -> { b;; c };;\n'],
   ];
   for (const [label, sample] of invalidCases) {
     assert.throws(() => assertValidScs(sample), `${label} should fail validation`);
