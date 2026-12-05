@@ -71,7 +71,7 @@ function collectFixtureExports() {
         scsText: exported.text,
         warnings: [...warnings, ...exported.warnings],
       });
-    } else if (name.endsWith('.scs')) {
+    } else if (name.endsWith('.scs') && !name.endsWith('_syntax_error.scs')) {
       const { document, warnings } = readScs(readFileSync(fullPath, 'utf8'));
       const exported = writeScs(document);
       cases.push({
@@ -313,28 +313,50 @@ function main() {
     }
   }
 
-  // Negative self-test: verify sc-builder actually rejects invalid 0.10 SCs (never passes silently).
-  const negDir = resolve(TMP_ROOT, 'cases', '_negative-invalid-scs');
-  mkdirSync(negDir, { recursive: true });
-  writeFileSync(resolve(negDir, 'invalid.scs'), 'a -/> b;;\n', 'utf8');
-  const negRes = runScBuilderForCase(runner, negDir, 'invalid.scs');
-  if (!hasBuilderFailure(negRes, 'invalid.scs')) {
-    failures++;
-    console.error("  FAIL [negative-guard] sc-builder unexpectedly accepted invalid connector '-/>'!");
-    results.push({
+  // Negative self-test: verify sc-builder rejects both synthetic invalid 0.10 SCs and our broken syntax sample.
+  const negativeCases = [
+    {
       id: 'negative-guard',
       source: 'synthetic invalid SCs',
-      lineCount: 1,
-      statusLabel: 'FAILED',
-    });
-  } else {
-    console.log("  PASS [negative-guard] sc-builder rejected invalid connector '-/>'");
-    results.push({
-      id: 'negative-guard',
-      source: 'synthetic invalid SCs',
-      lineCount: 1,
-      statusLabel: 'PASS (rejected invalid SCs)',
-    });
+      fileName: 'invalid.scs',
+      content: 'a -/> b;;\n',
+      okLog: "  PASS [negative-guard] sc-builder rejected invalid connector '-/>'",
+      failMsg: "  FAIL [negative-guard] sc-builder unexpectedly accepted invalid connector '-/>'!",
+      okStatus: 'PASS (rejected invalid SCs)',
+    },
+    {
+      id: 'negative-kr-syntax-error',
+      source: 'src/app/samples/kr_variant_100_syntax_error.scs',
+      fileName: 'kr_variant_100_syntax_error.scs',
+      content: readFileSync(resolve(ROOT_DIR, 'src/app/samples/kr_variant_100_syntax_error.scs'), 'utf8'),
+      okLog: '  PASS [negative-kr-syntax-error] sc-builder rejected kr_variant_100_syntax_error.scs',
+      failMsg: '  FAIL [negative-kr-syntax-error] sc-builder unexpectedly accepted kr_variant_100_syntax_error.scs!',
+      okStatus: 'PASS (rejected syntax error sample)',
+    },
+  ];
+  for (const neg of negativeCases) {
+    const negDir = resolve(TMP_ROOT, 'cases', `_${neg.id}`);
+    mkdirSync(negDir, { recursive: true });
+    writeFileSync(resolve(negDir, neg.fileName), neg.content, 'utf8');
+    const negRes = runScBuilderForCase(runner, negDir, neg.fileName);
+    if (!hasBuilderFailure(negRes, neg.fileName)) {
+      failures++;
+      console.error(neg.failMsg);
+      results.push({
+        id: neg.id,
+        source: neg.source,
+        lineCount: neg.content.split('\n').length,
+        statusLabel: 'FAILED',
+      });
+    } else {
+      console.log(neg.okLog);
+      results.push({
+        id: neg.id,
+        source: neg.source,
+        lineCount: neg.content.split('\n').length,
+        statusLabel: neg.okStatus,
+      });
+    }
   }
 
   writeSummary(results, null);

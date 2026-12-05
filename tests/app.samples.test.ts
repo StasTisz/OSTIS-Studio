@@ -7,6 +7,7 @@ import { getDisplayIdtf } from '../src/core/model.ts';
 import { buildSceneGeometry } from '../src/rendering/geometry.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
+import { ScsParseError } from '../src/serialization/scs/error.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 import { assertValidScs } from './helpers/scsCheck.ts';
@@ -20,6 +21,8 @@ const EXPECTED_FILES = [
   'infosec_templates.scs',
   'kr_variant_100.gwf',
   'kr_variant_100.scs',
+  'kr_variant_100_en.scs',
+  'kr_variant_100_syntax_error.scs',
 ];
 
 test('all built-in app samples load cleanly, validate, lay out, and export to OSTIS 0.10 SCs with zero warnings', () => {
@@ -27,6 +30,7 @@ test('all built-in app samples load cleanly, validate, lay out, and export to OS
   assert.deepEqual(actualFiles, EXPECTED_FILES);
 
   for (const name of actualFiles) {
+    if (name === 'kr_variant_100_syntax_error.scs') continue;
     const raw = readFileSync(APP_SAMPLES_DIR + name);
     const loaded = name.endsWith('.gwf') ? readGwf(new Uint8Array(raw)) : readScs(raw.toString('utf8'));
 
@@ -164,4 +168,40 @@ test('infosec_kb.scs layout places all nrel_main_idtf attributes cleanly without
     stranded.map((n) => getDisplayIdtf(n)),
     [],
   );
+});
+
+test('kr_variant_100_en.scs uses pure English identifiers/labels and passes SCs round-trip with zero orphans', () => {
+  const src = readFileSync(`${APP_SAMPLES_DIR}kr_variant_100_en.scs`, 'utf8');
+  assert.doesNotMatch(src, /[\u0400-\u04FF]/, 'English sample must not contain Cyrillic characters');
+  assert.ok(src.includes('lang_en'), 'English sample must tag labels with lang_en');
+
+  const { document, warnings } = readScs(src);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(validateDocument(document), []);
+
+  layoutScgDocument(document);
+  const nodes = byKind(document, 'node');
+  const pairs = byKind(document, 'pair');
+  const connected = new Set<string>();
+  for (const p of pairs) {
+    connected.add(p.beginId);
+    connected.add(p.endId);
+  }
+  assert.deepEqual(
+    nodes.filter((n) => !connected.has(n.id)).map((n) => getDisplayIdtf(n)),
+    [],
+  );
+
+  const exported = writeScs(document);
+  assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
+});
+
+test('kr_variant_100_syntax_error.scs triggers ScsParseError and fails validation intentionally', () => {
+  const src = readFileSync(`${APP_SAMPLES_DIR}kr_variant_100_syntax_error.scs`, 'utf8');
+  assert.throws(
+    () => readScs(src),
+    (err: unknown) => err instanceof ScsParseError && /Expected ";;"/.test(err.message),
+  );
+  assert.throws(() => assertValidScs(src));
 });

@@ -2,8 +2,10 @@ import infosecKbUrl from './samples/infosec_kb.scs?url';
 import infosecSetOntoUrl from './samples/infosec_set_theoretic_ontology.gwf?url';
 import infosecStructSpecUrl from './samples/infosec_structural_specification.gwf?url';
 import infosecTemplatesUrl from './samples/infosec_templates.scs?url';
+import krVariant100EnScsUrl from './samples/kr_variant_100_en.scs?url';
 import krVariant100GwfUrl from './samples/kr_variant_100.gwf?url';
 import krVariant100ScsUrl from './samples/kr_variant_100.scs?url';
+import krVariant100SyntaxErrorScsUrl from './samples/kr_variant_100_syntax_error.scs?url';
 
 export interface BuiltinSample {
   readonly id: string;
@@ -27,6 +29,20 @@ export const BUILTIN_SAMPLES: readonly BuiltinSample[] = [
     fileName: 'kr_variant_100.scs',
     format: 'scs',
     url: krVariant100ScsUrl,
+  },
+  {
+    id: 'kr_variant_100_en_scs',
+    label: 'КР МОИС · Вариант 100 (SCs, English)',
+    fileName: 'kr_variant_100_en.scs',
+    format: 'scs',
+    url: krVariant100EnScsUrl,
+  },
+  {
+    id: 'kr_variant_100_syntax_error_scs',
+    label: 'КР МОИС · Пример с синтаксической ошибкой (SCs)',
+    fileName: 'kr_variant_100_syntax_error.scs',
+    format: 'scs',
+    url: krVariant100SyntaxErrorScsUrl,
   },
   {
     id: 'infosec_structural_specification',

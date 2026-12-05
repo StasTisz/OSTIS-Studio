@@ -1,0 +1,14 @@
+// MOIS Control Work - Variant 100 (Intentional Syntax Error Sample)
+// Intentional syntax error below: missing ";;" terminator on line 12 before the next statement.
+
+sc_node ->
+  minsk_city;
+  moscow_city;;
+
+sc_node_class ->
+  lang_en;
+  concept_city;;
+
+concept_city -> minsk_city; moscow_city
+minsk_city => nrel_main_idtf: [Minsk] (* <- lang_en;; *);;
+moscow_city => nrel_main_idtf: [Moscow] (* <- lang_en;; *);;

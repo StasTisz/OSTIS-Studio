@@ -1,0 +1,206 @@
+// MOIS Control Work - Variant 100 (Task 1 and Task 2)
+// Canonical English SCs (OSTIS 0.10 / sc-machine 0.10)
+
+sc_node ->
+  minsk_2_airport;
+  moscow_airport;
+  minsk_city;
+  moscow_city;
+  time_14_30;
+  time_16_15;
+  time_15_00;
+  time_17_00;
+  date_2025_10_15;
+  boeing_737_800;
+  ivan_petrov;
+  point_A;
+  point_B;;
+
+sc_node_class ->
+  lang_en;
+  concept_airport;
+  concept_city;
+  concept_time_moment;
+  concept_day;
+  concept_airplane;
+  concept_man;
+  concept_vehicle;
+  concept_civil_airplane;
+  concept_military_airplane;
+  concept_biplane;
+  concept_monoplane;
+  concept_seaplane;;
+
+sc_node_tuple ->
+  ..flight_ba100;
+  ..route_ba100;
+  ..interval_ba100;
+  ..ticket_ba100;
+  ..example_flight;
+  ..example_route;
+  ..example_interval;;
+
+sc_node_non_role_relation ->
+  nrel_main_idtf;
+  nrel_idtf;
+  nrel_inclusion;
+  nrel_subdividing;
+  nrel_first_domain;
+  nrel_second_domain;
+  nrel_location;
+  nrel_number;
+  nrel_name;
+  nrel_flight;
+  nrel_air_ticket;
+  nrel_movement_along_route;
+  nrel_regular_flight;
+  nrel_irregular_flight;
+  nrel_day_flight;
+  nrel_night_flight;
+  nrel_route;
+  nrel_time_interval;;
+
+sc_node_role_relation ->
+  rrel_route;
+  rrel_departure_place;
+  rrel_arrival_place;
+  rrel_time_interval;
+  rrel_departure_time;
+  rrel_arrival_time;
+  rrel_flight;
+  rrel_trip_date;
+  rrel_transport;
+  rrel_cost;
+  rrel_subject;
+  rrel_passenger;
+  rrel_example;;
+
+// ---------------------------------------------------------------------------
+// Task 1. Variant 100
+// ---------------------------------------------------------------------------
+
+concept_airport -> minsk_2_airport; moscow_airport;;
+concept_city -> minsk_city; moscow_city;;
+concept_time_moment -> time_14_30; time_16_15;;
+concept_day -> date_2025_10_15;;
+concept_airplane -> ..airplane_ba100;;
+concept_man -> ivan_petrov;;
+
+minsk_2_airport => nrel_main_idtf: [Minsk-2] (* <- lang_en;; *);;
+minsk_city => nrel_main_idtf: [Minsk] (* <- lang_en;; *);;
+moscow_city => nrel_main_idtf: [Moscow] (* <- lang_en;; *);;
+time_14_30 => nrel_main_idtf: [14:30];;
+time_16_15 => nrel_main_idtf: [16:15];;
+date_2025_10_15 => nrel_main_idtf: [15.10.2025];;
+ivan_petrov => nrel_main_idtf: [Ivan Petrov] (* <- lang_en;; *);;
+
+minsk_2_airport => nrel_location: minsk_city;;
+moscow_airport => nrel_location: moscow_city;;
+
+..airplane_ba100 => nrel_name: [Boeing 737-800];;
+
+nrel_flight -> ..flight_ba100;;
+..flight_ba100
+  => nrel_number: [BA100];
+  -> rrel_route: ..route_ba100;
+  -> rrel_time_interval: ..interval_ba100;;
+
+..route_ba100
+  -> rrel_departure_place: minsk_2_airport;
+  -> rrel_arrival_place: moscow_airport;;
+
+..interval_ba100
+  -> rrel_departure_time: time_14_30;
+  -> rrel_arrival_time: time_16_15;;
+
+nrel_air_ticket -> ..ticket_ba100;;
+..ticket_ba100
+  -> rrel_flight: ..flight_ba100;
+  -> rrel_trip_date: date_2025_10_15;
+  -> rrel_transport: ..airplane_ba100;
+  -> rrel_cost: [1500 BYN];
+  -> rrel_subject: rrel_passenger: ivan_petrov;;
+
+// ---------------------------------------------------------------------------
+// Task 2. Variant 100
+// ---------------------------------------------------------------------------
+
+concept_airplane
+  => nrel_main_idtf: [airplane] (* <- lang_en;; *);
+  => nrel_idtf: [airliner] (* <- lang_en;; *);
+  <= nrel_inclusion: concept_vehicle;
+  => nrel_subdividing: { concept_civil_airplane; concept_military_airplane };
+  => nrel_subdividing: { concept_biplane; concept_monoplane; concept_seaplane };
+  -> rrel_example: boeing_737_800;;
+
+boeing_737_800 => nrel_main_idtf: [Boeing 737-800];;
+
+nrel_flight
+  => nrel_main_idtf: [flight\*] (* <- lang_en;; *);
+  => nrel_idtf: [trip\*] (* <- lang_en;; *);
+  <= nrel_inclusion: nrel_movement_along_route;
+  => nrel_subdividing: { nrel_regular_flight; nrel_irregular_flight };
+  => nrel_subdividing: { nrel_day_flight; nrel_night_flight };
+  => nrel_first_domain: nrel_route;
+  => nrel_second_domain: nrel_time_interval;
+  -> rrel_example: ..example_flight;;
+
+..example_flight
+  -> rrel_route: ..example_route;
+  -> rrel_time_interval: ..example_interval;;
+
+nrel_route -> ..example_route;;
+..example_route -> point_A; point_B;;
+point_A => nrel_main_idtf: [A];;
+point_B => nrel_main_idtf: [B];;
+
+nrel_time_interval -> ..example_interval;;
+..example_interval -> time_15_00; time_17_00;;
+time_15_00 => nrel_main_idtf: [15:00];;
+time_17_00 => nrel_main_idtf: [17:00];;
+
+// Main English identifiers for classes, relations, and roles
+concept_airport => nrel_main_idtf: [airport] (* <- lang_en;; *);;
+concept_city => nrel_main_idtf: [city] (* <- lang_en;; *);;
+concept_time_moment => nrel_main_idtf: [time moment] (* <- lang_en;; *);;
+concept_day => nrel_main_idtf: [day] (* <- lang_en;; *);;
+concept_man => nrel_main_idtf: [man] (* <- lang_en;; *);;
+concept_vehicle => nrel_main_idtf: [vehicle] (* <- lang_en;; *);;
+concept_civil_airplane => nrel_main_idtf: [civil airplane] (* <- lang_en;; *);;
+concept_military_airplane => nrel_main_idtf: [military airplane] (* <- lang_en;; *);;
+concept_biplane => nrel_main_idtf: [biplane] (* <- lang_en;; *);;
+concept_monoplane => nrel_main_idtf: [monoplane] (* <- lang_en;; *);;
+concept_seaplane => nrel_main_idtf: [seaplane] (* <- lang_en;; *);;
+nrel_regular_flight => nrel_main_idtf: [regular flight\*] (* <- lang_en;; *);;
+nrel_irregular_flight => nrel_main_idtf: [irregular flight\*] (* <- lang_en;; *);;
+nrel_day_flight => nrel_main_idtf: [day flight\*] (* <- lang_en;; *);;
+nrel_night_flight => nrel_main_idtf: [night flight\*] (* <- lang_en;; *);;
+nrel_route => nrel_main_idtf: [route\*] (* <- lang_en;; *);;
+nrel_time_interval => nrel_main_idtf: [time interval\*] (* <- lang_en;; *);;
+
+nrel_main_idtf => nrel_main_idtf: [main identifier\*] (* <- lang_en;; *);;
+nrel_idtf => nrel_main_idtf: [identifier\*] (* <- lang_en;; *);;
+nrel_inclusion => nrel_main_idtf: [inclusion\*] (* <- lang_en;; *);;
+nrel_subdividing => nrel_main_idtf: [subdividing\*] (* <- lang_en;; *);;
+nrel_first_domain => nrel_main_idtf: [first domain\*] (* <- lang_en;; *);;
+nrel_second_domain => nrel_main_idtf: [second domain\*] (* <- lang_en;; *);;
+nrel_location => nrel_main_idtf: [location\*] (* <- lang_en;; *);;
+nrel_number => nrel_main_idtf: [number\*] (* <- lang_en;; *);;
+nrel_name => nrel_main_idtf: [name\*] (* <- lang_en;; *);;
+nrel_flight => nrel_main_idtf: [flight\*] (* <- lang_en;; *);;
+nrel_air_ticket => nrel_main_idtf: [air ticket\*] (* <- lang_en;; *);;
+nrel_movement_along_route => nrel_main_idtf: [movement along route\*] (* <- lang_en;; *);;
+
+rrel_route => nrel_main_idtf: [route'] (* <- lang_en;; *);;
+rrel_departure_place => nrel_main_idtf: [departure place'] (* <- lang_en;; *);;
+rrel_arrival_place => nrel_main_idtf: [arrival place'] (* <- lang_en;; *);;
+rrel_time_interval => nrel_main_idtf: [time interval'] (* <- lang_en;; *);;
+rrel_departure_time => nrel_main_idtf: [departure time'] (* <- lang_en;; *);;
+rrel_arrival_time => nrel_main_idtf: [arrival time'] (* <- lang_en;; *);;
+rrel_flight => nrel_main_idtf: [flight'] (* <- lang_en;; *);;
+rrel_trip_date => nrel_main_idtf: [trip date'] (* <- lang_en;; *);;
+rrel_transport => nrel_main_idtf: [transport'] (* <- lang_en;; *);;
+rrel_cost => nrel_main_idtf: [cost'] (* <- lang_en;; *);;
+rrel_subject => nrel_main_idtf: [subject'] (* <- lang_en;; *);;
+rrel_passenger => nrel_main_idtf: [passenger'] (* <- lang_en;; *);;
+rrel_example => nrel_main_idtf: [example'] (* <- lang_en;; *);;
