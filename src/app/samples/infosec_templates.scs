@@ -1,0 +1,115 @@
+// ==============================================================================
+// Шаблоны поиска изоморфных подграфов в базе знаний
+// ==============================================================================
+
+// Явное объявление системного типа всех шаблонов
+sc_node_structure -> 
+    template_1; 
+    template_2; 
+    template_3; 
+    template_4; 
+    template_5; 
+    template_6; 
+    template_fail_1; 
+    template_fail_2;;
+
+
+// ------------------------------------------------------------------------------
+// 1. Поиск экземпляров заданного класса
+// Находит: Main_DB_Server_01, Cisco_Router_Core
+// ------------------------------------------------------------------------------
+template_1 = [*
+    concept_hardware_asset _-> _t1_hardware;;
+*];;
+template_1 => nrel_main_idtf: [Шаблон 1 (поиск аппаратных активов)] (* <- lang_ru;; *);;
+template_1 => nrel_main_idtf: [Template 1 (search for hardware assets)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// 2. Поиск пар сущностей, связанных бинарным отношением
+// Находит: пары угроза -> атакуемый актив
+// ------------------------------------------------------------------------------
+template_2 = [*
+    concept_threat _-> _t2_threat;;
+    _t2_threat _=> nrel_threatens:: _t2_asset;;
+*];;
+template_2 => nrel_main_idtf: [Шаблон 2 (поиск пар угроза-актив)] (* <- lang_ru;; *);;
+template_2 => nrel_main_idtf: [Template 2 (search for threat-asset pairs)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// 3. Поиск конструкции с ролевыми отношениями
+// Находит: инцидент SQL_Injection_Attempt с ролями атакующего (WannaCry) и цели (PostgreSQL_15)
+// ------------------------------------------------------------------------------
+template_3 = [*
+    concept_network_attack _-> _t3_incident;;
+    _t3_incident 
+        _-> rrel_attacker:: _t3_attacker;
+        _-> rrel_target:: _t3_target;;
+*];;
+template_3 => nrel_main_idtf: [Шаблон 3 (поиск инцидентов с ролями)] (* <- lang_ru;; *);;
+template_3 => nrel_main_idtf: [Template 3 (search for incidents with roles)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// 4. Поиск фрагмента семантической окрестности
+// Находит: Corporate_Web_Portal, запущенный на Ubuntu_Server_22_04 с уязвимостью CVE-2021-44228
+// ------------------------------------------------------------------------------
+template_4 = [*
+    concept_software_asset _-> _t4_software;;
+    _t4_software 
+        _=> nrel_runs_on:: _t4_host;
+        _=> nrel_has_vulnerability:: _t4_vuln;;
+    concept_vulnerability _-> _t4_vuln;;
+*];;
+template_4 => nrel_main_idtf: [Шаблон 4 (поиск семантической окрестности ПО и уязвимостей)] (* <- lang_ru;; *);;
+template_4 => nrel_main_idtf: [Template 4 (search for software neighborhood with vulnerabilities)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// 5. Составная конструкция с дополнительным условием (п. 3.c.v)
+// Находит: WannaCry_Ransomware (класс Ransomware), эксплуатирующий Weak_Admin_Password (класс Vulnerability)
+// ------------------------------------------------------------------------------
+template_5 = [*
+    concept_ransomware _-> _t5_threat;;
+    _t5_threat _=> nrel_exploits:: _t5_vuln;;
+    concept_vulnerability _-> _t5_vuln;;
+*];;
+template_5 => nrel_main_idtf: [Шаблон 5 (поиск угроз с уязвимостями)] (* <- lang_ru;; *);;
+template_5 => nrel_main_idtf: [Template 5 (search for ransomware exploiting vulnerabilities)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// 6. Поиск аппаратных активов с уязвимостями
+// Находит: аппаратный актив Main_DB_Server_01, имеющий уязвимость Weak_Admin_Password
+// ------------------------------------------------------------------------------
+template_6 = [*
+    concept_hardware_asset _-> _t6_asset;;
+    _t6_asset _=> nrel_has_vulnerability:: _t6_vuln;;
+*];;
+template_6 => nrel_main_idtf: [Шаблон 6 (поиск аппаратных активов с уязвимостями)] (* <- lang_ru;; *);;
+template_6 => nrel_main_idtf: [Template 6 (search for hardware assets with vulnerabilities)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// Отрицательный шаблон 1 (проверка отсутствия некорректной связи выполнения хоста)
+// В БЗ отсутствует (HardwareAsset не может иметь отношение runsOn)
+// ------------------------------------------------------------------------------
+template_fail_1 = [*
+    concept_hardware_asset _-> _tf1_asset;;
+    _tf1_asset _=> nrel_runs_on:: _tf1_host;;
+*];;
+template_fail_1 => nrel_main_idtf: [Отрицательный шаблон 1 (хостинг аппаратных активов)] (* <- lang_ru;; *);;
+template_fail_1 => nrel_main_idtf: [Negative template 1 (hardware asset hosting)] (* <- lang_en;; *);;
+
+
+// ------------------------------------------------------------------------------
+// Отрицательный шаблон 2 (проверка антирефлексивности отношения угрозы)
+// В БЗ отсутствует (угроза не может угрожать сама себе)
+// ------------------------------------------------------------------------------
+template_fail_2 = [*
+    concept_threat _-> _tf2_threat;;
+    _tf2_threat _=> nrel_threatens:: _tf2_threat;;
+*];;
+template_fail_2 => nrel_main_idtf: [Отрицательный шаблон 2 (антирефлексивность угрозы)] (* <- lang_ru;; *);;
+template_fail_2 => nrel_main_idtf: [Negative template 2 (threat antireflexivity)] (* <- lang_en;; *);;

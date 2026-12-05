@@ -54,12 +54,12 @@ function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
 
 export function useDocumentIO(controller: EditorController, showToast: (message: string) => void): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
-  const [docName, setDocName] = useState(initialSample?.fileName ?? 'solar_system.gwf');
+  const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
   const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('utf-8');
-  const [selectedSampleId, setSelectedSampleId] = useState(initialSample?.id ?? 'solar_system');
+  const [selectedSampleId, setSelectedSampleId] = useState(initialSample?.id ?? 'kr_variant_100_gwf');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Auto-open the canonical Solar System sample on startup so the canvas starts with valid OSTIS 0.10 SCg.
+  // Auto-open the default sample on startup so the canvas starts with valid OSTIS 0.10 SCg.
   useEffect(() => {
     const sample = BUILTIN_SAMPLES[0];
     if (sample === undefined) return;

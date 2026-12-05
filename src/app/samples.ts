@@ -1,8 +1,9 @@
-import solarSystemUrl from './samples/solar_system.gwf?url';
-import subjectDomainUrl from './samples/subject_domain_astronomy.scs?url';
-import universityBsuirUrl from './samples/university_bsuir.scs?url';
-import searchTemplateUrl from './samples/search_template.scs?url';
-import scgAlphabetUrl from './samples/scg_alphabet_010.gwf?url';
+import infosecKbUrl from './samples/infosec_kb.scs?url';
+import infosecSetOntoUrl from './samples/infosec_set_theoretic_ontology.gwf?url';
+import infosecStructSpecUrl from './samples/infosec_structural_specification.gwf?url';
+import infosecTemplatesUrl from './samples/infosec_templates.scs?url';
+import krVariant100GwfUrl from './samples/kr_variant_100.gwf?url';
+import krVariant100ScsUrl from './samples/kr_variant_100.scs?url';
 
 export interface BuiltinSample {
   readonly id: string;
@@ -14,39 +15,46 @@ export interface BuiltinSample {
 
 export const BUILTIN_SAMPLES: readonly BuiltinSample[] = [
   {
-    id: 'solar_system',
-    label: 'Солнечная система (OSTIS 0.10)',
-    fileName: 'solar_system.gwf',
+    id: 'kr_variant_100_gwf',
+    label: 'КР МОИС · Вариант 100 (GWF, эталон SCg)',
+    fileName: 'kr_variant_100.gwf',
     format: 'gwf',
-    url: solarSystemUrl,
+    url: krVariant100GwfUrl,
   },
   {
-    id: 'subject_domain',
-    label: 'Предметная область (SCs → SCg)',
-    fileName: 'subject_domain_astronomy.scs',
+    id: 'kr_variant_100_scs',
+    label: 'КР МОИС · Вариант 100 (SCs → авто-SCg)',
+    fileName: 'kr_variant_100.scs',
     format: 'scs',
-    url: subjectDomainUrl,
+    url: krVariant100ScsUrl,
   },
   {
-    id: 'university_bsuir',
-    label: 'Университет БГУИР (SCs → SCg)',
-    fileName: 'university_bsuir.scs',
-    format: 'scs',
-    url: universityBsuirUrl,
-  },
-  {
-    id: 'search_template',
-    label: 'Поисковый шаблон (ScTemplate)',
-    fileName: 'search_template.scs',
-    format: 'scs',
-    url: searchTemplateUrl,
-  },
-  {
-    id: 'scg_alphabet',
-    label: 'Алфавит SCg (OSTIS 0.10)',
-    fileName: 'scg_alphabet_010.gwf',
+    id: 'infosec_structural_specification',
+    label: 'ИБ · Структурная спецификация (GWF)',
+    fileName: 'infosec_structural_specification.gwf',
     format: 'gwf',
-    url: scgAlphabetUrl,
+    url: infosecStructSpecUrl,
+  },
+  {
+    id: 'infosec_set_theoretic_ontology',
+    label: 'ИБ · Теоретико-множественная онтология (GWF)',
+    fileName: 'infosec_set_theoretic_ontology.gwf',
+    format: 'gwf',
+    url: infosecSetOntoUrl,
+  },
+  {
+    id: 'infosec_kb',
+    label: 'ИБ · База знаний (SCs → авто-SCg)',
+    fileName: 'infosec_kb.scs',
+    format: 'scs',
+    url: infosecKbUrl,
+  },
+  {
+    id: 'infosec_templates',
+    label: 'ИБ · Поисковые шаблоны (SCs → авто-SCg)',
+    fileName: 'infosec_templates.scs',
+    format: 'scs',
+    url: infosecTemplatesUrl,
   },
 ];
 

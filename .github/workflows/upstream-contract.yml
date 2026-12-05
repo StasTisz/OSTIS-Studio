@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'phase/**'
     paths:
       - 'src/core/**'
       - 'src/serialization/**'
