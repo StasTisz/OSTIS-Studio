@@ -7,7 +7,7 @@
 
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
-import { SC_TYPE_NODE, ScType, isMembershipArcScType, type ScNodeSemantic } from '../../core/types.ts';
+import { SC_TYPE_NODE, ScType, isMembershipArcScType } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
@@ -42,6 +42,7 @@ class IrDocumentBuilder {
   private readonly warnings: string[] = [];
   private readonly contourIdByIrId = new Map<string, string>();
   private readonly sharedNodes = new Map<string, ScgNode>();
+  private readonly canonicalNodes = new Map<string, ScgNode>();
   private readonly sharedLinks = new Map<string, ScgNode>();
   private readonly pairIdByIrId = new Map<string, string>();
   private readonly attrCounts = new Map<string, number>();
@@ -165,41 +166,26 @@ class IrDocumentBuilder {
 
   /* ---------------------------------------------------------------- nodes */
 
-  private semanticToScType(constancy: 'const' | 'var', semantic: ScNodeSemantic): number {
-    const constBit = constancy === 'const' ? ScType.Const.value : ScType.Var.value;
-    switch (semantic) {
-      case 'general':
-        return SC_TYPE_NODE | constBit;
-      case 'tuple':
-        return ScType.NodeTuple.value | constBit;
-      case 'structure':
-        return ScType.NodeStructure.value | constBit;
-      case 'role':
-        return ScType.NodeRole.value | constBit;
-      case 'non_role':
-        return ScType.NodeNonRole.value | constBit;
-      case 'class':
-        return ScType.NodeClass.value | constBit;
-      case 'superclass':
-        return ScType.NodeSuperclass.value | constBit;
-      case 'material':
-        return ScType.NodeMaterial.value | constBit;
+  private nodeTypeForSymbol(scopeIrId: string, name: string): { scType: number; inferredScType?: number } {
+    const constBit = isScsIdtfConst(name) ? ScType.Const.value : ScType.Var.value;
+    const declared = this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ?? this.ir.declaredTypesAny.get(name);
+    if (declared !== undefined) {
+      return { scType: declared | constBit };
     }
-  }
 
-  private nodeTypeForSymbol(scopeIrId: string, name: string): number {
-    const struct: ScNodeSemantic =
-      this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ??
-      this.ir.declaredTypesAny.get(name) ??
-      (name.startsWith('nrel_') || name.startsWith('_nrel_')
-        ? 'non_role'
+    const baseType = SC_TYPE_NODE | constBit;
+    const inferredBit =
+      name.startsWith('nrel_') || name.startsWith('_nrel_')
+        ? ScType.NodeNonRole.value
         : name.startsWith('rrel_') || name.startsWith('_rrel_')
-          ? 'role'
+          ? ScType.NodeRole.value
           : name.startsWith('concept_') || name.startsWith('_concept_')
-            ? 'class'
-            : 'general');
-    const constancy = isScsIdtfConst(name) ? 'const' : 'var';
-    return this.semanticToScType(constancy, struct);
+            ? ScType.NodeClass.value
+            : undefined;
+    if (inferredBit === undefined) {
+      return { scType: baseType };
+    }
+    return { scType: baseType, inferredScType: inferredBit | constBit };
   }
 
   private getOrCreateSymbolNode(scopeIrId: string, name: string, forceFresh = false): ScgNode {
@@ -208,21 +194,43 @@ class IrDocumentBuilder {
       const existing = this.sharedNodes.get(key);
       if (existing !== undefined) return existing;
     }
+
+    const canonical = this.canonicalNodes.get(key);
     const linkInfo = this.ir.namedLinks.get(name);
-    const constancy =
-      linkInfo !== undefined ? (linkInfo.isVar ? 'var' : 'const') : isScsIdtfConst(name) ? 'const' : 'var';
-    const scType =
-      linkInfo !== undefined ? this.semanticToScType(constancy, 'general') : this.nodeTypeForSymbol(scopeIrId, name);
+    const declared = this.ir.declaredTypesByScope.get(key) ?? this.ir.declaredTypesAny.get(name);
+
+    let scType: number;
+    let inferredScType: number | undefined;
+    if (linkInfo !== undefined) {
+      const constBit = linkInfo.url || !linkInfo.isVar ? ScType.Const.value : ScType.Var.value;
+      const mergedLink = ScType.from(declared ?? ScType.NodeLink.value).combine(ScType.NodeLink);
+      if (declared !== undefined && mergedLink === null) {
+        this.warnings.push(
+          `Named link "${name}": declared type 0x${declared.toString(16)} is incompatible with sc-link`,
+        );
+      }
+      scType = (mergedLink ?? ScType.NodeLink).value | constBit;
+    } else {
+      const resolvedType = this.nodeTypeForSymbol(scopeIrId, name);
+      scType = resolvedType.scType;
+      inferredScType = resolvedType.inferredScType;
+    }
+
     const node = createNode(this.doc, {
       scType,
+      ...(inferredScType !== undefined ? { inferredScType } : {}),
+      ...(forceFresh && canonical !== undefined ? { visualAliasOfId: canonical.id } : {}),
       idtf: name,
       parentId: this.scopeOf(scopeIrId),
       ...(linkInfo !== undefined
         ? {
-            content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: linkInfo.data },
+            content: linkInfo.url
+              ? { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: linkInfo.data }
+              : { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: linkInfo.data },
           }
         : {}),
     });
+    if (canonical === undefined) this.canonicalNodes.set(key, node);
     if (!forceFresh) this.sharedNodes.set(key, node);
     return node;
   }
@@ -252,11 +260,14 @@ class IrDocumentBuilder {
       case 'link': {
         const existing = this.sharedLinks.get(ref.key);
         if (existing !== undefined) return existing.id;
-        const struct = this.ir.linkDeclaredStruct.get(ref.key) ?? 'general';
+        const baseLinkType = this.ir.linkDeclaredScType.get(ref.key) ?? ScType.NodeLink.value;
+        const constBit = ref.url || !ref.isVar ? ScType.Const.value : ScType.Var.value;
         const node = createNode(this.doc, {
-          scType: this.semanticToScType(ref.isVar ? 'var' : 'const', struct),
+          scType: baseLinkType | constBit,
           parentId: this.scopeOf(scopeIrId),
-          content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: ref.data },
+          content: ref.url
+            ? { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: ref.data }
+            : { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: ref.data },
         });
         this.sharedLinks.set(ref.key, node);
         return node.id;
@@ -313,11 +324,16 @@ class IrDocumentBuilder {
     }
   }
 
-  /** A standalone `name = [content];;` creates its link node even without any triple. */
+  /** A standalone `name = [content];;` or `sc_link_class -> [content];;` creates its link node even without triples. */
   private ensureStandaloneLinks(): void {
     for (const name of this.ir.namedLinks.keys()) {
       if (!this.sharedNodes.has(`${NO_PARENT}\0${name}`)) {
         this.getOrCreateSymbolNode(NO_PARENT, name, false);
+      }
+    }
+    for (const entry of this.ir.declaredInlineLinks) {
+      if (!this.sharedLinks.has(entry.ref.key)) {
+        this.resolveRef(entry.ref, entry.scopeIrId);
       }
     }
   }

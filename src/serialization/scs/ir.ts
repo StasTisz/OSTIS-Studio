@@ -3,8 +3,6 @@
  * (`builder.ts`): what the text says, before any decision about SCg elements is taken.
  */
 
-import type { ScNodeSemantic } from '../../core/types.ts';
-
 /** A reference to a node, anonymous node, sc-link, contour or pair that a sentence mentions. */
 export type IrRef =
   | { readonly kind: 'symbol'; readonly name: string }
@@ -59,11 +57,16 @@ export interface ScsIr {
   readonly namedContoursAny: ReadonlyMap<string, string>;
   /** `name = [content];;` assignments. */
   readonly namedLinks: ReadonlyMap<string, IrNamedLink>;
-  /** Node type declared for a name, per scope and globally (first declaration wins). */
-  readonly declaredTypesByScope: ReadonlyMap<string, ScNodeSemantic>;
-  readonly declaredTypesAny: ReadonlyMap<string, ScNodeSemantic>;
+  /** Explicit node `ScType` bitmask (without constancy) declared for a name, per scope and globally. */
+  readonly declaredTypesByScope: ReadonlyMap<string, number>;
+  readonly declaredTypesAny: ReadonlyMap<string, number>;
   readonly declaredNamesInScope: ReadonlyMap<string, ReadonlySet<string>>;
-  /** sc-link key → node type declared for that link (`sc_link_class -> [..]`). */
-  readonly linkDeclaredStruct: ReadonlyMap<string, ScNodeSemantic>;
+  /** Inline sc-link key → combined `ScType` bitmask declared for that link (`sc_link_class -> [..]`). */
+  readonly linkDeclaredScType: ReadonlyMap<string, number>;
+  /** Standalone inline link refs seen in pure type declarations (`sc_link_class -> [..]`). */
+  readonly declaredInlineLinks: readonly {
+    readonly scopeIrId: string;
+    readonly ref: Extract<IrRef, { kind: 'link' }>;
+  }[];
   readonly warnings: readonly string[];
 }

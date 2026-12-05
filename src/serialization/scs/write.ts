@@ -91,9 +91,9 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
         const { literal, warning } = formatScsContent(node.element.content, node.constancy);
         if (warning !== undefined) warnings.push(warning);
         lines.push(`${pad}${node.scsId} = ${literal};;`);
-        if (node.keynode === 'sc_node_class') {
+        if (node.keynode === 'sc_link_class' || node.keynode === 'sc_node_class') {
           emitTypeDecl(scopeId, node.scsId, 'sc_link_class', pad, lines);
-        } else if (node.keynode !== 'sc_node') {
+        } else if (node.keynode !== 'sc_link' && node.keynode !== 'sc_node') {
           warnings.push(
             `Node "${node.element.id}": sc-link cannot also have node type "${node.keynode}" in sc-machine 0.10; exported as sc-link`,
           );

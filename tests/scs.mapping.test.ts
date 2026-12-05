@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../src/core/types.ts';
 import {
+  SC_TYPE_TO_SCS_CONNECTOR,
   SCS_CONNECTOR_BY_PAIR,
   SCS_RESERVED_KEYNODES,
   SCS_VALID_CONNECTORS,
@@ -13,9 +14,10 @@ import {
   mapPairToScs,
 } from '../src/serialization/scs/mapping.ts';
 
-test('every canonical 0.10 pair type maps to a connector that scs.g4 actually allows', () => {
+test('every canonical 0.10 pair type and all 54 connector bitmasks map cleanly to scs.g4', () => {
   assert.equal(CANONICAL_PAIR_TYPES_010.length, 25);
-  assert.equal(SCS_CONNECTOR_BY_PAIR.size, 25);
+  assert.equal(SC_TYPE_TO_SCS_CONNECTOR.size, 54);
+  assert.equal(SCS_CONNECTOR_BY_PAIR.size, 54);
   for (const scType of CANONICAL_PAIR_TYPES_010) {
     const mapping = mapPairToScs(scType);
     assert.ok(
@@ -23,6 +25,10 @@ test('every canonical 0.10 pair type maps to a connector that scs.g4 actually al
       `0x${scType.toString(16)} → "${mapping.connector}" is not in scs.g4`,
     );
     assert.equal(mapping.warning, undefined);
+  }
+  for (const [scType, connector] of SC_TYPE_TO_SCS_CONNECTOR) {
+    assert.ok(SCS_VALID_CONNECTORS.has(connector));
+    assert.equal(mapPairToScs(scType).connector, connector);
   }
 });
 
@@ -47,6 +53,8 @@ test('every node type (including legacy material) maps to a reserved keynode; on
   }
   const warned = allNodeTypes.filter((scType) => mapNodeToScs(scType).warning !== undefined);
   assert.deepEqual(warned, [ScType.Node.value]);
+  assert.equal(mapNodeToScs(ScType.ConstNodeLink.value).keynode, 'sc_link');
+  assert.equal(mapNodeToScs(ScType.ConstNodeLinkClass.value).keynode, 'sc_link_class');
 });
 
 test('constness is preserved from ScType bits', () => {
@@ -159,6 +167,18 @@ test('content formatting: prefix by constancy, warning for binary, error for emp
   // The mapping layer never normalises base64: the GWF reader already strips whitespace,
   // so the data is emitted verbatim here.
   assert.equal(formatScsContent(data('a\nb'), 'var').literal, '_[a\nb]');
+
+  const urlConst = formatScsContent(
+    { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net/doc' },
+    'const',
+  );
+  assert.deepEqual(urlConst, { literal: '"https://ostis.net/doc"' });
+  const urlVar = formatScsContent(
+    { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net/doc' },
+    'var',
+  );
+  assert.equal(urlVar.literal, '"https://ostis.net/doc"');
+  assert.match(urlVar.warning ?? '', /URL sc-link literals/);
 
   assert.throws(
     () => formatScsContent({ kind: 'empty', mimeType: '', fileName: '', visible: true, data: '' }, 'const'),

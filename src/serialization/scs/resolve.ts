@@ -117,6 +117,20 @@ function createEmptyScopePlan(): MutableScopePlan {
   return { nodeIds: [], contourIds: [], pairsBeforeContours: [], pairsAfterContours: [] };
 }
 
+/** Resolves a node through any `visualAliasOfId` chain back to its canonical semantic node (cycle-safe). */
+function canonicalNodeIdOf(doc: ScgDocument, id: string): string {
+  const seen = new Set<string>([id]);
+  let current = id;
+  for (;;) {
+    const el = doc.elements.get(current);
+    if (el?.kind !== 'node' || el.visualAliasOfId === undefined) return current;
+    const next = doc.elements.get(el.visualAliasOfId);
+    if (next?.kind !== 'node' || seen.has(next.id)) return current;
+    seen.add(next.id);
+    current = next.id;
+  }
+}
+
 function resolveScopes(
   doc: ScgDocument,
   warnings: string[],
@@ -184,6 +198,7 @@ function resolveNodesAndContours(
 } {
   const usedIds = new Set<string>();
   for (const element of doc.elements.values()) {
+    if (element.kind === 'node' && canonicalNodeIdOf(doc, element.id) !== element.id) continue;
     if (
       (element.kind === 'node' || element.kind === 'contour') &&
       isValidScsSystemIdtf(element.idtf) &&
@@ -224,6 +239,7 @@ function resolveNodesAndContours(
     const plan = scopePlans.get(scopeId);
 
     if (element.kind === 'node') {
+      if (canonicalNodeIdOf(doc, element.id) !== element.id) continue;
       const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
 
@@ -316,8 +332,9 @@ function resolvePairs(
     if (element === undefined) return undefined;
     if (element.kind === 'bus') {
       const owner = doc.elements.get(element.ownerId);
-      return owner?.kind === 'node' ? owner.id : undefined;
+      return owner?.kind === 'node' ? canonicalNodeIdOf(doc, owner.id) : undefined;
     }
+    if (element.kind === 'node') return canonicalNodeIdOf(doc, element.id);
     return element.id;
   };
 
