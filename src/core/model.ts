@@ -29,8 +29,10 @@ export interface ScgText {
 interface ScgObjectBase {
   /** Unique within a document. "0" is reserved and means "no object". */
   id: string;
-  /** Identifier text (may be empty, e.g. for an anonymous link). */
-  idtf: string;
+  /** OSTIS 0.10 system identifier (`ID_SYSTEM`: `[a-zA-Z0-9_.]*`), empty string if anonymous. */
+  systemIdtf: string;
+  /** Multilingual `nrel_main_idtf` labels keyed by language system id (e.g. `lang_ru`, `lang_en`). */
+  mainIdtfs: Record<string, string>;
   /** Id of the contour that contains the object, or "0" at the top level. */
   parentId: string;
   /** RGB colour of the shape, 0xRRGGBB. */
@@ -124,3 +126,66 @@ export interface ScgDocument {
 }
 
 export type GwfVersion = '1.6' | '2.0';
+
+/**
+ * True when `idtf` can be a system identifier in SCs 0.10: the `ID_SYSTEM` alphabet is
+ * `[a-zA-Z0-9_.]` only, and the reserved spellings (`...`, `_...`, dot-only, underscore
+ * without a name) are excluded.
+ */
+export function isValidSystemIdtf(idtf: string): boolean {
+  return (
+    idtf.length > 0 &&
+    /^[a-zA-Z0-9_.]+$/.test(idtf) &&
+    idtf !== '...' &&
+    idtf !== '_...' &&
+    !/^\.+$/.test(idtf) &&
+    !/^\.*_$/.test(idtf)
+  );
+}
+
+/**
+ * Whether a system identifier denotes a `const` element — exactly
+ * `TypeResolver::IsConst` from sc-machine: skip the leading dots, then the identifier is
+ * `var` iff the first remaining character is `_`.
+ */
+export function isSystemIdtfConst(idtf: string): boolean {
+  let i = 0;
+  while (i < idtf.length - 1 && idtf[i] === '.') i++;
+  return idtf[i] !== '_';
+}
+
+/**
+ * Human-readable display label for an SCg element: prefers `mainIdtfs[preferredLang]`,
+ * then `lang_ru`, `lang_en`, other language keys sorted alphabetically, and finally `systemIdtf`.
+ */
+export function getDisplayIdtf(el: Pick<ScgObjectBase, 'systemIdtf' | 'mainIdtfs'>, preferredLang = 'lang_ru'): string {
+  const preferred = Object.hasOwn(el.mainIdtfs, preferredLang) ? el.mainIdtfs[preferredLang] : undefined;
+  if (preferred !== undefined && preferred.length > 0) return preferred;
+
+  for (const fallbackLang of ['lang_ru', 'lang_en']) {
+    if (fallbackLang === preferredLang) continue;
+    const candidate = Object.hasOwn(el.mainIdtfs, fallbackLang) ? el.mainIdtfs[fallbackLang] : undefined;
+    if (candidate !== undefined && candidate.length > 0) return candidate;
+  }
+
+  const otherLangs = Object.keys(el.mainIdtfs)
+    .filter((k) => k !== preferredLang && k !== 'lang_ru' && k !== 'lang_en')
+    .sort((a, b) => a.localeCompare(b));
+  for (const lang of otherLangs) {
+    const candidate = el.mainIdtfs[lang];
+    if (candidate !== undefined && candidate.length > 0) return candidate;
+  }
+
+  return el.systemIdtf;
+}
+
+/**
+ * Splits a legacy single-string identifier (GWF `idtf` or quick-edit input) into
+ * OSTIS 0.10 `systemIdtf` vs `mainIdtfs` (`lang_ru` for Cyrillic, `lang_en` otherwise).
+ */
+export function classifyLegacyIdtf(raw: string): { systemIdtf: string; mainIdtfs: Record<string, string> } {
+  if (raw === '') return { systemIdtf: '', mainIdtfs: {} };
+  if (isValidSystemIdtf(raw)) return { systemIdtf: raw, mainIdtfs: {} };
+  if (/[\u0400-\u04FF]/.test(raw)) return { systemIdtf: '', mainIdtfs: { lang_ru: raw } };
+  return { systemIdtf: '', mainIdtfs: { lang_en: raw } };
+}

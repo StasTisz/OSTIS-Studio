@@ -1,13 +1,14 @@
 import { addElement, createDocument } from '../../core/document.ts';
-import type {
-  GwfVersion,
-  Point,
-  ScgBus,
-  ScgContour,
-  ScgDocument,
-  ScgNode,
-  ScgPair,
-  ScgText,
+import {
+  classifyLegacyIdtf,
+  type GwfVersion,
+  type Point,
+  type ScgBus,
+  type ScgContour,
+  type ScgDocument,
+  type ScgNode,
+  type ScgPair,
+  type ScgText,
 } from '../../core/model.ts';
 import { gwfNodeTypeToScType, gwfPairTypeToScType } from './types.ts';
 import { decodeXmlBytes } from '../text/encoding.ts';
@@ -156,10 +157,14 @@ function readText(element: XmlElement): ScgText {
   return text;
 }
 
-function readObjectBase(element: XmlElement): Pick<ScgNode, 'id' | 'idtf' | 'parentId' | 'shapeColor' | 'text'> {
+function readObjectBase(
+  element: XmlElement,
+): Pick<ScgNode, 'id' | 'systemIdtf' | 'mainIdtfs' | 'parentId' | 'shapeColor' | 'text'> {
+  const classified = classifyLegacyIdtf(requireAttr(element, 'idtf'));
   return {
     id: requireAttr(element, 'id'),
-    idtf: requireAttr(element, 'idtf'),
+    systemIdtf: classified.systemIdtf,
+    mainIdtfs: classified.mainIdtfs,
     parentId: requireAttr(element, 'parent'),
     shapeColor: numberAttr(element, 'shapeColor') ?? 0,
     text: readText(element),

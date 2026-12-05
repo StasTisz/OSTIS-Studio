@@ -35,7 +35,11 @@ test('layoutScgDocument places nested contours, non-overlapping nodes, parallel 
         const contour = document.elements.get(el.parentId);
         assert.equal(contour?.kind, 'contour');
         if (contour?.kind === 'contour') {
-          assert.equal(pointInPolygon(contour.points, el.pos), true, `node ${el.idtf} must lie inside its contour`);
+          assert.equal(
+            pointInPolygon(contour.points, el.pos),
+            true,
+            `node ${el.systemIdtf} must lie inside its contour`,
+          );
         }
       }
     } else if (el.kind === 'pair') {
@@ -46,8 +50,8 @@ test('layoutScgDocument places nested contours, non-overlapping nodes, parallel 
   }
 
   // Parallel pairs between `a` and `b` must have distinct bend points.
-  const nodeA = [...document.elements.values()].find((e) => e.kind === 'node' && e.idtf === 'a');
-  const nodeB = [...document.elements.values()].find((e) => e.kind === 'node' && e.idtf === 'b');
+  const nodeA = [...document.elements.values()].find((e) => e.kind === 'node' && e.systemIdtf === 'a');
+  const nodeB = [...document.elements.values()].find((e) => e.kind === 'node' && e.systemIdtf === 'b');
   const abPairs = [...document.elements.values()].filter(
     (e) => e.kind === 'pair' && e.beginId === nodeA?.id && e.endId === nodeB?.id,
   );
@@ -62,7 +66,7 @@ test('layoutScgDocument places nested contours, non-overlapping nodes, parallel 
 test('ApplyLayoutCommand executes, updates coordinates, undoes to exact original snapshot, and redoes cleanly', () => {
   const doc = createDocument();
   const c = createContour(doc, {
-    idtf: 'c1',
+    systemIdtf: 'c1',
     points: [
       { x: 0, y: 0 },
       { x: 50, y: 0 },
@@ -70,8 +74,18 @@ test('ApplyLayoutCommand executes, updates coordinates, undoes to exact original
       { x: 0, y: 50 },
     ],
   });
-  const n1 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'A', pos: { x: 10, y: 10 }, parentId: c.id });
-  const n2 = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'B', pos: { x: 10, y: 10 }, parentId: c.id });
+  const n1 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'A',
+    pos: { x: 10, y: 10 },
+    parentId: c.id,
+  });
+  const n2 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'B',
+    pos: { x: 10, y: 10 },
+    parentId: c.id,
+  });
   const pair = createPair(doc, {
     scType: ScType.ConstPermPosArc.value,
     beginId: n1.id,

@@ -92,7 +92,8 @@ test('skips unknown elements with a warning and without failing', () => {
 test('reads windows-1251 files and records the charset', () => {
   const { document } = readGwf(gwf(NODE().replace('idtf="a"', 'idtf="проверка"'), WINDOWS_1251));
   assert.equal(document.encoding, 'windows-1251');
-  assert.equal(byKind(document, 'node')[0]?.idtf, 'проверка');
+  assert.equal(byKind(document, 'node')[0]?.mainIdtfs['lang_ru'], 'проверка');
+  assert.equal(byKind(document, 'node')[0]?.systemIdtf, '');
 });
 
 test('reads files without an XML declaration as UTF-8', () => {

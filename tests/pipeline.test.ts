@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MoveElementCommand, AddElementCommand, SetIdtfCommand, buildNode, buildPair } from '../src/core/commands.ts';
+import {
+  AddElementCommand,
+  MoveElementCommand,
+  SetMainIdtfCommand,
+  buildNode,
+  buildPair,
+} from '../src/core/commands.ts';
 import { validateDocument } from '../src/core/document.ts';
 import { CommandHistory, cloneElement } from '../src/core/history.ts';
-import type { ScgElement } from '../src/core/model.ts';
+import { getDisplayIdtf, type ScgElement } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { writeGwf } from '../src/serialization/gwf/write.ts';
@@ -27,7 +33,7 @@ test('full headless pipeline: GWF → edits with undo/redo → SCs + GWF round-t
 
   const jupiter = buildNode(document, {
     scType: ScType.ConstNodeSuperclass.value,
-    idtf: 'Юпитер',
+    mainIdtfs: { lang_ru: 'Юпитер' },
     pos: { x: 400, y: 250 },
   });
   history.execute(new AddElementCommand(jupiter, 'Add Jupiter'));
@@ -41,18 +47,20 @@ test('full headless pipeline: GWF → edits with undo/redo → SCs + GWF round-t
 
   history.execute(new MoveElementCommand(jupiter.id, 10, -5, 'drag-1'));
   history.execute(new MoveElementCommand(jupiter.id, 15, 20, 'drag-1'));
-  history.execute(new SetIdtfCommand(jupiter.id, 'Юпитер (планета)'));
+  history.execute(new SetMainIdtfCommand(jupiter.id, 'lang_ru', 'Юпитер (планета)'));
 
   assert.deepEqual(validateDocument(document), []);
 
   const scsAfterEdit = writeScs(document);
   assertValidScs(scsAfterEdit.text);
   assert.deepEqual(scsAfterEdit.warnings, []);
-  assert.ok(scsAfterEdit.text.includes('nrel_main_idtf: [Юпитер (планета)];;'));
+  assert.ok(scsAfterEdit.text.includes('nrel_main_idtf: [Юпитер (планета)] (* <- lang_ru;; *);;'));
   assert.equal((scsAfterEdit.text.match(/ -> /g) ?? []).length, 9);
 
   const reloaded = readGwf(writeGwf(document)).document;
-  assert.equal(reloaded.elements.get(jupiter.id)?.idtf, 'Юпитер (планета)');
+  const reloadedJupiter = reloaded.elements.get(jupiter.id);
+  assert.ok(reloadedJupiter);
+  assert.equal(getDisplayIdtf(reloadedJupiter), 'Юпитер (планета)');
   assert.equal(reloaded.elements.get(arc.id)?.kind, 'pair');
   assert.deepEqual(validateDocument(reloaded), []);
 
@@ -69,10 +77,10 @@ test('full headless pipeline: GWF → edits with undo/redo → SCs + GWF round-t
   while (history.canRedo()) {
     assert.equal(history.redo(), true);
   }
-  assert.equal(document.elements.get(jupiter.id)?.idtf, 'Юпитер (планета)');
+  assert.equal(document.elements.get(jupiter.id)?.mainIdtfs['lang_ru'], 'Юпитер (планета)');
   assert.deepEqual(document.elements.get(jupiter.id)?.kind === 'node' ? document.elements.get(jupiter.id) : null, {
     ...jupiter,
-    idtf: 'Юпитер (планета)',
+    mainIdtfs: { lang_ru: 'Юпитер (планета)' },
     pos: { x: 425, y: 265 },
   });
   assert.equal((writeScs(document).text.match(/ -> /g) ?? []).length, 9);

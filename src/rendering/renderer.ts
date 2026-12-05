@@ -4,7 +4,14 @@
  */
 
 import { NO_PARENT } from '../core/document.ts';
-import type { Point, ScgContour, ScgDocument, ScgElement, ScgPair } from '../core/model.ts';
+import {
+  getDisplayIdtf,
+  type Point,
+  type ScgContour,
+  type ScgDocument,
+  type ScgElement,
+  type ScgPair,
+} from '../core/model.ts';
 import { isVarNodeScType } from '../core/types.ts';
 import {
   DARK_THEME,
@@ -342,9 +349,10 @@ export function renderScene(
 
   // 5. Identifier labels on top of shapes so they stay readable.
   for (const el of doc.elements.values()) {
-    if (el.idtf.length === 0) continue;
+    const label = getDisplayIdtf(el);
+    if (label.length === 0) continue;
     const anchor = labelAnchorForElement(el, geometry);
-    if (anchor !== null) drawLabel(ctx, el.idtf, anchor, theme, el.text);
+    if (anchor !== null) drawLabel(ctx, label, anchor, theme, el.text);
   }
 
   // 6. Selected element handles and live drawing/snapping previews.

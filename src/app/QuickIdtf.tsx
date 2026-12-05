@@ -1,10 +1,12 @@
 /*
- * In-place identifier popover: rename a node or contour right beside it. Submits a single
- * `SetIdtfCommand`; Escape cancels without touching history.
+ * In-place identifier popover: rename a node or contour right beside it. Classifies
+ * legacy/quick input into `systemIdtf` vs `mainIdtfs` (`lang_ru`/`lang_en`); Escape cancels.
  */
 
 import { useEffect, useRef } from 'react';
-import { SetIdtfCommand } from '../core/commands.ts';
+import { SetMainIdtfCommand, SetSystemIdtfCommand } from '../core/commands.ts';
+import { CompositeCommand, type ScgCommand } from '../core/history.ts';
+import { classifyLegacyIdtf, getDisplayIdtf, type ScgElement } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 
 export interface QuickIdtfState {
@@ -19,6 +21,21 @@ interface QuickIdtfProps {
   readonly state: QuickIdtfState;
   readonly onValueChange: (value: string) => void;
   readonly onClose: () => void;
+}
+
+function displayedLangKey(el: Pick<ScgElement, 'mainIdtfs'>): string | undefined {
+  for (const fallback of ['lang_ru', 'lang_en']) {
+    const val = Object.hasOwn(el.mainIdtfs, fallback) ? el.mainIdtfs[fallback] : undefined;
+    if (val !== undefined && val.length > 0) return fallback;
+  }
+  const others = Object.keys(el.mainIdtfs)
+    .filter((k) => k !== 'lang_ru' && k !== 'lang_en')
+    .sort((a, b) => a.localeCompare(b));
+  for (const lang of others) {
+    const val = el.mainIdtfs[lang];
+    if (val !== undefined && val.length > 0) return lang;
+  }
+  return undefined;
 }
 
 export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickIdtfProps) {
@@ -41,8 +58,33 @@ export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickId
       onSubmit={(e) => {
         e.preventDefault();
         const current = controller.getDocument().elements.get(state.elementId);
-        if (current !== undefined && current.idtf !== state.value) {
-          controller.executeCommand(new SetIdtfCommand(state.elementId, state.value));
+        if (current !== undefined && getDisplayIdtf(current) !== state.value) {
+          const activeLang = displayedLangKey(current);
+          const cmds: ScgCommand[] = [];
+          if (state.value === '') {
+            cmds.push(
+              activeLang !== undefined
+                ? new SetMainIdtfCommand(current.id, activeLang, '')
+                : new SetSystemIdtfCommand(current.id, ''),
+            );
+          } else {
+            const classified = classifyLegacyIdtf(state.value);
+            if (classified.systemIdtf !== '') {
+              if (activeLang !== undefined) cmds.push(new SetMainIdtfCommand(current.id, activeLang, ''));
+              cmds.push(new SetSystemIdtfCommand(current.id, classified.systemIdtf));
+            } else {
+              const entry = Object.entries(classified.mainIdtfs)[0];
+              if (entry !== undefined) {
+                const [targetLang, targetText] = entry;
+                if (activeLang !== undefined && activeLang !== targetLang) {
+                  cmds.push(new SetMainIdtfCommand(current.id, activeLang, ''));
+                }
+                cmds.push(new SetMainIdtfCommand(current.id, targetLang, targetText));
+              }
+            }
+          }
+          if (cmds.length === 1) controller.executeCommand(cmds[0]!);
+          else if (cmds.length > 1) controller.executeCommand(new CompositeCommand('Rename element', cmds));
         }
         onClose();
       }}

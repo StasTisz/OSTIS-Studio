@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { byKind, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import type { ScgDocument } from '../src/core/model.ts';
+import { getDisplayIdtf, type ScgDocument } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 import { UTF_8, WINDOWS_1251, byteEncoding } from '../src/serialization/text/encoding.ts';
 import { GwfError, readGwf } from '../src/serialization/gwf/read.ts';
@@ -70,9 +70,11 @@ test('a GWF 1.6 document keeps its legacy show_content marker, a 2.0 one does no
 test('text outside windows-1251 is stored as character references and restored on reading', () => {
   const document = createDocument();
   const idtf = '日本語 ✓ — «тест»';
-  createNode(document, { scType: ScType.ConstNode.value, idtf });
+  createNode(document, { scType: ScType.ConstNode.value, mainIdtfs: { lang_en: idtf } });
   const bytes = writeGwf(document, { encoding: 'windows-1251' });
-  assert.equal(byKind(readGwf(bytes).document, 'node')[0]?.idtf, idtf);
+  const node = byKind(readGwf(bytes).document, 'node')[0];
+  assert.ok(node);
+  assert.equal(getDisplayIdtf(node), idtf);
   // Numeric references are what Qt's writer emits too, so the file stays valid for KBE.
   assert.match(WINDOWS_1251.decode(bytes), /idtf="&#26085;&#26412;&#35486; &#10003; — «тест»"/);
 });
@@ -131,8 +133,16 @@ test('content that windows-1251 cannot hold is refused in that charset instead o
 
 test('a new document with every kind of object reads back unchanged', () => {
   const document = createDocument();
-  const a = createNode(document, { scType: ScType.ConstNodeClass.value, idtf: 'множество', pos: { x: 0, y: 0 } });
-  const b = createNode(document, { scType: ScType.ConstNodeSuperclass.value, idtf: 'точка', pos: { x: 120, y: 60 } });
+  const a = createNode(document, {
+    scType: ScType.ConstNodeClass.value,
+    mainIdtfs: { lang_ru: 'множество' },
+    pos: { x: 0, y: 0 },
+  });
+  const b = createNode(document, {
+    scType: ScType.ConstNodeSuperclass.value,
+    mainIdtfs: { lang_ru: 'точка' },
+    pos: { x: 120, y: 60 },
+  });
   const bus = createBus(document, {
     ownerId: a.id,
     points: [

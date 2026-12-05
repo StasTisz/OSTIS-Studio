@@ -1,14 +1,15 @@
-import type {
-  ScgDocument,
-  ScgElement,
-  Point,
-  ScgBus,
-  ScgContour,
-  ScgNode,
-  ScgPair,
-  GwfVersion,
-  ByteEncodingName,
-  ScgText,
+import {
+  getDisplayIdtf,
+  type ScgDocument,
+  type ScgElement,
+  type Point,
+  type ScgBus,
+  type ScgContour,
+  type ScgNode,
+  type ScgPair,
+  type GwfVersion,
+  type ByteEncodingName,
+  type ScgText,
 } from '../../core/model.ts';
 import { isGwfArcScType, scTypeToGwfNodeType, scTypeToGwfPairType } from './types.ts';
 import { byteEncoding, type ByteEncoding } from '../text/encoding.ts';
@@ -128,7 +129,7 @@ function extraAttrs(extra: Record<string, string> | undefined, prefix = ''): Att
 function objectAttrs(element: ScgElement, type: string): Attrs {
   return [
     ['type', type],
-    ['idtf', element.idtf],
+    ['idtf', getDisplayIdtf(element)],
     ['shapeColor', num(element.shapeColor, element)],
     ['id', element.id],
     ['parent', element.parentId],

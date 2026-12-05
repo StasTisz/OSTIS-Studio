@@ -29,8 +29,8 @@ test('lossless round-trip of all 105 active connectors from scs.g4 (54 unique Sc
     assert.equal(pair.scType, spec.scType, `Bitmask mismatch for "${connector}"`);
 
     const nodes = byKind(parsed.document, 'node');
-    const leftNode = nodes.find((n) => n.idtf.startsWith('left_'));
-    const rightNode = nodes.find((n) => n.idtf.startsWith('right_'));
+    const leftNode = nodes.find((n) => n.systemIdtf.startsWith('left_'));
+    const rightNode = nodes.find((n) => n.systemIdtf.startsWith('right_'));
     assert.ok(leftNode && rightNode);
     if (spec.reversed) {
       assert.equal(pair.beginId, rightNode.id, `Reversed "${connector}" beginId`);
@@ -98,7 +98,7 @@ test('sc_link, sc_link_class, URL literals, and ScType.combine declaration mergi
   assert.match(parsed.warnings[1] ?? '', /conflicting type declarations/);
 
   const nodes = byKind(parsed.document, 'node');
-  const byIdtf = (idtf: string) => nodes.find((n) => n.idtf === idtf);
+  const byIdtf = (idtf: string) => nodes.find((n) => n.systemIdtf === idtf);
   assert.equal(byIdtf('empty_link')?.scType, ScType.ConstNodeLink.value);
   assert.equal(byIdtf('plain_link')?.scType, ScType.ConstNodeLink.value);
   assert.equal(byIdtf('class_link')?.scType, ScType.ConstNodeLinkClass.value);
@@ -135,12 +135,12 @@ test('visualAliasOfId merges visual clones in resolveDocumentForScs/writeScs wit
     b => nrel_rel: [Two] (* <- lang_ru;; *);;
   `;
   const parsed = readScs(scsSrc);
-  const langNodes = byKind(parsed.document, 'node').filter((n) => n.idtf === 'lang_ru');
+  const langNodes = byKind(parsed.document, 'node').filter((n) => n.systemIdtf === 'lang_ru');
   assert.equal(langNodes.length, 2);
   assert.equal(langNodes[0]?.visualAliasOfId, undefined);
   assert.equal(langNodes[1]?.visualAliasOfId, langNodes[0]?.id);
 
-  const nrelNodes = byKind(parsed.document, 'node').filter((n) => n.idtf === 'nrel_rel');
+  const nrelNodes = byKind(parsed.document, 'node').filter((n) => n.systemIdtf === 'nrel_rel');
   assert.equal(nrelNodes.length, 4);
   for (const clone of nrelNodes.slice(1)) {
     assert.equal(clone.visualAliasOfId, nrelNodes[0]?.id);
@@ -152,14 +152,14 @@ test('visualAliasOfId merges visual clones in resolveDocumentForScs/writeScs wit
 
   // 2. Manual SCg document with Cyrillic visualAliasOfId clone must not allocate phantom ..node_N
   const doc = createDocument();
-  const canonical = createNode(doc, { scType: ScType.ConstNodeClass.value, idtf: 'Самолёт' });
+  const canonical = createNode(doc, { scType: ScType.ConstNodeClass.value, mainIdtfs: { lang_ru: 'Самолёт' } });
   const clone = createNode(doc, {
     scType: ScType.ConstNodeClass.value,
-    idtf: 'Самолёт',
+    mainIdtfs: { lang_ru: 'Самолёт' },
     visualAliasOfId: canonical.id,
   });
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'boeing_1' });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'boeing_2' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'boeing_1' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'boeing_2' });
   createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: canonical.id, endId: a.id });
   createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: clone.id, endId: b.id });
 
@@ -168,9 +168,8 @@ test('visualAliasOfId merges visual clones in resolveDocumentForScs/writeScs wit
   assert.equal(resolvedManual.nodes.size, 3);
   const exportedManual = writeScs(doc);
   assertValidScs(exportedManual.text);
-  assert.equal((exportedManual.text.match(/nrel_main_idtf: \[Самолёт\]/g) ?? []).length, 1);
-  assert.ok(exportedManual.text.includes('..node_1 -> boeing_1;;'));
-  assert.ok(exportedManual.text.includes('..node_1 -> boeing_2;;'));
+  assert.equal((exportedManual.text.match(/nrel_main_idtf: \[Самолёт\] \(\* <- lang_ru;; \*\)/g) ?? []).length, 1);
+  assert.match(exportedManual.text, /\.\.node_1\n\s+-> boeing_1;\n\s+-> boeing_2;;/);
 });
 
 test('prefix heuristic sets inferredScType without mutating undeclared node.scType', () => {
@@ -178,9 +177,9 @@ test('prefix heuristic sets inferredScType without mutating undeclared node.scTy
   assert.deepEqual(warnings, []);
 
   const nodes = byKind(document, 'node');
-  const concept = nodes.find((n) => n.idtf === 'concept_animal');
-  const nrel = nodes.find((n) => n.idtf === 'nrel_sound');
-  const cat = nodes.find((n) => n.idtf === 'cat');
+  const concept = nodes.find((n) => n.systemIdtf === 'concept_animal');
+  const nrel = nodes.find((n) => n.systemIdtf === 'nrel_sound');
+  const cat = nodes.find((n) => n.systemIdtf === 'cat');
 
   assert.equal(concept?.scType, ScType.ConstNode.value);
   assert.equal(concept?.inferredScType, ScType.ConstNodeClass.value);

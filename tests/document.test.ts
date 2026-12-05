@@ -34,7 +34,11 @@ test('a new document is empty, GWF 2.0 in UTF-8', () => {
 
 test('new objects get counted-up ids and default style', () => {
   const document = createDocument();
-  const node = createNode(document, { scType: ScType.ConstNode.value, idtf: 'узел', pos: { x: 5, y: 7 } });
+  const node = createNode(document, {
+    scType: ScType.ConstNode.value,
+    mainIdtfs: { lang_ru: 'узел' },
+    pos: { x: 5, y: 7 },
+  });
   const bus = createBus(document, {
     ownerId: node.id,
     points: [
@@ -43,7 +47,7 @@ test('new objects get counted-up ids and default style', () => {
     ],
   });
   const pair = createPair(document, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: node.id });
-  const contour = createContour(document, { points: SQUARE, idtf: 'контур' });
+  const contour = createContour(document, { points: SQUARE, mainIdtfs: { lang_ru: 'контур' } });
   assert.deepEqual([node.id, bus.id, pair.id, contour.id], ['1', '2', '3', '4']);
   assert.equal(nextId(document), '5');
   assert.equal(getElement(document, '2'), bus);
@@ -51,7 +55,8 @@ test('new objects get counted-up ids and default style', () => {
   assert.deepEqual(node, {
     kind: 'node',
     id: '1',
-    idtf: 'узел',
+    systemIdtf: '',
+    mainIdtfs: { lang_ru: 'узел' },
     parentId: NO_PARENT,
     shapeColor: 0,
     text: { font: 'Arial', fontSize: 12 },

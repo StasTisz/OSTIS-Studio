@@ -8,11 +8,12 @@ import {
   RemoveElementCommand,
   ReversePairCommand,
   SetContentCommand,
-  SetIdtfCommand,
+  SetMainIdtfCommand,
   SetNodeTypeCommand,
   SetPairTypeCommand,
   SetParentCommand,
   SetPointsCommand,
+  SetSystemIdtfCommand,
   buildBus,
   buildContour,
   buildNode,
@@ -51,11 +52,11 @@ function snapshotDoc(doc: ScgDocument): { version: string; encoding: string; ele
 
 test('non-mutating builders create valid elements without touching the document', () => {
   const doc = createDocument();
-  const n1 = buildNode(doc, { scType: ScType.ConstNode.value, idtf: 'a', pos: { x: 10, y: 20 } });
+  const n1 = buildNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a', pos: { x: 10, y: 20 } });
   assert.equal(doc.elements.size, 0);
   assert.equal(n1.id, '1');
 
-  const n2 = buildNode(doc, { scType: ScType.VarNodeSuperclass.value, idtf: '_b' }, '42');
+  const n2 = buildNode(doc, { scType: ScType.VarNodeSuperclass.value, systemIdtf: '_b' }, '42');
   assert.equal(n2.id, '42');
 
   const pair = buildPair(doc, {
@@ -92,12 +93,12 @@ test('non-mutating builders create valid elements without touching the document'
   assert.equal(doc.elements.size, 0);
 });
 
-test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly', () => {
+test('all atomic commands execute, undo to exact snapshot, and redo cleanly', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', pos: { x: 100, y: 0 } });
-  const c = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'c', pos: { x: 200, y: 0 } });
-  const contour = createContour(doc, { points: SQUARE, idtf: 'box' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a', pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b', pos: { x: 100, y: 0 } });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c', pos: { x: 200, y: 0 } });
+  const contour = createContour(doc, { points: SQUARE, systemIdtf: 'box' });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -118,7 +119,7 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
   });
 
   const history = new CommandHistory(doc);
-  const extraNode = buildNode(doc, { scType: ScType.ConstNodeClass.value, idtf: 'extra' });
+  const extraNode = buildNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'extra' });
 
   const checkCycle = (run: () => void, verifyAfter: () => void): void => {
     const before = snapshotDoc(doc);
@@ -145,8 +146,12 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
     () => assert.deepEqual(a.pos, { x: 15, y: -5 }),
   );
   checkCycle(
-    () => history.execute(new SetIdtfCommand(a.id, 'alpha')),
-    () => assert.equal(a.idtf, 'alpha'),
+    () => history.execute(new SetSystemIdtfCommand(a.id, 'alpha')),
+    () => assert.equal(a.systemIdtf, 'alpha'),
+  );
+  checkCycle(
+    () => history.execute(new SetMainIdtfCommand(a.id, 'lang_ru', 'Альфа')),
+    () => assert.equal(a.mainIdtfs['lang_ru'], 'Альфа'),
   );
   checkCycle(
     () => history.execute(new SetNodeTypeCommand(a.id, ScType.VarNodeNonRole.value)),
@@ -208,7 +213,7 @@ test('all 11 atomic commands execute, undo to exact snapshot, and redo cleanly',
 
 test('atomic commands validate inputs and forbid contour cycles', () => {
   const doc = createDocument();
-  const n = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'n' });
+  const n = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n' });
   const c1 = createContour(doc, { points: SQUARE });
   const c2 = createContour(doc, { points: SQUARE, parentId: c1.id });
   const bus = createBus(doc, {
@@ -272,9 +277,9 @@ test('MoveElementCommand coalesces with matching mergeKey and stays separate wit
 
 test('createDeleteCommand cascades across buses, pairs, and pairs-on-pairs and undoes cleanly', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a' });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b' });
-  const c = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'c' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c' });
   const bus = createBus(doc, {
     ownerId: a.id,
     points: [
@@ -301,10 +306,10 @@ test('createDeleteCommand cascades across buses, pairs, and pairs-on-pairs and u
 
 test('createDeleteCommand handles contour children in both reparent and recursive modes', () => {
   const doc = createDocument();
-  const root = createContour(doc, { points: SQUARE, idtf: 'root' });
-  const nested = createContour(doc, { points: SQUARE, idtf: 'nested', parentId: root.id });
-  const child = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'child', parentId: nested.id });
-  const topChild = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'topChild', parentId: root.id });
+  const root = createContour(doc, { points: SQUARE, systemIdtf: 'root' });
+  const nested = createContour(doc, { points: SQUARE, systemIdtf: 'nested', parentId: root.id });
+  const child = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'child', parentId: nested.id });
+  const topChild = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'topChild', parentId: root.id });
 
   const before = snapshotDoc(doc);
   const history = new CommandHistory(doc);
@@ -354,25 +359,37 @@ test('MoveVertexCommand moves a single bend vertex with coalescing and undoes cl
   assert.deepEqual(pair.points[0], { x: 50, y: 40 });
 });
 
-test('SetIdtfCommand and SetContentCommand coalesce typed edits with a mergeKey and undo to the first value', () => {
+test('SetSystemIdtfCommand, SetMainIdtfCommand, and SetContentCommand coalesce typed edits with a mergeKey', () => {
   const doc = createDocument();
-  const n = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'Sun' });
+  const n = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'Sun',
+    mainIdtfs: { lang_ru: 'Солн' },
+  });
   const history = new CommandHistory(doc);
 
   // Typing "Sunset" character by character inside one focus session.
-  for (const value of ['Sune', 'Sunse', 'Sunset']) history.execute(new SetIdtfCommand(n.id, value, 'idtf-1'));
-  assert.equal(n.idtf, 'Sunset');
+  for (const value of ['Sune', 'Sunse', 'Sunset']) history.execute(new SetSystemIdtfCommand(n.id, value, 'idtf-1'));
+  assert.equal(n.systemIdtf, 'Sunset');
   assert.equal(history.undoCount, 1);
   history.undo();
-  assert.equal(n.idtf, 'Sun');
+  assert.equal(n.systemIdtf, 'Sun');
+
+  // Typing multilingual main_idtf coalesces independently by language and mergeKey.
+  history.execute(new SetMainIdtfCommand(n.id, 'lang_ru', 'Солнц', 'ru-1'));
+  history.execute(new SetMainIdtfCommand(n.id, 'lang_ru', 'Солнце', 'ru-1'));
+  assert.equal(n.mainIdtfs['lang_ru'], 'Солнце');
+  assert.equal(history.undoCount, 1);
+  history.undo();
+  assert.equal(n.mainIdtfs['lang_ru'], 'Солн');
 
   // A new focus session is a separate undo step even for the same element.
-  history.execute(new SetIdtfCommand(n.id, 'Star', 'idtf-2'));
+  history.execute(new SetSystemIdtfCommand(n.id, 'Star', 'idtf-2'));
   assert.equal(history.undoCount, 1);
 
   // Without a mergeKey every edit stays separate.
-  history.execute(new SetIdtfCommand(n.id, 'a'));
-  history.execute(new SetIdtfCommand(n.id, 'ab'));
+  history.execute(new SetSystemIdtfCommand(n.id, 'a'));
+  history.execute(new SetSystemIdtfCommand(n.id, 'ab'));
   assert.equal(history.undoCount, 3);
 
   const content = (data: string): SetContentCommand =>

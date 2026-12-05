@@ -15,12 +15,13 @@ export interface ScgCommand {
 
 /**
  * Deep-clones an SCg element using pure ES2023 objects so callers and command snapshots
- * never share mutable nested state (`pos`, `points`, `content`, `text`, `extra`).
+ * never share mutable nested state (`pos`, `points`, `content`, `text`, `mainIdtfs`, `extra`).
  */
 export function cloneElement<T extends ScgElement>(element: T): T {
   const base = {
     id: element.id,
-    idtf: element.idtf,
+    systemIdtf: element.systemIdtf,
+    mainIdtfs: { ...element.mainIdtfs },
     parentId: element.parentId,
     shapeColor: element.shapeColor,
     text: { ...element.text },

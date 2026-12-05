@@ -57,8 +57,8 @@ test('GWF round-trips legacy material nodes and fuz/temp arcs without polluting 
 
 test('writeGwfWithWarnings reports downgrade warnings for OSTIS 0.10 actual/inactual and partial arcs', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'a', pos: { x: 0, y: 0 } });
-  const b = createNode(doc, { scType: ScType.ConstNode.value, idtf: 'b', pos: { x: 100, y: 0 } });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a', pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b', pos: { x: 100, y: 0 } });
   createPair(doc, { scType: ScType.ConstActualTempPosArc.value, beginId: a.id, endId: b.id });
   createPair(doc, { scType: ScType.VarInactualTempNegArc.value, beginId: a.id, endId: b.id });
   createPair(doc, { scType: ScType.PosArc.value, beginId: a.id, endId: b.id });

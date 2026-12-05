@@ -4,7 +4,8 @@
  * token alphabet (connectors must match the grammar's `connector` rule exactly),
  * system identifier validity, content rules (`_[...]`, CONTENT_ESCAPED,
  * CONTENT_SYMBOL_FIRST_END), alias declarations strictly at sentence start before use,
- * `:` / `::` attribute positioning, and sentence-level structural balance.
+ * `:` / `::` attribute positioning, level-4 `;` predicate/target lists, `(* ... *)`
+ * internal sentence blocks, and sentence-level structural balance.
  */
 
 import assert from 'node:assert/strict';
@@ -17,7 +18,30 @@ const ALIAS_CHAR = /[a-zA-Z0-9_]/;
 const ESCAPABLE = new Set(['[', ']', '\\', '*']);
 const WHITESPACE = ' \t\n\r\u2028\u2029';
 
-type TokenKind = 'identifier' | 'content' | 'url' | '@alias' | 'connector' | '=' | ':' | '(' | ')' | '[*' | '*]' | ';;';
+type TokenKind =
+  | 'identifier'
+  | 'content'
+  | 'url'
+  | '@alias'
+  | 'connector'
+  | '='
+  | ':'
+  | ';'
+  | '('
+  | ')'
+  | '[*'
+  | '*]'
+  | '(*'
+  | '*)'
+  | ';;';
+
+interface BlockFrame {
+  kind: 'root' | 'contour' | 'internal';
+  parenDepth: number;
+  hasAssign: boolean;
+  atSentenceStart: boolean;
+  sentenceCount: number;
+}
 
 export function assertValidScs(text: string): void {
   const fail = (message: string, at: number): never => {
@@ -53,21 +77,13 @@ export function assertValidScs(text: string): void {
   };
 
   let pos = 0;
-  let contourDepth = 0;
-  const bracketDepthStack: number[] = [0];
-  const hasAssignStack: boolean[] = [false];
-  let atSentenceStart = true;
+  const frames: BlockFrame[] = [
+    { kind: 'root', parenDepth: 0, hasAssign: false, atSentenceStart: true, sentenceCount: 0 },
+  ];
   let lastToken: TokenKind | null = null;
   const declaredAliases = new Set<string>();
 
-  const currentBracketDepth = (): number => bracketDepthStack[bracketDepthStack.length - 1] ?? 0;
-  const setCurrentBracketDepth = (value: number): void => {
-    bracketDepthStack[bracketDepthStack.length - 1] = value;
-  };
-  const currentHasAssign = (): boolean => hasAssignStack[hasAssignStack.length - 1] ?? false;
-  const setCurrentHasAssign = (value: boolean): void => {
-    hasAssignStack[hasAssignStack.length - 1] = value;
-  };
+  const topFrame = (): BlockFrame => frames[frames.length - 1]!;
 
   while (pos < text.length) {
     const char = text[pos] ?? '';
@@ -76,12 +92,14 @@ export function assertValidScs(text: string): void {
       continue;
     }
 
+    const frame = topFrame();
+
     // Variable sc-link literal: `_[...]` (note: `_[*` is invalid).
     if (char === '_' && text[pos + 1] === '[') {
       if (text[pos + 2] === '*') fail('"_[*" is not valid SCs syntax', pos);
       pos = scanContentBody(pos + 1);
       lastToken = 'content';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
@@ -89,84 +107,128 @@ export function assertValidScs(text: string): void {
       if (lastToken === 'identifier') fail('unexpected "[" immediately after identifier', pos);
       // "[*" is CONTOUR_BEGIN; that same rule forbids an unescaped "*" as the first content char.
       if (text[pos + 1] === '*') {
-        contourDepth++;
-        bracketDepthStack.push(0);
-        hasAssignStack.push(false);
+        frames.push({ kind: 'contour', parenDepth: 0, hasAssign: false, atSentenceStart: true, sentenceCount: 0 });
         pos += 2;
         lastToken = '[*';
-        atSentenceStart = true;
         continue;
       }
       pos = scanContentBody(pos);
       lastToken = 'content';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
     if (char === '*') {
       if (text.startsWith('*]', pos)) {
-        if (currentBracketDepth() !== 0) fail('parentheses are not balanced before "*]"', pos);
-        if (!atSentenceStart && lastToken !== '[*') fail('contour contents must end with ";;" before "*]"', pos);
-        contourDepth--;
-        if (contourDepth < 0) fail('contour depth went negative', pos);
-        bracketDepthStack.pop();
-        hasAssignStack.pop();
+        if (frame.kind !== 'contour') fail('"*]" without a matching "[*"', pos);
+        if (frame.parenDepth !== 0) fail('parentheses are not balanced before "*]"', pos);
+        if (!frame.atSentenceStart && lastToken !== '[*') fail('contour contents must end with ";;" before "*]"', pos);
+        frames.pop();
         pos += 2;
         lastToken = '*]';
-        atSentenceStart = false;
+        topFrame().atSentenceStart = false;
         continue;
       }
-      fail('unexpected "*" outside content and outside "[* … *]"', pos);
+      if (text.startsWith('*)', pos)) {
+        if (frame.kind !== 'internal') fail('"*)" without a matching "(*"', pos);
+        if (frame.parenDepth !== 0) fail('parentheses are not balanced before "*)"', pos);
+        if (!frame.atSentenceStart || frame.sentenceCount === 0) {
+          fail('internal sentence block "(* ... *)" must contain at least one ";;"-terminated sentence', pos);
+        }
+        frames.pop();
+        pos += 2;
+        lastToken = '*)';
+        topFrame().atSentenceStart = false;
+        continue;
+      }
+      fail('unexpected "*" outside content and outside "[* … *]" / "(* … *)"', pos);
     }
 
     // Connectors are matched first, like the ANTLR lexer does (maximal munch): this is
     // what keeps "=>" from being read as the "=" delimiter followed by a stray ">".
     const connector = tryConnector(pos);
     if (connector !== null) {
-      if (atSentenceStart) fail(`connector "${connector}" cannot start a sentence`, pos);
+      if (frame.atSentenceStart && frame.kind === 'root') {
+        fail(`connector "${connector}" cannot start a sentence`, pos);
+      }
       if (lastToken === 'connector') fail(`consecutive connectors ending with "${connector}"`, pos);
       pos += connector.length;
       lastToken = 'connector';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
     if (char === ';') {
-      if (!text.startsWith(';;', pos)) fail('a lone ";" is not a token of scs.g4', pos);
-      if (atSentenceStart) fail('empty sentence before ";;"', pos);
-      if (currentBracketDepth() !== 0) fail('brackets are not balanced at the sentence terminator', pos);
-      pos += 2;
-      lastToken = ';;';
-      atSentenceStart = true;
-      setCurrentHasAssign(false);
+      if (text.startsWith(';;', pos)) {
+        if (frame.atSentenceStart) fail('empty sentence before ";;"', pos);
+        if (lastToken === ';') fail('trailing ";" before ";;"', pos);
+        if (frame.parenDepth !== 0) fail('brackets are not balanced at the sentence terminator', pos);
+        pos += 2;
+        lastToken = ';;';
+        frame.atSentenceStart = true;
+        frame.hasAssign = false;
+        frame.sentenceCount++;
+        continue;
+      }
+      // Single ';' is valid only at sentence level (never inside '(...)') as a clause separator.
+      if (frame.parenDepth !== 0) fail('a lone ";" cannot appear inside parentheses', pos);
+      if (
+        frame.atSentenceStart ||
+        lastToken === ';' ||
+        lastToken === 'connector' ||
+        lastToken === ':' ||
+        lastToken === '='
+      ) {
+        fail('unexpected ";" without a preceding clause', pos);
+      }
+      pos += 1;
+      lastToken = ';';
       continue;
     }
 
     if (char === '(') {
-      setCurrentBracketDepth(currentBracketDepth() + 1);
+      if (text[pos + 1] === '*') {
+        const allowNestedInternal = frame.kind === 'internal' && frame.atSentenceStart;
+        if (
+          !allowNestedInternal &&
+          lastToken !== 'identifier' &&
+          lastToken !== 'content' &&
+          lastToken !== 'url' &&
+          lastToken !== '@alias' &&
+          lastToken !== ')' &&
+          lastToken !== '*]' &&
+          lastToken !== '*)'
+        ) {
+          fail('"(*" must attach to a term or open a nested internal sentence', pos);
+        }
+        frames.push({ kind: 'internal', parenDepth: 0, hasAssign: false, atSentenceStart: true, sentenceCount: 0 });
+        pos += 2;
+        lastToken = '(*';
+        continue;
+      }
+      frame.parenDepth++;
       pos++;
       lastToken = '(';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
     if (char === ')') {
       if (lastToken === '(') fail('empty parentheses "()" are not allowed in scs.g4', pos);
-      const nextDepth = currentBracketDepth() - 1;
-      if (nextDepth < 0) fail('closing bracket without a matching opening one', pos);
-      setCurrentBracketDepth(nextDepth);
+      if (frame.parenDepth - 1 < 0) fail('closing bracket without a matching opening one', pos);
+      frame.parenDepth--;
       pos++;
       lastToken = ')';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
     if (char === '=') {
-      if (atSentenceStart) fail('"=" cannot appear at the start of a sentence', pos);
-      if (currentBracketDepth() > 0) fail('"=" cannot appear inside parentheses', pos);
-      if (currentHasAssign()) fail('duplicate "=" in the same sentence', pos);
-      setCurrentHasAssign(true);
+      if (frame.atSentenceStart) fail('"=" cannot appear at the start of a sentence', pos);
+      if (frame.parenDepth > 0) fail('"=" cannot appear inside parentheses', pos);
+      if (frame.hasAssign) fail('duplicate "=" in the same sentence', pos);
+      frame.hasAssign = true;
       pos++;
       lastToken = '=';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
     if (char === '"') {
@@ -188,7 +250,7 @@ export function assertValidScs(text: string): void {
       }
       if (!closed) fail('unterminated URL literal opened here', startUrl);
       lastToken = 'url';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
@@ -196,7 +258,7 @@ export function assertValidScs(text: string): void {
       if (lastToken !== 'identifier') fail('connector attribute ":" / "::" must immediately follow an identifier', pos);
       pos += text.startsWith('::', pos) ? 2 : 1;
       lastToken = ':';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
@@ -212,14 +274,15 @@ export function assertValidScs(text: string): void {
       const nextConnector = tryConnector(look);
       const isAssign = nextConnector === null && (text[look] ?? '') === '=';
       if (isAssign) {
-        if (!atSentenceStart) fail(`alias declaration "@${name} =" is only allowed at the start of a sentence`, pos);
+        if (!frame.atSentenceStart)
+          fail(`alias declaration "@${name} =" is only allowed at the start of a sentence`, pos);
         declaredAliases.add(name);
       } else if (!declaredAliases.has(name)) {
         fail(`alias "@${name}" is used before its declaration`, pos);
       }
       pos = end;
       lastToken = '@alias';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
@@ -232,7 +295,7 @@ export function assertValidScs(text: string): void {
       }
       pos = end;
       lastToken = 'identifier';
-      atSentenceStart = false;
+      frame.atSentenceStart = false;
       continue;
     }
 
@@ -240,8 +303,12 @@ export function assertValidScs(text: string): void {
   }
 
   if (text.trim().length > 0) {
-    if (contourDepth !== 0) assert.fail(`contours are not balanced: depth ${contourDepth} at the end of the file`);
-    if (currentBracketDepth() !== 0) assert.fail('brackets are not balanced at the end of the file');
+    if (frames.length !== 1) {
+      const top = topFrame();
+      if (top.kind === 'contour') assert.fail(`contours are not balanced: unclosed contour at the end of the file`);
+      assert.fail(`internal sentence block "(* ... *)" is not closed at the end of the file`);
+    }
+    if (frames[0]!.parenDepth !== 0) assert.fail('brackets are not balanced at the end of the file');
     assert.equal(lastToken, ';;', 'the last meaningful token must be ";;"');
   }
 }

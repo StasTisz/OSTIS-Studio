@@ -351,7 +351,7 @@ test('select tool drags existing pair bend vertex and pulls new bend from segmen
 
 test('select tool fires onElementTap on tap without drag, and suppresses it when dragged', () => {
   const doc = createDocument();
-  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 }, idtf: 'Sun' });
+  const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 }, systemIdtf: 'Sun' });
   const ctrl = new EditorController(doc, { tool: 'select' });
 
   const taps: string[] = [];

@@ -5,7 +5,16 @@
 
 import { NO_PARENT, addElement } from './document.ts';
 import { CompositeCommand, cloneElement, type ScgCommand } from './history.ts';
-import type { ElementKind, Point, ScgContent, ScgDocument, ScgElement, ScgNode, ScgPair } from './model.ts';
+import {
+  isValidSystemIdtf,
+  type ElementKind,
+  type Point,
+  type ScgContent,
+  type ScgDocument,
+  type ScgElement,
+  type ScgNode,
+  type ScgPair,
+} from './model.ts';
 import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from './types.ts';
 
 // Element factories live in `document.ts`; they are re-exported here because every editing
@@ -223,40 +232,94 @@ export class MoveVertexCommand implements ScgCommand {
   }
 }
 
-export class SetIdtfCommand implements ScgCommand {
-  readonly label = 'Rename element';
+export class SetSystemIdtfCommand implements ScgCommand {
+  readonly label = 'Edit system identifier';
   private readonly id: string;
-  private readonly newIdtf: string;
+  private readonly newSystemIdtf: string;
   private readonly mergeKey?: string;
-  private prevIdtf = '';
+  private prevSystemIdtf = '';
 
   /** `mergeKey` chains consecutive edits of the same field into one undo step (see `mergeWith`). */
-  constructor(id: string, newIdtf: string, mergeKey?: string) {
+  constructor(id: string, newSystemIdtf: string, mergeKey?: string) {
     this.id = id;
-    this.newIdtf = newIdtf;
+    this.newSystemIdtf = newSystemIdtf;
     if (mergeKey !== undefined) this.mergeKey = mergeKey;
   }
 
   execute(doc: ScgDocument): void {
     const element = requireElement(doc, this.id);
-    this.prevIdtf = element.idtf;
-    element.idtf = this.newIdtf;
+    this.prevSystemIdtf = element.systemIdtf;
+    element.systemIdtf = this.newSystemIdtf;
   }
 
   undo(doc: ScgDocument): void {
-    requireElement(doc, this.id).idtf = this.prevIdtf;
+    requireElement(doc, this.id).systemIdtf = this.prevSystemIdtf;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
     if (
-      next instanceof SetIdtfCommand &&
+      next instanceof SetSystemIdtfCommand &&
       next.id === this.id &&
       this.mergeKey !== undefined &&
       next.mergeKey === this.mergeKey
     ) {
       // The merged command undoes to the value before the *first* edit of the chain.
-      const merged = new SetIdtfCommand(this.id, next.newIdtf, this.mergeKey);
-      merged.prevIdtf = this.prevIdtf;
+      const merged = new SetSystemIdtfCommand(this.id, next.newSystemIdtf, this.mergeKey);
+      merged.prevSystemIdtf = this.prevSystemIdtf;
+      return merged;
+    }
+    return null;
+  }
+}
+
+export class SetMainIdtfCommand implements ScgCommand {
+  readonly label = 'Edit main identifier';
+  private readonly id: string;
+  private readonly lang: string;
+  private readonly newValue: string;
+  private readonly mergeKey?: string;
+  private prevValue: string | undefined;
+
+  /** `mergeKey` chains consecutive edits of the same language field into one undo step. */
+  constructor(id: string, lang: string, newValue: string, mergeKey?: string) {
+    if (!isValidSystemIdtf(lang)) {
+      throw new Error(`Invalid language system identifier "${lang}"`);
+    }
+    this.id = id;
+    this.lang = lang;
+    this.newValue = newValue;
+    if (mergeKey !== undefined) this.mergeKey = mergeKey;
+  }
+
+  execute(doc: ScgDocument): void {
+    const element = requireElement(doc, this.id);
+    this.prevValue = Object.hasOwn(element.mainIdtfs, this.lang) ? element.mainIdtfs[this.lang] : undefined;
+    if (this.newValue === '') {
+      delete element.mainIdtfs[this.lang];
+    } else {
+      element.mainIdtfs[this.lang] = this.newValue;
+    }
+  }
+
+  undo(doc: ScgDocument): void {
+    const element = requireElement(doc, this.id);
+    if (this.prevValue === undefined) {
+      delete element.mainIdtfs[this.lang];
+    } else {
+      element.mainIdtfs[this.lang] = this.prevValue;
+    }
+  }
+
+  mergeWith(next: ScgCommand): ScgCommand | null {
+    if (
+      next instanceof SetMainIdtfCommand &&
+      next.id === this.id &&
+      next.lang === this.lang &&
+      this.mergeKey !== undefined &&
+      next.mergeKey === this.mergeKey
+    ) {
+      const merged = new SetMainIdtfCommand(this.id, this.lang, next.newValue, this.mergeKey);
+      merged.prevValue = this.prevValue;
       return merged;
     }
     return null;

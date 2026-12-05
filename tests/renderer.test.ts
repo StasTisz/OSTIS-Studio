@@ -121,14 +121,14 @@ test('renderScene renders all 17 node types, all 19 pair types, links, bus, cont
       { x: 900, y: 500 },
       { x: -40, y: 500 },
     ],
-    idtf: 'Outer contour',
+    mainIdtfs: { lang_en: 'Outer contour' },
   });
 
   const allNodeTypes = [...CANONICAL_NODE_TYPES_010, ScType.ConstNodeMaterial.value, ScType.VarNodeMaterial.value];
   const nodes = allNodeTypes.map((scType, i) =>
     createNode(doc, {
       scType,
-      idtf: `n_${i}`,
+      systemIdtf: `n_${i}`,
       pos: { x: (i % 6) * 140, y: Math.floor(i / 6) * 120 },
       parentId: outer.id,
     }),

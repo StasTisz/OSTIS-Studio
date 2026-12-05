@@ -33,9 +33,9 @@ test('readScs parses comments, node types, forward/reversed connectors, attribut
   assert.deepEqual(validateDocument(document), []);
 
   const nodes = byKind(document, 'node');
-  const conceptA = nodes.find((n) => n.idtf === 'concept_a');
-  const conceptB = nodes.find((n) => n.idtf === 'concept_b');
-  const conceptD = nodes.find((n) => n.idtf === 'concept_d');
+  const conceptA = nodes.find((n) => n.systemIdtf === 'concept_a');
+  const conceptB = nodes.find((n) => n.systemIdtf === 'concept_b');
+  const conceptD = nodes.find((n) => n.systemIdtf === 'concept_d');
   assert.equal(conceptA?.scType, ScType.ConstNodeClass.value);
   assert.equal(conceptB?.scType, ScType.ConstNodeClass.value);
 
@@ -68,15 +68,15 @@ test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, cont
 
   const contours = byKind(document, 'contour');
   assert.equal(contours.length, 1);
-  assert.equal(contours[0]?.idtf, 'outer_contour');
+  assert.equal(contours[0]?.systemIdtf, 'outer_contour');
 
   const nodes = byKind(document, 'node');
   const escapedLink = nodes.find((n) => n.content.data === 'Угроза [1] * \\');
   assert.ok(escapedLink, 'escaped sc-link content should unescape cleanly');
-  const varLink = nodes.find((n) => n.idtf === 'var_node');
+  const varLink = nodes.find((n) => n.systemIdtf === 'var_node');
   assert.equal(varLink?.content.data, 'temp');
   assert.equal(varLink?.scType, ScType.VarNodeLink.value);
-  const urlLink = nodes.find((n) => n.idtf === 'ref_doc');
+  const urlLink = nodes.find((n) => n.systemIdtf === 'ref_doc');
   assert.equal(urlLink?.content.kind, 'url');
   assert.equal(urlLink?.content.data, 'https://ostis.net/doc');
   assert.equal(urlLink?.scType, ScType.ConstNodeLink.value);
