@@ -279,7 +279,7 @@ export function drawNode(
     return;
   }
 
-  const struct = decomposeNodeScType(node.scType).semantic;
+  const struct = decomposeNodeScType(node.inferredScType ?? node.scType).semantic;
   ctx.fillStyle = theme.nodeFill;
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.0;

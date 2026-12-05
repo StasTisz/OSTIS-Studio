@@ -17,7 +17,7 @@ const ALIAS_CHAR = /[a-zA-Z0-9_]/;
 const ESCAPABLE = new Set(['[', ']', '\\', '*']);
 const WHITESPACE = ' \t\n\r\u2028\u2029';
 
-type TokenKind = 'identifier' | 'content' | '@alias' | 'connector' | '=' | ':' | '(' | ')' | '[*' | '*]' | ';;';
+type TokenKind = 'identifier' | 'content' | 'url' | '@alias' | 'connector' | '=' | ':' | '(' | ')' | '[*' | '*]' | ';;';
 
 export function assertValidScs(text: string): void {
   const fail = (message: string, at: number): never => {
@@ -169,6 +169,29 @@ export function assertValidScs(text: string): void {
       atSentenceStart = false;
       continue;
     }
+    if (char === '"') {
+      const startUrl = pos;
+      pos++;
+      let closed = false;
+      while (pos < text.length) {
+        const inside = text[pos] ?? '';
+        if (inside === '"') {
+          pos++;
+          closed = true;
+          break;
+        }
+        if (inside === '\\') {
+          pos += 2;
+          continue;
+        }
+        pos++;
+      }
+      if (!closed) fail('unterminated URL literal opened here', startUrl);
+      lastToken = 'url';
+      atSentenceStart = false;
+      continue;
+    }
+
     if (char === ':') {
       if (lastToken !== 'identifier') fail('connector attribute ":" / "::" must immediately follow an identifier', pos);
       pos += text.startsWith('::', pos) ? 2 : 1;

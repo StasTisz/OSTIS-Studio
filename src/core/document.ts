@@ -100,7 +100,7 @@ export interface ScgContentInit {
 export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): ScgNode {
   const contentKind = init.content?.kind ?? 'empty';
   const rawScType = init.scType ?? ScType.ConstNode.value;
-  const scType = syncNodeLinkBit(rawScType, contentKind !== 'empty', false);
+  const scType = contentKind !== 'empty' ? syncNodeLinkBit(rawScType, true, false) : rawScType;
   if (!isValidNodeScType(scType)) {
     throw new Error(`Invalid node scType: 0x${scType.toString(16)}`);
   }

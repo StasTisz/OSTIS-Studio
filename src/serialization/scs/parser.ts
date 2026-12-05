@@ -14,12 +14,12 @@
  */
 
 import { NO_PARENT } from '../../core/document.ts';
-import { ScType, type ScNodeSemantic } from '../../core/types.ts';
+import { ScType } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
 import type { IrAttr, IrContour, IrRef, IrTriple, ScsIr } from './ir.ts';
 import type { Token, TokenKind } from './lexer.ts';
 import { tokenizeScs } from './lexer.ts';
-import { mapScsConnectorToPair, mapScsKeynodeToNodeStruct, SCS_NODE_TYPE_KEYNODES } from './mapping.ts';
+import { mapScsConnectorToPair, mapScsKeynodeToScType, SCS_NODE_TYPE_KEYNODES } from './mapping.ts';
 
 /** Level-1 triples (`a | sc_main_arc | b`) name the connector by keynode; everything else is an arc. */
 function scsLevel1ConnectorToScType(prefix: string): number {
@@ -52,10 +52,14 @@ export class ScsParser {
   private readonly namedContoursByScope = new Map<string, string>(); // `${scopeIrId}\0${name}` -> irContourId
   private readonly namedContoursAny = new Map<string, string>(); // name -> irContourId
   private readonly namedLinks = new Map<string, { data: string; isVar: boolean; url?: boolean }>();
-  private readonly declaredTypesByScope = new Map<string, ScNodeSemantic>(); // `${scopeIrId}\0${name}` -> ScNodeSemantic
-  private readonly declaredTypesAny = new Map<string, ScNodeSemantic>(); // name -> ScNodeSemantic
+  private readonly declaredTypesByScope = new Map<string, number>(); // `${scopeIrId}\0${name}` -> base ScType bits
+  private readonly declaredTypesAny = new Map<string, number>(); // name -> base ScType bits
   private readonly declaredNamesInScope = new Map<string, Set<string>>(); // scopeIrId -> Set<symbolName>
-  private readonly linkDeclaredStruct = new Map<string, ScNodeSemantic>(); // linkKey -> ScNodeSemantic
+  private readonly linkDeclaredScType = new Map<string, number>(); // linkKey -> combined ScType bits
+  private readonly declaredInlineLinks: {
+    readonly scopeIrId: string;
+    readonly ref: Extract<IrRef, { kind: 'link' }>;
+  }[] = [];
   private readonly triples: IrTriple[] = [];
 
   constructor(input: string) {
@@ -80,7 +84,8 @@ export class ScsParser {
       declaredTypesByScope: this.declaredTypesByScope,
       declaredTypesAny: this.declaredTypesAny,
       declaredNamesInScope: this.declaredNamesInScope,
-      linkDeclaredStruct: this.linkDeclaredStruct,
+      linkDeclaredScType: this.linkDeclaredScType,
+      declaredInlineLinks: this.declaredInlineLinks,
       warnings: this.warnings,
     };
   }
@@ -111,9 +116,33 @@ export class ScsParser {
 
   /* ------------------------------------------------------ semantic actions */
 
-  private recordDeclaredType(scopeIrId: string, name: string, struct: ScNodeSemantic): void {
-    this.declaredTypesByScope.set(`${scopeIrId}\0${name}`, struct);
-    if (!this.declaredTypesAny.has(name)) this.declaredTypesAny.set(name, struct);
+  private combineDeclaredBits(label: string, existing: number | undefined, next: number): number {
+    if (existing === undefined) return next;
+    const merged = ScType.from(existing).combine(ScType.from(next));
+    if (merged !== null) return merged.value;
+    this.warnings.push(
+      `${label}: conflicting type declarations 0x${existing.toString(16)} and 0x${next.toString(16)}; kept 0x${existing.toString(16)}`,
+    );
+    return existing;
+  }
+
+  private recordDeclaredType(scopeIrId: string, name: string, scTypeBits: number): void {
+    const scopeKey = `${scopeIrId}\0${name}`;
+    let warned = false;
+    const merge = (existing: number | undefined): number => {
+      if (existing === undefined) return scTypeBits;
+      const merged = ScType.from(existing).combine(ScType.from(scTypeBits));
+      if (merged !== null) return merged.value;
+      if (!warned) {
+        warned = true;
+        this.warnings.push(
+          `Node "${name}": conflicting type declarations 0x${existing.toString(16)} and 0x${scTypeBits.toString(16)}; kept 0x${existing.toString(16)}`,
+        );
+      }
+      return existing;
+    };
+    this.declaredTypesByScope.set(scopeKey, merge(this.declaredTypesByScope.get(scopeKey)));
+    this.declaredTypesAny.set(name, merge(this.declaredTypesAny.get(name)));
     let set = this.declaredNamesInScope.get(scopeIrId);
     if (set === undefined) {
       set = new Set();
@@ -147,21 +176,24 @@ export class ScsParser {
     const effectiveSrc = reversed ? rawDst : rawSrc;
     const effectiveDst = reversed ? rawSrc : rawDst;
 
-    // Collapse pure node type declarations (`sc_node_class -> x;;` or `x <- sc_node_class;;`)
+    // Collapse pure node/link type declarations (`sc_node_class -> x;;`, `sc_link -> x;;`, `sc_link_class -> [...]`)
     if (
       attrs.length === 0 &&
       scType === ScType.ConstPermPosArc.value &&
       effectiveSrc.kind === 'symbol' &&
       SCS_NODE_TYPE_KEYNODES.has(effectiveSrc.name)
     ) {
-      const struct = mapScsKeynodeToNodeStruct(effectiveSrc.name);
-      if (struct !== undefined) {
+      const scTypeBits = mapScsKeynodeToScType(effectiveSrc.name);
+      if (scTypeBits !== undefined) {
         if (effectiveDst.kind === 'symbol') {
-          this.recordDeclaredType(scopeIrId, effectiveDst.name, struct);
+          this.recordDeclaredType(scopeIrId, effectiveDst.name, scTypeBits);
           return { kind: 'pair', irId: this.nextIrId('decl') };
         }
-        if (effectiveDst.kind === 'link' && effectiveSrc.name === 'sc_link_class') {
-          this.linkDeclaredStruct.set(effectiveDst.key, struct);
+        if (effectiveDst.kind === 'link') {
+          const baseLink = this.linkDeclaredScType.get(effectiveDst.key) ?? ScType.NodeLink.value;
+          const merged = this.combineDeclaredBits(`Link "${effectiveDst.key}"`, baseLink, scTypeBits);
+          this.linkDeclaredScType.set(effectiveDst.key, merged);
+          this.declaredInlineLinks.push({ scopeIrId, ref: effectiveDst });
           return { kind: 'pair', irId: this.nextIrId('decl') };
         }
       }
@@ -228,8 +260,8 @@ export class ScsParser {
       const prefix = this.advance();
       this.expect('HASH', `Expected '#' after level-1 type prefix "${prefix.value}"`);
       const nameTok = this.expect('ID_SYSTEM', 'Expected system identifier after "#"');
-      const struct = mapScsKeynodeToNodeStruct(prefix.value);
-      if (struct !== undefined) this.recordDeclaredType(scopeIrId, nameTok.value, struct);
+      const scTypeBits = mapScsKeynodeToScType(prefix.value);
+      if (scTypeBits !== undefined) this.recordDeclaredType(scopeIrId, nameTok.value, scTypeBits);
       return { kind: 'symbol', name: nameTok.value };
     }
     throw new ScsParseError(`Expected level-1 identifier, got ${t.kind}`, t.line, t.column);
@@ -263,8 +295,8 @@ export class ScsParser {
         const prefix = this.advance();
         this.advance(); // '#'
         const nameTok = this.expect('ID_SYSTEM', 'Expected identifier after "#"');
-        const struct = mapScsKeynodeToNodeStruct(prefix.value);
-        if (struct !== undefined) this.recordDeclaredType(scopeIrId, nameTok.value, struct);
+        const scTypeBits = mapScsKeynodeToScType(prefix.value);
+        if (scTypeBits !== undefined) this.recordDeclaredType(scopeIrId, nameTok.value, scTypeBits);
         return { kind: 'symbol', name: nameTok.value };
       }
       return this.parseAtomic(scopeIrId);
@@ -300,7 +332,7 @@ export class ScsParser {
   private parseSetOrVector(scopeIrId: string, isVector: boolean): IrRef {
     this.advance(); // '{' or '<'
     const setName = this.nextIrId('..set');
-    this.recordDeclaredType(scopeIrId, setName, 'tuple');
+    this.recordDeclaredType(scopeIrId, setName, ScType.NodeTuple.value);
     const setRef: IrRef = { kind: 'symbol', name: setName };
 
     let prevArcRef: IrRef | undefined;

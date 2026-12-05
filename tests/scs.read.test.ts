@@ -77,7 +77,9 @@ test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, cont
   assert.equal(varLink?.content.data, 'temp');
   assert.equal(varLink?.scType, ScType.VarNodeLink.value);
   const urlLink = nodes.find((n) => n.idtf === 'ref_doc');
+  assert.equal(urlLink?.content.kind, 'url');
   assert.equal(urlLink?.content.data, 'https://ostis.net/doc');
+  assert.equal(urlLink?.scType, ScType.ConstNodeLink.value);
 
   const scsOut = writeScs(document);
   assertValidScs(scsOut.text);

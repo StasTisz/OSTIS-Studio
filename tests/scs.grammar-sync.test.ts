@@ -111,7 +111,7 @@ test('every active and deprecated keynode in scs.g4 rule idtf_lvl1_preffix match
 
   for (const keynode of allSet) {
     assert.ok(SCS_RESERVED_KEYNODES.has(keynode), `Missing scs.g4 keynode in SCS_RESERVED_KEYNODES: ${keynode}`);
-    if (keynode.startsWith('sc_node') || keynode === 'sc_link_class') {
+    if (keynode.startsWith('sc_node') || keynode === 'sc_link' || keynode === 'sc_link_class') {
       assert.ok(SCS_NODE_TYPE_KEYNODES.has(keynode), `Missing node/link keynode in SCS_NODE_TYPE_KEYNODES: ${keynode}`);
       assert.ok(mapScsKeynodeToNodeStruct(keynode) !== undefined, `Unmapped keynode: ${keynode}`);
     }

@@ -2,14 +2,29 @@
  * SCg → SCs mapping tables and lexical rules for sc-machine 0.10.
  *
  * Sources (do not invent syntax):
- * - `standards/scs-grammar/scs.g4`: rule `connector` (non-deprecated alternatives only)
- *   and rule `idtf_lvl1_preffix` (all string literals, deprecated included).
- * - `ostis-ai/sc-machine` 0.10 (`scs_types.cpp`, `scs_parser.cpp`): which connector each
- *   GWF pair/node type corresponds to, `ID_SYSTEM` alphabet, `TypeResolver::IsConst`.
+ * - `standards/scs-grammar/scs.g4`: rule `connector` and rule `idtf_lvl1_preffix`.
+ * - `src/serialization/scs/connectorTable.ts`: complete 105-connector bijective table.
+ * - `ostis-ai/sc-machine` 0.10 (`scs_types.cpp`, `scs_parser.cpp`): `ID_SYSTEM` alphabet,
+ *   `TypeResolver::IsConst`, node/link keynode compatibility.
  */
 
 import { ScType, decomposeConnectorScType, decomposeNodeScType, type ScNodeSemantic } from '../../core/types.ts';
 import type { ScgContent } from '../../core/model.ts';
+import {
+  SC_TYPE_TO_SCS_CONNECTOR,
+  SCS_ALL_CONNECTORS_BY_LENGTH,
+  SCS_VALID_CONNECTORS,
+  mapScsConnectorToPair,
+  type ParsedScsConnector,
+} from './connectorTable.ts';
+
+export {
+  SC_TYPE_TO_SCS_CONNECTOR,
+  SCS_ALL_CONNECTORS_BY_LENGTH,
+  SCS_VALID_CONNECTORS,
+  mapScsConnectorToPair,
+  type ParsedScsConnector,
+};
 
 /* ------------------------------------------------------------- pairs */
 
@@ -19,40 +34,16 @@ export interface ScsConnectorMapping {
 }
 
 /**
- * GWF pair type → SCs connector. Notes from the grammar:
- * - a GWF `arc` with a `temp` component (a general temporal arc in KBE) is `..>` / `..|>`
- *   in 0.10; `~>` means an *actual* temporal arc, so it is not used here.
- * - 0.10 has no temporal fuzzy arc at all, so a `pair` with `fuz` and `temp` components
- *   falls back to a plain fuzzy arc with a warning.
- * - `-/>`, `~/>`, `<>` and `>` do not exist in the 0.10 grammar (deprecated or absent).
+ * Complete lossless map of all 54 canonical 16-bit connector bitmasks in OSTIS 0.10 to their
+ * canonical forward SCs connectors (`connectorTable.ts`).
  */
-export const SCS_CONNECTOR_BY_PAIR: ReadonlyMap<number, ScsConnectorMapping> = new Map<number, ScsConnectorMapping>([
-  [ScType.ConstPermPosArc.value, { connector: '->' }],
-  [ScType.VarPermPosArc.value, { connector: '_->' }],
-  [ScType.ConstPermNegArc.value, { connector: '-|>' }],
-  [ScType.VarPermNegArc.value, { connector: '_-|>' }],
-  [ScType.ConstFuzArc.value, { connector: '/>' }],
-  [ScType.VarFuzArc.value, { connector: '_/>' }],
-  [ScType.ConstTempPosArc.value, { connector: '..>' }],
-  [ScType.VarTempPosArc.value, { connector: '_..>' }],
-  [ScType.ConstActualTempPosArc.value, { connector: '~>' }],
-  [ScType.VarActualTempPosArc.value, { connector: '_~>' }],
-  [ScType.ConstInactualTempPosArc.value, { connector: '%>' }],
-  [ScType.VarInactualTempPosArc.value, { connector: '_%>' }],
-  [ScType.ConstTempNegArc.value, { connector: '..|>' }],
-  [ScType.VarTempNegArc.value, { connector: '_..|>' }],
-  [ScType.ConstActualTempNegArc.value, { connector: '~|>' }],
-  [ScType.VarActualTempNegArc.value, { connector: '_~|>' }],
-  [ScType.ConstInactualTempNegArc.value, { connector: '%|>' }],
-  [ScType.VarInactualTempNegArc.value, { connector: '_%|>' }],
-  [ScType.ConstCommonEdge.value, { connector: '<=>' }],
-  [ScType.VarCommonEdge.value, { connector: '_<=>' }],
-  [ScType.ConstCommonArc.value, { connector: '=>' }],
-  [ScType.VarCommonArc.value, { connector: '_=>' }],
-  [ScType.MembershipArc.value, { connector: '?.?>' }],
-  [ScType.CommonArc.value, { connector: '?=>' }],
-  [ScType.CommonEdge.value, { connector: '?<=>' }],
-]);
+export const SCS_CONNECTOR_BY_PAIR: ReadonlyMap<number, ScsConnectorMapping> = (() => {
+  const map = new Map<number, ScsConnectorMapping>();
+  for (const [scType, connector] of SC_TYPE_TO_SCS_CONNECTOR) {
+    map.set(scType, { connector });
+  }
+  return map;
+})();
 
 export function mapPairToScs(scType: number, legacyTemporalFuzzy = false): ScsConnectorMapping {
   const isVar = ScType.from(scType).isVar();
@@ -84,12 +75,6 @@ export interface ScsNodeMapping {
   readonly warning?: string;
 }
 
-/**
- * GWF node type → SCs keynode. In 0.10 `sc_node_superclass` replaced the old "abstract"
- * bit (0x1000), so GWF `predmet` nodes map to it; `sc_node_material` covers material
- * nodes. `node/-/not_define` has no constancy in GWF, so it exports as `const` with a
- * warning.
- */
 const SCS_KEYNODE_BY_SEMANTIC: Readonly<Record<ScNodeSemantic, string>> = {
   general: 'sc_node',
   superclass: 'sc_node_superclass',
@@ -102,8 +87,8 @@ const SCS_KEYNODE_BY_SEMANTIC: Readonly<Record<ScNodeSemantic, string>> = {
 };
 
 export function mapNodeToScs(scType: number): ScsNodeMapping {
-  const { constancy, semantic } = decomposeNodeScType(scType);
-  const keynode = SCS_KEYNODE_BY_SEMANTIC[semantic];
+  const { constancy, semantic, isLink } = decomposeNodeScType(scType);
+  const keynode = isLink ? (semantic === 'class' ? 'sc_link_class' : 'sc_link') : SCS_KEYNODE_BY_SEMANTIC[semantic];
   if (constancy === 'unspecified') {
     return {
       keynode,
@@ -151,118 +136,6 @@ export const SCS_RESERVED_KEYNODES: ReadonlySet<string> = new Set([
   'sc_node_norole_relation',
 ]);
 
-/**
- * Every non-deprecated connector of rule `connector` in `scs.g4`, in rule order.
- * Deprecated (`>`, `<`, `<>`, `_< =`… block) is excluded.
- */
-export const SCS_VALID_CONNECTORS: ReadonlySet<string> = new Set([
-  '?<=>',
-  '?=>',
-  '<=?',
-  '<=>',
-  '_<=>',
-  '=>',
-  '<=',
-  '_=>',
-  '<=_',
-  '?.?>',
-  '<?.?',
-  '.?>',
-  '<?.',
-  '_.?>',
-  '<?._',
-  '?.>',
-  '<.?',
-  '?.|>',
-  '<|.?',
-  '?/>',
-  '</?',
-  '.>',
-  '<.',
-  '.|>',
-  '<|.',
-  '/>',
-  '</',
-  '_.>',
-  '<._',
-  '_.|>',
-  '<|._',
-  '_/>',
-  '</_',
-  '?-?>',
-  '<?-?',
-  '?..?>',
-  '<?..?',
-  '?~?>',
-  '<?~?',
-  '?%?>',
-  '<?%?',
-  '?->',
-  '<-?',
-  '?-|>',
-  '<|-?',
-  '-?>',
-  '<?-',
-  '_-?>',
-  '<?-_',
-  '?..>',
-  '<..?',
-  '?~>',
-  '<~?',
-  '?%>',
-  '<%?',
-  '?..|>',
-  '<|..?',
-  '?~|>',
-  '<|~?',
-  '?%|>',
-  '<|%?',
-  '..?>',
-  '<?..',
-  '~?>',
-  '<?~',
-  '%?>',
-  '<?%',
-  '_..?>',
-  '<?.._',
-  '_~?>',
-  '<?~_',
-  '_%?>',
-  '<?%_',
-  '->',
-  '<-',
-  '_->',
-  '<-_',
-  '-|>',
-  '<|-',
-  '_-|>',
-  '<|-_',
-  '..>',
-  '<..',
-  '_..>',
-  '<.._',
-  '~>',
-  '<~',
-  '_~>',
-  '<~_',
-  '%>',
-  '<%',
-  '_%>',
-  '<%_',
-  '..|>',
-  '<|..',
-  '_..|>',
-  '<|.._',
-  '~|>',
-  '<|~',
-  '_~|>',
-  '<|~_',
-  '%|>',
-  '<|%',
-  '_%|>',
-  '<|%_',
-]);
-
 /* --------------------------------------------------- lexical rules */
 
 /**
@@ -301,13 +174,30 @@ export function escapeScsContent(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]').replace(/\*/g, '\\*');
 }
 
-/** Renders node content as an sc-link literal (`[...]` or `_[...]` for var). */
+/** Strips `[...]` or `![...]!` delimiters and unescapes `\\`, `\[`, `\]`, `\*`. */
+export function unescapeScsContent(rawBody: string): string {
+  let inner = rawBody;
+  if (inner.startsWith('![') && inner.endsWith(']!')) {
+    inner = inner.slice(2, -2);
+  } else if (inner.startsWith('[') && inner.endsWith(']')) {
+    inner = inner.slice(1, -1);
+  }
+  return inner.replace(/\\([\\[\]*])/g, '$1');
+}
+
+/** Renders node content as an sc-link literal (`[...]`, `_[...]` for var, or `"..."` for url). */
 export function formatScsContent(
   content: ScgContent,
   constancy: 'const' | 'var',
 ): { literal: string; warning?: string } {
-  const prefix = constancy === 'var' ? '_' : '';
   if (content.kind === 'empty') throw new Error('Cannot format empty content as sc-link');
+  if (content.kind === 'url') {
+    const literal = `"${content.data.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    return constancy === 'var'
+      ? { literal, warning: 'URL sc-link literals ("...") in SCs are constant; constancy downgraded to const' }
+      : { literal };
+  }
+  const prefix = constancy === 'var' ? '_' : '';
   const literal = `${prefix}[${escapeScsContent(content.data)}]`;
   return content.kind === 'data'
     ? { literal, warning: 'Binary content embedded as base64 text in sc-link' }
@@ -318,6 +208,7 @@ export function formatScsContent(
 
 const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, ScNodeSemantic>> = {
   sc_node: 'general',
+  sc_link: 'general',
   sc_node_class: 'class',
   sc_link_class: 'class',
   sc_node_superclass: 'superclass',
@@ -332,254 +223,29 @@ const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, ScNodeSemantic>> = {
   sc_node_material: 'material',
 };
 
-export const SCS_NODE_TYPE_KEYNODES: ReadonlySet<string> = new Set(Object.keys(SCS_KEYNODE_TO_STRUCT));
+const SCS_KEYNODE_TO_SC_TYPE: Readonly<Record<string, number>> = {
+  sc_node: ScType.Node.value,
+  sc_link: ScType.NodeLink.value,
+  sc_link_class: ScType.NodeLinkClass.value,
+  sc_node_class: ScType.NodeClass.value,
+  sc_node_superclass: ScType.NodeSuperclass.value,
+  sc_node_structure: ScType.NodeStructure.value,
+  sc_node_struct: ScType.NodeStructure.value,
+  sc_node_tuple: ScType.NodeTuple.value,
+  sc_node_not_binary_tuple: ScType.NodeTuple.value,
+  sc_node_role_relation: ScType.NodeRole.value,
+  sc_node_non_role_relation: ScType.NodeNonRole.value,
+  sc_node_norole_relation: ScType.NodeNonRole.value,
+  sc_node_not_relation: ScType.NodeNonRole.value,
+  sc_node_material: ScType.NodeMaterial.value,
+};
+
+export const SCS_NODE_TYPE_KEYNODES: ReadonlySet<string> = new Set(Object.keys(SCS_KEYNODE_TO_SC_TYPE));
 
 export function mapScsKeynodeToNodeStruct(keynode: string): ScNodeSemantic | undefined {
   return Object.hasOwn(SCS_KEYNODE_TO_STRUCT, keynode) ? SCS_KEYNODE_TO_STRUCT[keynode] : undefined;
 }
 
-export interface ParsedScsConnector {
-  readonly scType: number;
-  readonly reversed: boolean;
-  readonly warning?: string;
-}
-
-const SCS_PAIR_CONNECTOR_MAP: Readonly<Record<string, ParsedScsConnector>> = {
-  // Binary edges
-  '<=>': { scType: ScType.ConstCommonEdge.value, reversed: false },
-  '<>': { scType: ScType.ConstCommonEdge.value, reversed: false, warning: "Deprecated connector '<>' mapped to '<=>'" },
-  '_<=>': { scType: ScType.VarCommonEdge.value, reversed: false },
-  '?<=>': { scType: ScType.CommonEdge.value, reversed: false },
-  '=>': { scType: ScType.ConstCommonArc.value, reversed: false },
-  '>': { scType: ScType.ConstCommonArc.value, reversed: false, warning: "Deprecated connector '>' mapped to '=>'" },
-  '<=': { scType: ScType.ConstCommonArc.value, reversed: true },
-  '<': { scType: ScType.ConstCommonArc.value, reversed: true, warning: "Deprecated connector '<' mapped to '<='" },
-  '_=>': { scType: ScType.VarCommonArc.value, reversed: false },
-  '<=_': { scType: ScType.VarCommonArc.value, reversed: true },
-  '_<=': {
-    scType: ScType.VarCommonArc.value,
-    reversed: true,
-    warning: "Deprecated connector '_<=' mapped to '<=_'",
-  },
-  '?=>': { scType: ScType.CommonArc.value, reversed: false },
-  '<=?': { scType: ScType.CommonArc.value, reversed: true },
-
-  // Permanent accessory arcs
-  '->': { scType: ScType.ConstPermPosArc.value, reversed: false },
-  '<-': { scType: ScType.ConstPermPosArc.value, reversed: true },
-  '_->': { scType: ScType.VarPermPosArc.value, reversed: false },
-  '<-_': { scType: ScType.VarPermPosArc.value, reversed: true },
-  '_<-': {
-    scType: ScType.VarPermPosArc.value,
-    reversed: true,
-    warning: "Deprecated connector '_<-' mapped to '<-_'",
-  },
-  '-|>': { scType: ScType.ConstPermNegArc.value, reversed: false },
-  '<|-': { scType: ScType.ConstPermNegArc.value, reversed: true },
-  '_-|>': { scType: ScType.VarPermNegArc.value, reversed: false },
-  '<|-_': { scType: ScType.VarPermNegArc.value, reversed: true },
-  '_<|-': {
-    scType: ScType.VarPermNegArc.value,
-    reversed: true,
-    warning: "Deprecated connector '_<|-' mapped to '<|-_'",
-  },
-  '/>': { scType: ScType.ConstFuzArc.value, reversed: false },
-  '</': { scType: ScType.ConstFuzArc.value, reversed: true },
-  '_/>': { scType: ScType.VarFuzArc.value, reversed: false },
-  '</_': { scType: ScType.VarFuzArc.value, reversed: true },
-
-  // Temporal accessory arcs (Step 1.4 will preserve ~> / %> actuality bitmasks)
-  '..>': { scType: ScType.ConstTempPosArc.value, reversed: false },
-  '<..': { scType: ScType.ConstTempPosArc.value, reversed: true },
-  '~>': { scType: ScType.ConstTempPosArc.value, reversed: false },
-  '<~': { scType: ScType.ConstTempPosArc.value, reversed: true },
-  '%>': { scType: ScType.ConstTempPosArc.value, reversed: false },
-  '<%': { scType: ScType.ConstTempPosArc.value, reversed: true },
-  '_..>': { scType: ScType.VarTempPosArc.value, reversed: false },
-  '<.._': { scType: ScType.VarTempPosArc.value, reversed: true },
-  '_~>': { scType: ScType.VarTempPosArc.value, reversed: false },
-  '<~_': { scType: ScType.VarTempPosArc.value, reversed: true },
-  '_<~': {
-    scType: ScType.VarTempPosArc.value,
-    reversed: true,
-    warning: "Deprecated connector '_<~' mapped to '<~_'",
-  },
-  '_%>': { scType: ScType.VarTempPosArc.value, reversed: false },
-  '<%_': { scType: ScType.VarTempPosArc.value, reversed: true },
-
-  '..|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
-  '<|..': { scType: ScType.ConstTempNegArc.value, reversed: true },
-  '~|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
-  '<|~': { scType: ScType.ConstTempNegArc.value, reversed: true },
-  '%|>': { scType: ScType.ConstTempNegArc.value, reversed: false },
-  '<|%': { scType: ScType.ConstTempNegArc.value, reversed: true },
-  '_..|>': { scType: ScType.VarTempNegArc.value, reversed: false },
-  '<|.._': { scType: ScType.VarTempNegArc.value, reversed: true },
-  '_~|>': { scType: ScType.VarTempNegArc.value, reversed: false },
-  '<|~_': { scType: ScType.VarTempNegArc.value, reversed: true },
-  '_<|~': {
-    scType: ScType.VarTempNegArc.value,
-    reversed: true,
-    warning: "Deprecated connector '_<|~' mapped to '<|~_'",
-  },
-  '_%|>': { scType: ScType.VarTempNegArc.value, reversed: false },
-  '<|%_': { scType: ScType.VarTempNegArc.value, reversed: true },
-
-  // Partial / unspecified constancy or positivity accessory connectors from scs.g4 (overhauled in Step 1.4)
-  '.?>': { scType: ScType.ConstPermPosArc.value, reversed: false },
-  '<?.': { scType: ScType.ConstPermPosArc.value, reversed: true },
-  '_.?>': { scType: ScType.VarPermPosArc.value, reversed: false },
-  '<?._': { scType: ScType.VarPermPosArc.value, reversed: true },
-  '.>': { scType: ScType.ConstPermPosArc.value, reversed: false },
-  '<.': { scType: ScType.ConstPermPosArc.value, reversed: true },
-  '.|>': { scType: ScType.ConstPermNegArc.value, reversed: false },
-  '<|.': { scType: ScType.ConstPermNegArc.value, reversed: true },
-  '_.>': { scType: ScType.VarPermPosArc.value, reversed: false },
-  '<._': { scType: ScType.VarPermPosArc.value, reversed: true },
-  '_.|>': { scType: ScType.VarPermNegArc.value, reversed: false },
-  '<|._': { scType: ScType.VarPermNegArc.value, reversed: true },
-};
-
-const SCS_ALL_GRAMMAR_CONNECTORS: readonly string[] = [
-  '?<=>',
-  '?=>',
-  '<=?',
-  '<=>',
-  '_<=>',
-  '=>',
-  '<=',
-  '_=>',
-  '<=_',
-  '?.?>',
-  '<?.?',
-  '.?>',
-  '<?.',
-  '_.?>',
-  '<?._',
-  '?.>',
-  '<.?',
-  '?.|>',
-  '<|.?',
-  '?/>',
-  '</?',
-  '.>',
-  '<.',
-  '.|>',
-  '<|.',
-  '/>',
-  '</',
-  '_.>',
-  '<._',
-  '_.|>',
-  '<|._',
-  '_/>',
-  '</_',
-  '?-?>',
-  '<?-?',
-  '?..?>',
-  '<?..?',
-  '?~?>',
-  '<?~?',
-  '?%?>',
-  '<?%?',
-  '?->',
-  '<-?',
-  '?-|>',
-  '<|-?',
-  '-?>',
-  '<?-',
-  '_-?>',
-  '<?-_',
-  '?..>',
-  '<..?',
-  '?~>',
-  '<~?',
-  '?%>',
-  '<%?',
-  '?..|>',
-  '<|..?',
-  '?~|>',
-  '<|~?',
-  '?%|>',
-  '<|%?',
-  '..?>',
-  '<?..',
-  '~?>',
-  '<?~',
-  '%?>',
-  '<?%',
-  '_..?>',
-  '<?.._',
-  '_~?>',
-  '<?~_',
-  '_%?>',
-  '<?%_',
-  '->',
-  '<-',
-  '_->',
-  '<-_',
-  '-|>',
-  '<|-',
-  '_-|>',
-  '<|-_',
-  '..>',
-  '<..',
-  '_..>',
-  '<.._',
-  '~>',
-  '<~',
-  '_~>',
-  '<~_',
-  '%>',
-  '<%',
-  '_%>',
-  '<%_',
-  '..|>',
-  '<|..',
-  '_..|>',
-  '<|.._',
-  '~|>',
-  '<|~',
-  '_~|>',
-  '<|~_',
-  '%|>',
-  '<|%',
-  '_%|>',
-  '<|%_',
-  // Deprecated multi-char (lone `<` and `>` are matched contextually by the parser so `<...>` sets work)
-  '<>',
-  '_<=',
-  '_<-',
-  '_<|-',
-  '_<~',
-  '_<|~',
-];
-
-const SCS_GRAMMAR_CONNECTOR_SET: ReadonlySet<string> = new Set([...SCS_ALL_GRAMMAR_CONNECTORS, '<', '>']);
-
-/** All multi-character SCs connectors sorted descending by length for maximal-munch lexing. */
-export const SCS_ALL_CONNECTORS_BY_LENGTH: readonly string[] = [...SCS_ALL_GRAMMAR_CONNECTORS].sort(
-  (a, b) => b.length - a.length,
-);
-
-export function mapScsConnectorToPair(connector: string): ParsedScsConnector | undefined {
-  if (Object.hasOwn(SCS_PAIR_CONNECTOR_MAP, connector)) {
-    return SCS_PAIR_CONNECTOR_MAP[connector];
-  }
-  if (!SCS_GRAMMAR_CONNECTOR_SET.has(connector)) return undefined;
-  return {
-    scType: ScType.MembershipArc.value,
-    reversed: connector.startsWith('<'),
-  };
-}
-
-/** Strips `[...]` or `![...]!` delimiters and unescapes `\\`, `\[`, `\]`, `\*`. */
-export function unescapeScsContent(rawBody: string): string {
-  let inner = rawBody;
-  if (inner.startsWith('![') && inner.endsWith(']!')) {
-    inner = inner.slice(2, -2);
-  } else if (inner.startsWith('[') && inner.endsWith(']')) {
-    inner = inner.slice(1, -1);
-  }
-  return inner.replace(/\\([\\[\]*])/g, '$1');
+export function mapScsKeynodeToScType(keynode: string): number | undefined {
+  return Object.hasOwn(SCS_KEYNODE_TO_SC_TYPE, keynode) ? SCS_KEYNODE_TO_SC_TYPE[keynode] : undefined;
 }
