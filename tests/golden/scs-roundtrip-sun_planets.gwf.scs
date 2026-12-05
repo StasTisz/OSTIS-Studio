@@ -5,12 +5,13 @@
 ..node_11
   <- sc_node_superclass;
   => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;
-..node_3 <- sc_node_non_role_relation;;
+..node_3
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [вращаться вокруг\*] (* <- lang_ru;; *);;
 ..node_2
   <- sc_node_superclass;
   => nrel_main_idtf: [Меркурий] (* <- lang_ru;; *);
   => ..node_3: ..node_11;;
-..node_3 => nrel_main_idtf: [вращаться вокруг\*] (* <- lang_ru;; *);;
 ..node_4
   <- sc_node_class;
   => nrel_main_idtf: [планета] (* <- lang_ru;; *);

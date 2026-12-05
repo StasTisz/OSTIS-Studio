@@ -402,10 +402,9 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
 
     // Block A: non-inlined nodes in scope, co-located with their type decl, mainIdtfs & outgoing safe edges.
     const emittedEdgeIds = new Set<string>();
-    for (const nodeId of scope.nodeIds) {
-      if (humanized.inlinedNodeIds.has(nodeId)) continue;
+    const emitLocalNode = (nodeId: string, targetLines: string[]): void => {
       const node = resolved.nodes.get(nodeId);
-      if (node === undefined) continue;
+      if (node === undefined) return;
 
       const predicates: PredicateEntry[] = [];
       const outgoingSafe = safeEdgesByNodeId.get(nodeId) ?? [];
@@ -417,7 +416,7 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
         node.mainIdtfs.some((entry) => !emittedMainIdtf.has(mainIdtfKey(scopeId, node.scsId, entry.text, entry.lang)));
 
       if (node.isLink) {
-        lines.push(`${pad}${node.scsId} = ${formatLinkContent(node)};;`);
+        targetLines.push(`${pad}${node.scsId} = ${formatLinkContent(node)};;`);
         if (node.keynode === 'sc_link_class' || node.keynode === 'sc_node_class') {
           const typeKey = `${node.scsId}\0sc_link_class`;
           if (!emittedTypeDecl.has(typeKey)) {
@@ -448,12 +447,40 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       }
       for (const edge of outgoingSafe) predicates.push(edgeToPredicate(edge));
 
-      emitSubjectStatement(node.scsId, predicates, pad, lines);
-    }
+      emitSubjectStatement(node.scsId, predicates, pad, targetLines);
+    };
 
-    // Emit safeEdgesBeforeContours whose subject node belongs to an outer scope.
-    const outerSubjectEdges = safeEdgesBeforeContours.filter((e) => !emittedEdgeIds.has(e.pairId));
-    if (outerSubjectEdges.length > 0) emitEdgeGroups(outerSubjectEdges, pad, lines);
+    if (scopeId === NO_PARENT) {
+      for (const nodeId of scope.nodeIds) {
+        if (humanized.inlinedNodeIds.has(nodeId)) continue;
+        emitLocalNode(nodeId, lines);
+      }
+
+      const outerSubjectEdges = safeEdgesBeforeContours.filter((e) => !emittedEdgeIds.has(e.pairId));
+      if (outerSubjectEdges.length > 0) emitEdgeGroups(outerSubjectEdges, pad, lines);
+    } else {
+      const localNodesWithEdges: string[] = [];
+      const localBareDeclNodes: string[] = [];
+      for (const nodeId of scope.nodeIds) {
+        if (humanized.inlinedNodeIds.has(nodeId)) continue;
+        if ((safeEdgesByNodeId.get(nodeId)?.length ?? 0) > 0) localNodesWithEdges.push(nodeId);
+        else localBareDeclNodes.push(nodeId);
+      }
+
+      const localNodesWithEdgesSet = new Set(localNodesWithEdges);
+      const outerSubjectEdges = safeEdgesBeforeContours.filter((e) => !localNodesWithEdgesSet.has(e.beginId));
+
+      const factLines: string[] = [];
+      if (outerSubjectEdges.length > 0) emitEdgeGroups(outerSubjectEdges, pad, factLines);
+      for (const nodeId of localNodesWithEdges) emitLocalNode(nodeId, factLines);
+
+      const declLines: string[] = [];
+      for (const nodeId of localBareDeclNodes) emitLocalNode(nodeId, declLines);
+
+      lines.push(...factLines);
+      if (factLines.length > 0 && declLines.length > 0) lines.push('');
+      lines.push(...declLines);
+    }
 
     // Block C: child contours, co-located with their mainIdtfs.
     let prevWasContour = false;

@@ -139,7 +139,7 @@ export function humanizeResolvedScs(resolved: ResolvedScsDocument): HumanizedScs
     if (
       pinnedNodeIds.has(node.element.id) ||
       !node.isLink ||
-      node.element.systemIdtf !== '' ||
+      node.hasExplicitSystemIdtf ||
       node.mainIdtfs.length > 0 ||
       (node.keynode !== 'sc_link' && node.keynode !== 'sc_node') ||
       hasAliasedIncident(node.element.id)

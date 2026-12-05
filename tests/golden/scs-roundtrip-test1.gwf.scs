@@ -210,7 +210,9 @@
     ..node_19;
     ..node_35;
     ..node_36;;
-..node_111 <- sc_node_non_role_relation;;
+..node_111
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [область определения\*] (* <- lang_ru;; *);;
 ..node_48
   <- sc_node_class;
   => nrel_main_idtf: [окружность] (* <- lang_ru;; *);;
@@ -323,9 +325,7 @@
 ..node_71
   <- sc_node_tuple;
   => nrel_main_idtf: [Разбиение геометрических фигур по признаку включения граничных точек] (* <- lang_ru;; *);
-  => ..node_66:
-    ..node_1;
-    ..node_1;
+  => ..node_66: ..node_1;
   ->
     ..node_82;
     ..node_83;
@@ -378,7 +378,6 @@
   <- sc_node_class;
   => nrel_main_idtf: [канторовское множество] (* <- lang_ru;; *);
   -> ..node_1;;
-..node_111 => nrel_main_idtf: [область определения\*] (* <- lang_ru;; *);;
 @pair_1 = (..node_1 => ..node_48);;
 @pair_2 = (..node_1 => ..node_49);;
 @pair_3 = (..node_1 => ..node_50);;
