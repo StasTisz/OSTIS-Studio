@@ -264,6 +264,31 @@ test('humanized SCs export of infosec_kb.scs eliminates all ..node_N and ..set_N
   assert.doesNotMatch(exported.text, /\.\.set_\d+/, 'zero synthetic ..set_N in infosec_kb.scs');
   assert.match(exported.text, /<= nrel_combination: \{\n/, 'inlined { ... } sets for combination');
   assert.match(exported.text, /=> nrel_definitional_domain: \.\.\.\n\s+\(\*/, 'inlined helper (* ... *)');
+  assert.match(
+    exported.text,
+    /<- rrel_key_sc_element: definition_of_concept_threat\n\s+\(\*/,
+    'Pass 4 preserves named definition_of_concept_threat (* ... *) helper',
+  );
+  assert.match(
+    exported.text,
+    /<= nrel_sc_text_translation: translation_of_definition_of_concept_threat\n\s+\(\*/,
+    'Pass 4 nests named translation helper inside definition_of_concept_threat',
+  );
+  assert.match(
+    exported.text,
+    /<= nrel_using_constants: constants_of_definition_of_concept_threat\n\s+\(\*/,
+    'Pass 4 nests named using_constants helper inside definition_of_concept_threat',
+  );
+  assert.match(
+    exported.text,
+    /<= nrel_subdividing: subdividing_of_concept_threat\n\s+\(\*/,
+    'Pass 4 folds named subdividing_of_concept_threat (* ... *)',
+  );
+  assert.match(
+    exported.text,
+    /=> nrel_definitional_domain: definitional_domain_of_nrel_threatens\n\s+\(\*\n\s+<= nrel_combination: combination_of_domains_of_nrel_threatens\n\s+\(\*/,
+    'Pass 4 nests named combination_of_domains_of_nrel_threatens inside definitional_domain_of_nrel_threatens',
+  );
   assert.match(exported.text, /=> nrel_ip_address: \[10\.0\.0\.1\]/, 'inlined single-use literal sc-link');
   assert.equal(
     (exported.text.match(/concept_asset <- sc_node_class/g) ?? []).length +
@@ -274,6 +299,17 @@ test('humanized SCs export of infosec_kb.scs eliminates all ..node_N and ..set_N
 
   const roundtrip = readScs(exported.text);
   assert.deepEqual(roundtrip.warnings, []);
+  const reexported = writeScs(roundtrip.document);
+  assert.deepEqual(reexported.warnings, []);
+  assertValidScs(reexported.text);
+  assert.doesNotMatch(reexported.text, /\.\.node_\d+/, 'zero synthetic ..node_N after re-export');
+  assert.doesNotMatch(reexported.text, /\.\.set_\d+/, 'zero synthetic ..set_N after re-export');
+
+  // Structural & semantic idempotency across scs -> scg -> scs -> scg -> scs.
+  const lines2 = exported.text.split('\n').filter((line) => line.length > 0);
+  const lines3 = reexported.text.split('\n').filter((line) => line.length > 0);
+  assert.equal(lines3.length, lines2.length, 'stable non-empty line count across re-export');
+  assert.deepEqual([...lines3].sort(), [...lines2].sort(), 'structurally idempotent SCs round-trip lines');
 });
 
 test('humanized SCs export merges duplicate legacy GWF constant nodes and handles inlining edge cases', () => {
@@ -328,4 +364,24 @@ test('humanized SCs export merges duplicate legacy GWF constant nodes and handle
     out.text.includes('@pair_1 = (host => ..node_'),
     'aliased pair keeps atomic node id instead of inline [...]',
   );
+});
+
+test('kr_variant_100.gwf preserves pinned node identity referenced inside { ... } sets', () => {
+  const dir = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
+  const raw = readFileSync(`${dir}kr_variant_100.gwf`);
+  const gwfDoc = readGwf(new Uint8Array(raw)).document;
+  const exported = writeScs(gwfDoc);
+  assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
+
+  assert.match(exported.text, /\{\n[\s\S]*\.\.node_6;/, '..node_6 stays referenced inside inlined { ... } set');
+  assert.match(
+    exported.text,
+    /\.\.node_6 => \.\.node_12: \.\.node_11;;/,
+    'pinned ..node_6 is NOT collapsed into ... (* => ... *) and keeps its standalone predicate',
+  );
+  assert.doesNotMatch(exported.text, /\.\.\. \(\*[\s\S]*\.\.node_12/, 'no broken ... helper around ..node_12');
+
+  const roundtrip = readScs(exported.text);
+  assert.deepEqual(roundtrip.warnings, []);
 });
