@@ -9,6 +9,12 @@ import { topoSort } from '../../core/graph.ts';
 import type { ScgContour, ScgDocument, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, mapNodeToScs, mapPairToScs, SCS_RESERVED_KEYNODES } from './mapping.ts';
+import { collectDrawnMainIdtfs, collectMappedStandardKeynodes } from './standardKeynodes.ts';
+
+export interface ScsResolveOptions {
+  /** Map canonical OSTIS standard node labels (e.g. `основной sc-идентификатор*`) to `nrel_*`/`rrel_*`/`lang_*`. */
+  readonly mapStandardKeynodes?: boolean;
+}
 
 export interface ResolvedMainIdtf {
   readonly text: string;
@@ -27,6 +33,7 @@ export interface ResolvedNode {
   readonly element: ScgNode;
   readonly scsId: string;
   readonly hasExplicitSystemIdtf: boolean;
+  readonly mappedStandardKeynode?: boolean;
   readonly constancy: 'const' | 'var';
   readonly keynode: string;
   readonly mainIdtfs: readonly ResolvedMainIdtf[];
@@ -93,12 +100,23 @@ interface MutablePair {
   alias?: string;
 }
 
-export function resolveDocumentForScs(doc: ScgDocument): ResolvedScsDocument {
+export function resolveDocumentForScs(doc: ScgDocument, options: ScsResolveOptions = {}): ResolvedScsDocument {
   const warnings: string[] = [];
 
-  const canonicalNodeMap = buildCanonicalNodeMap(doc);
+  const mappedKeynodes = options.mapStandardKeynodes ? collectMappedStandardKeynodes(doc) : new Map<string, string>();
+  const drawnMainIdtfs = options.mapStandardKeynodes
+    ? collectDrawnMainIdtfs(doc, mappedKeynodes)
+    : new Map<string, Record<string, string>>();
+  const canonicalNodeMap = buildCanonicalNodeMap(doc, mappedKeynodes, drawnMainIdtfs);
   const { contourIds, scopeOfElement, scopePlans } = resolveScopes(doc, warnings);
-  const { nodes, contours } = resolveNodesAndContours(doc, canonicalNodeMap, scopeOfElement, scopePlans, warnings);
+  const { nodes, contours } = resolveNodesAndContours(
+    doc,
+    canonicalNodeMap,
+    mappedKeynodes,
+    scopeOfElement,
+    scopePlans,
+    warnings,
+  );
   const pairRecords = resolvePairs(doc, nodes, canonicalNodeMap, scopeOfElement, warnings);
   orderPairsAndContours(pairRecords, contourIds, scopeOfElement, scopePlans, warnings);
 
@@ -174,7 +192,11 @@ function collectElementMainIdtfs(element: ScgElement, ownerLabel: string, warnin
  * Maps every node id to its canonical semantic node id: first follows `visualAliasOfId`,
  * then deduplicates legacy GWF constant nodes sharing exact `(scType, mainIdtfs)`.
  */
-function buildCanonicalNodeMap(doc: ScgDocument): Map<string, string> {
+function buildCanonicalNodeMap(
+  doc: ScgDocument,
+  mappedKeynodes: ReadonlyMap<string, string>,
+  drawnMainIdtfs: ReadonlyMap<string, Record<string, string>>,
+): Map<string, string> {
   const explicitCanon = (id: string): string => {
     const seen = new Set<string>([id]);
     let current = id;
@@ -191,13 +213,38 @@ function buildCanonicalNodeMap(doc: ScgDocument): Map<string, string> {
   const firstBySemanticKey = new Map<string, string>();
   const semanticAliasOf = new Map<string, string>();
 
+  // Reserve explicit user nodes with a standard keynode `systemIdtf` so mapped GWF clones can reuse them cleanly.
+  const explicitStdByIdtf = new Map<string, string>();
+  for (const element of doc.elements.values()) {
+    if (element.kind !== 'node' || explicitCanon(element.id) !== element.id) continue;
+    if (element.systemIdtf !== '' && !explicitStdByIdtf.has(element.systemIdtf)) {
+      explicitStdByIdtf.set(element.systemIdtf, element.id);
+    }
+  }
+
   for (const element of doc.elements.values()) {
     if (element.kind !== 'node') continue;
     if (explicitCanon(element.id) !== element.id) continue;
     if (element.content.kind !== 'empty' || !ScType.from(element.scType).isConst()) {
       continue;
     }
-    const entries = Object.entries(element.mainIdtfs)
+
+    const mappedStd = mappedKeynodes.get(element.id);
+    if (mappedStd !== undefined) {
+      const target = explicitStdByIdtf.get(mappedStd) ?? firstBySemanticKey.get(`std\0${mappedStd}`);
+      if (target === undefined) {
+        firstBySemanticKey.set(`std\0${mappedStd}`, element.id);
+      } else if (target !== element.id) {
+        semanticAliasOf.set(element.id, target);
+      }
+      continue;
+    }
+
+    const combinedMain: Record<string, string> = {
+      ...element.mainIdtfs,
+      ...(drawnMainIdtfs.get(element.id) ?? {}),
+    };
+    const entries = Object.entries(combinedMain)
       .filter(([, val]) => val.length > 0)
       .sort(([langA], [langB]) => langA.localeCompare(langB));
     const entriesKey = entries.map(([lang, val]) => `${lang}\x01${val}`).join('\0');
@@ -288,6 +335,7 @@ function resolveScopes(
 function resolveNodesAndContours(
   doc: ScgDocument,
   canonicalNodeMap: ReadonlyMap<string, string>,
+  mappedKeynodes: ReadonlyMap<string, string>,
   scopeOfElement: ReadonlyMap<string, string>,
   scopePlans: ReadonlyMap<string, MutableScopePlan>,
   warnings: string[],
@@ -295,7 +343,7 @@ function resolveNodesAndContours(
   nodes: Map<string, ResolvedNode>;
   contours: Map<string, ResolvedContour>;
 } {
-  const usedIds = new Set<string>();
+  const usedIds = new Set<string>(mappedKeynodes.values());
   for (const element of doc.elements.values()) {
     if (
       element.kind === 'node' &&
@@ -346,6 +394,24 @@ function resolveNodesAndContours(
       if (canonicalNodeMap.get(element.id) !== element.id) continue;
       const mapped = mapNodeToScs(element.scType);
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
+
+      const stdKeynode = mappedKeynodes.get(element.id);
+      if (stdKeynode !== undefined) {
+        nodes.set(element.id, {
+          element,
+          scsId: stdKeynode,
+          hasExplicitSystemIdtf: true,
+          mappedStandardKeynode: true,
+          constancy: mapped.constancy,
+          keynode: mapped.keynode,
+          mainIdtfs: [],
+          isLink: false,
+          scopeId,
+        });
+        plan?.nodeIds.push(element.id);
+        continue;
+      }
+
       const rawMainIdtfs = collectElementMainIdtfs(element, `Node "${element.id}"`, warnings);
       const mainIdtfs = isTextLikeLink(element)
         ? rawMainIdtfs.filter((entry) => entry.text !== element.content.data)

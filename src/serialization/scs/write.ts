@@ -20,6 +20,8 @@ import {
 export interface ScsWriteOptions {
   /** Emit `=> nrel_main_idtf: [...];;` for elements carrying `mainIdtfs` or fallback identifiers. Default: true. */
   emitMainIdtf?: boolean;
+  /** Map canonical OSTIS standard node labels (e.g. `основной sc-идентификатор*`, `Русский язык`) to keynodes. Default: false. */
+  mapStandardKeynodes?: boolean;
   /** Indentation string inside contours, sets, helpers and grouped predicate lists. Default: two spaces. */
   indent?: string;
 }
@@ -36,8 +38,9 @@ interface PredicateEntry {
 
 export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWriteResult {
   const emitMainIdtf = options.emitMainIdtf ?? true;
+  const mapStandardKeynodes = options.mapStandardKeynodes ?? false;
   const indent = options.indent ?? '  ';
-  const resolved = resolveDocumentForScs(doc);
+  const resolved = resolveDocumentForScs(doc, { mapStandardKeynodes });
   const warnings = [...resolved.warnings];
   const humanized = humanizeResolvedScs(resolved);
 
@@ -431,12 +434,15 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       } else {
         const participatesInScope = scopeParticipants?.has(nodeId) ?? false;
         const isolatedInContour = scopeId !== NO_PARENT && !participatesInScope && !hasEmittedMain;
+        const skipMappedBoilerplate = Boolean(
+          node.mappedStandardKeynode && participatingNodesGlobal.has(nodeId) && !isolatedInContour,
+        );
         const needsGlobalType =
           node.keynode !== 'sc_node' ||
           (!participatingNodesGlobal.has(nodeId) && !(emitMainIdtf && node.mainIdtfs.length > 0));
         const typeKey = `${node.scsId}\0${node.keynode}`;
 
-        if (isolatedInContour || (needsGlobalType && !emittedTypeDecl.has(typeKey))) {
+        if (!skipMappedBoilerplate && (isolatedInContour || (needsGlobalType && !emittedTypeDecl.has(typeKey)))) {
           emittedTypeDecl.add(typeKey);
           predicates.push({ header: '<-', renderTarget: () => node.keynode });
         }

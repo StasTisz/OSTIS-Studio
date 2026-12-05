@@ -28,6 +28,7 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState<number>(340);
   const [toast, setToast] = useState<string | null>(null);
   const [quickIdtf, setQuickIdtf] = useState<QuickIdtfState | null>(null);
+  const [mapStandardKeynodes, setMapStandardKeynodes] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );
@@ -40,7 +41,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  const io = useDocumentIO(controller, showToast);
+  const io = useDocumentIO(controller, showToast, mapStandardKeynodes);
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
@@ -64,7 +65,7 @@ export function App() {
       setIsFullscreen(document.fullscreenElement !== null);
     };
     const onOutsidePointerDown = (e: PointerEvent): void => {
-      const insidePopover = e.target instanceof Element && e.target.closest('.quick-idtf') !== null;
+      const insidePopover = e.target instanceof Element && e.target.closest('.quick-idtf-wrap') !== null;
       if (!insidePopover) setQuickIdtf(null);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -203,15 +204,17 @@ export function App() {
             onChangeTab={setPanelTab}
             onClose={() => setPanelOpen(false)}
             onDownloadScs={io.downloadScs}
+            mapStandardKeynodes={mapStandardKeynodes}
+            onToggleMapStandardKeynodes={() => setMapStandardKeynodes((v) => !v)}
             onToast={showToast}
           />
         )}
 
         <div className="cad-hud" aria-hidden="true">
-          <span>ZOOM {zoomPercent}%</span>
-          <span>N:{counts.nodes}</span>
-          <span>P:{counts.pairs}</span>
-          {counts.contours > 0 && <span>C:{counts.contours}</span>}
+          <span>Масштаб {zoomPercent}%</span>
+          <span>Узлы: {counts.nodes}</span>
+          <span>Связи: {counts.pairs}</span>
+          {counts.contours > 0 && <span>Контуры: {counts.contours}</span>}
         </div>
 
         {toast !== null && <div className="toast">{toast}</div>}

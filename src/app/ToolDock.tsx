@@ -1,13 +1,20 @@
 /*
- * Left tool dock with the six SCg tools and the fly-out palettes of canonical OSTIS 0.10 node / pair types.
+ * Left tool dock with the six SCg tools and grouped fly-out palettes for canonical OSTIS 0.10 types.
  */
 
-import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { ScgGlyph } from './ScgGlyph.tsx';
 import { ToolIcon } from './icons.tsx';
-import { getNodeTypeLabel, getPairTypeLabel, getShortNodeLabel, getShortPairLabel, TOOL_META } from './labels.ts';
+import {
+  getNodeTypeLabel,
+  getPairTypeLabel,
+  getShortNodeLabel,
+  getShortPairLabel,
+  NODE_PALETTE_GROUPS,
+  PAIR_PALETTE_GROUPS,
+  TOOL_META,
+} from './labels.ts';
 
 interface ToolDockProps {
   readonly controller: EditorController;
@@ -38,42 +45,52 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
       </nav>
 
       {tool === 'node' && (
-        <div className="type-palette" aria-label="Тип узла SCg">
-          <div className="cad-palette-header">УЗЕЛ SCg</div>
-          <div className="palette-grid">
-            {CANONICAL_NODE_TYPES_010.map((scType) => (
-              <button
-                key={scType}
-                type="button"
-                className={`glyph-btn ${activeNodeType === scType ? 'active' : ''}`}
-                onClick={() => controller.setActiveNodeType(scType)}
-                title={getNodeTypeLabel(scType)}
-              >
-                <ScgGlyph kind="node" scType={scType} theme={theme} />
-                <span>{getShortNodeLabel(scType)}</span>
-              </button>
-            ))}
-          </div>
+        <div className="type-palette" aria-label="Типы узлов SCg">
+          <div className="cad-palette-header">УЗЛЫ OSTIS 0.10</div>
+          {NODE_PALETTE_GROUPS.map((group) => (
+            <div key={group.title} className="palette-section">
+              <div className="palette-section-title">{group.title}</div>
+              <div className="palette-grid">
+                {group.types.map((scType) => (
+                  <button
+                    key={scType}
+                    type="button"
+                    className={`glyph-btn ${activeNodeType === scType ? 'active' : ''}`}
+                    onClick={() => controller.setActiveNodeType(scType)}
+                    title={getNodeTypeLabel(scType)}
+                  >
+                    <ScgGlyph kind="node" scType={scType} theme={theme} />
+                    <span>{getShortNodeLabel(scType)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
       {tool === 'pair' && (
-        <div className="type-palette" aria-label="Тип пары SCg">
-          <div className="cad-palette-header">КОННЕКТОР SCg</div>
-          <div className="palette-grid pairs">
-            {CANONICAL_PAIR_TYPES_010.map((scType) => (
-              <button
-                key={scType}
-                type="button"
-                className={`glyph-btn ${activePairType === scType ? 'active' : ''}`}
-                onClick={() => controller.setActivePairType(scType)}
-                title={getPairTypeLabel(scType)}
-              >
-                <ScgGlyph kind="pair" scType={scType} theme={theme} />
-                <span>{getShortPairLabel(scType)}</span>
-              </button>
-            ))}
-          </div>
+        <div className="type-palette" aria-label="Типы коннекторов SCg">
+          <div className="cad-palette-header">КОННЕКТОРЫ OSTIS 0.10</div>
+          {PAIR_PALETTE_GROUPS.map((group) => (
+            <div key={group.title} className="palette-section">
+              <div className="palette-section-title">{group.title}</div>
+              <div className="palette-grid pairs">
+                {group.types.map((scType) => (
+                  <button
+                    key={scType}
+                    type="button"
+                    className={`glyph-btn ${activePairType === scType ? 'active' : ''}`}
+                    onClick={() => controller.setActivePairType(scType)}
+                    title={getPairTypeLabel(scType)}
+                  >
+                    <ScgGlyph kind="pair" scType={scType} theme={theme} />
+                    <span>{getShortPairLabel(scType)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
