@@ -1,27 +1,35 @@
 /*
- * Cycle-safe Left-to-Right layered placement of one connected component (Sugiyama framework):
- * DFS cycle breaking, longest-path layer assignment, barycenter crossing minimisation, column
- * widths from item footprints, and two barycenter passes of vertical alignment with strict
- * separation. Positions are local to the component, centred around (0, 0).
+ * Cycle-safe Left-to-Right Sugiyama layout for one connected component:
+ * 1) Deterministic DFS cycle breaking & longest-path layering
+ * 2) Multi-column block folding for large homogeneous leaf fan-outs (`leafGrid.ts`)
+ * 3) Dummy-vertex corridor subdivision (`dummyRouting.ts`) + 16-sweep crossing minimization (`crossing.ts`)
+ * 4) Extent-aware column X spacing & symmetric median Y-alignment with bidirectional compaction
+ * 5) Leaf-grid unpacking, simplified dummy polylines, perimeter back-edges & same-layer arcs
  */
 
 import type { Point } from '../../core/model.ts';
-import type { ExtentBox, PrimaryEdge } from './types.ts';
+import { minimizeCrossings } from './crossing.ts';
+import {
+  extractLongEdgePolylines,
+  isDummyId,
+  routeBackEdges,
+  routeSameLayerEdges,
+  subdivideLongEdges,
+} from './dummyRouting.ts';
+import { foldLargeLeafFanouts, isLeafGridId, unpackLeafGrids } from './leafGrid.ts';
+import type { ExtentBox, PrimaryEdge, SugiyamaResult } from './types.ts';
 
-export function layoutComponentSugiyama(
-  comp: readonly string[],
-  edges: readonly PrimaryEdge[],
-  extents: ReadonlyMap<string, ExtentBox>,
-  layerGapX: number,
-  rowGapY: number,
-): Map<string, Point> {
-  const result = new Map<string, Point>();
-  if (comp.length === 0) return result;
-  if (comp.length === 1) {
-    result.set(comp[0]!, { x: 0, y: 0 });
-    return result;
-  }
+const FALLBACK_EXTENT: ExtentBox = { left: 16, right: 20, top: 20, bottom: 16 };
 
+interface DagBuildResult {
+  readonly layerOf: Map<string, number>;
+  readonly forwardEdges: PrimaryEdge[];
+  readonly perimeterBackEdges: PrimaryEdge[];
+  readonly sameLayerEdges: PrimaryEdge[];
+  readonly backEdgeIds: Set<string>;
+}
+
+function breakCyclesAndAssignLayers(comp: readonly string[], edges: readonly PrimaryEdge[]): DagBuildResult {
   const outAdj = new Map<string, string[]>();
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
@@ -30,22 +38,21 @@ export function layoutComponentSugiyama(
     inDegree.set(id, 0);
     outDegree.set(id, 0);
   }
+  const directedPairs = new Set<string>();
   for (const e of edges) {
     if (e.from === e.to) continue;
+    directedPairs.add(`${e.from}\0${e.to}`);
     outAdj.get(e.from)?.push(e.to);
     inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
     outDegree.set(e.from, (outDegree.get(e.from) ?? 0) + 1);
   }
 
-  // Cycle breaking via deterministic DFS starting from roots (inDegree == 0), then highest net out-degree.
   const state = new Map<string, 'unvisited' | 'active' | 'done'>();
   const dagOut = new Map<string, string[]>();
-  const dagIn = new Map<string, string[]>();
   const dagInDeg = new Map<string, number>();
   for (const id of comp) {
     state.set(id, 'unvisited');
     dagOut.set(id, []);
-    dagIn.set(id, []);
     dagInDeg.set(id, 0);
   }
 
@@ -53,9 +60,8 @@ export function layoutComponentSugiyama(
     state.set(u, 'active');
     for (const v of outAdj.get(u) ?? []) {
       const st = state.get(v);
-      if (st === 'active') continue; // drop back-edge for layering
+      if (st === 'active') continue;
       dagOut.get(u)?.push(v);
-      dagIn.get(v)?.push(u);
       dagInDeg.set(v, (dagInDeg.get(v) ?? 0) + 1);
       if (st === 'unvisited') dfs(v);
     }
@@ -72,7 +78,6 @@ export function layoutComponentSugiyama(
     if (state.get(id) === 'unvisited') dfs(id);
   }
 
-  // Topological longest-path layer assignment.
   const layerOf = new Map<string, number>();
   const remIn = new Map(dagInDeg);
   const q: string[] = [];
@@ -84,75 +89,194 @@ export function layoutComponentSugiyama(
     const u = q[qi]!;
     const uLayer = layerOf.get(u) ?? 0;
     for (const v of dagOut.get(u) ?? []) {
-      if ((layerOf.get(v) ?? 0) < uLayer + 1) {
-        layerOf.set(v, uLayer + 1);
-      }
+      if ((layerOf.get(v) ?? 0) < uLayer + 1) layerOf.set(v, uLayer + 1);
       const nextDeg = (remIn.get(v) ?? 0) - 1;
       remIn.set(v, nextDeg);
       if (nextDeg === 0) q.push(v);
     }
   }
 
-  let maxLayer = 0;
-  for (const l of layerOf.values()) {
-    if (l > maxLayer) maxLayer = l;
-  }
+  const forwardEdges: PrimaryEdge[] = [];
+  const perimeterBackEdges: PrimaryEdge[] = [];
+  const sameLayerEdges: PrimaryEdge[] = [];
+  const backEdgeIds = new Set<string>();
 
-  const layers: string[][] = Array.from({ length: maxLayer + 1 }, () => []);
-  for (const id of comp) {
-    layers[layerOf.get(id) ?? 0]!.push(id);
-  }
-
-  // Crossing minimization: 4 barycenter sweeps (forward + backward).
-  const allNeighbors = new Map<string, string[]>();
-  for (const id of comp) allNeighbors.set(id, []);
   for (const e of edges) {
     if (e.from === e.to) continue;
-    allNeighbors.get(e.from)?.push(e.to);
-    allNeighbors.get(e.to)?.push(e.from);
+    const lf = layerOf.get(e.from) ?? 0;
+    const lt = layerOf.get(e.to) ?? 0;
+    if (lf < lt) {
+      forwardEdges.push(e);
+    } else if (lf > lt) {
+      const hasReverse = lf - lt === 1 && directedPairs.has(`${e.to}\0${e.from}`);
+      if (!hasReverse) {
+        perimeterBackEdges.push(e);
+        backEdgeIds.add(e.pairId);
+      }
+    } else {
+      sameLayerEdges.push(e);
+    }
   }
 
-  const posInLayer = new Map<string, number>();
-  const refreshLayerIndices = (): void => {
-    for (const layer of layers) {
-      for (let i = 0; i < layer.length; i++) posInLayer.set(layer[i]!, i);
+  return { layerOf, forwardEdges, perimeterBackEdges, sameLayerEdges, backEdgeIds };
+}
+
+function medianOf(values: number[]): number {
+  values.sort((a, b) => a - b);
+  const mid = values.length >> 1;
+  return values.length % 2 === 1 ? values[mid]! : (values[mid - 1]! + values[mid]!) / 2;
+}
+
+function alignLayersVertically(
+  layers: readonly (readonly string[])[],
+  stepEdges: readonly { readonly from: string; readonly to: string }[],
+  layerOf: ReadonlyMap<string, number>,
+  extents: ReadonlyMap<string, ExtentBox>,
+  rowGapY: number,
+): Map<string, number> {
+  const yOf = new Map<string, number>();
+  const prevAdj = new Map<string, string[]>();
+  const nextAdj = new Map<string, string[]>();
+  for (const e of stepEdges) {
+    const lf = layerOf.get(e.from);
+    const lt = layerOf.get(e.to);
+    if (lf === undefined || lt === undefined) continue;
+    if (lt === lf + 1) {
+      (nextAdj.get(e.from) ?? nextAdj.set(e.from, []).get(e.from)!).push(e.to);
+      (prevAdj.get(e.to) ?? prevAdj.set(e.to, []).get(e.to)!).push(e.from);
     }
-  };
-  refreshLayerIndices();
+  }
 
-  for (let pass = 0; pass < 4; pass++) {
-    const indices =
-      pass % 2 === 0
-        ? Array.from({ length: layers.length }, (_, i) => i)
-        : Array.from({ length: layers.length }, (_, i) => layers.length - 1 - i);
-    const refOffset = pass % 2 === 0 ? -1 : 1;
+  for (const layer of layers) {
+    let totalH = 0;
+    for (let i = 0; i < layer.length; i++) {
+      const ext = extents.get(layer[i]!) ?? FALLBACK_EXTENT;
+      totalH += ext.top + ext.bottom;
+      if (i > 0) totalH += rowGapY;
+    }
+    let curY = -totalH / 2;
+    for (const id of layer) {
+      const ext = extents.get(id) ?? FALLBACK_EXTENT;
+      const cy = curY + ext.top;
+      yOf.set(id, cy);
+      curY = cy + ext.bottom + rowGapY;
+    }
+  }
 
-    for (const li of indices) {
-      const refLayer = li + refOffset;
-      if (refLayer < 0 || refLayer >= layers.length) continue;
+  for (let sweep = 0; sweep < 6; sweep++) {
+    const forward = sweep % 2 === 0;
+    const start = forward ? 1 : layers.length - 2;
+    const end = forward ? layers.length : -1;
+    const step = forward ? 1 : -1;
+
+    for (let li = start; li !== end; li += step) {
       const layer = layers[li]!;
-      const scored = layer.map((id, idx) => {
-        const refNeighbors = (allNeighbors.get(id) ?? []).filter((nb) => layerOf.get(nb) === refLayer);
-        if (refNeighbors.length === 0) return { id, score: idx, idx };
-        let sum = 0;
-        for (const nb of refNeighbors) sum += posInLayer.get(nb) ?? 0;
-        return { id, score: sum / refNeighbors.length, idx };
-      });
-      scored.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.idx - b.idx));
-      layers[li] = scored.map((s) => s.id);
-      refreshLayerIndices();
+      if (layer.length === 0) continue;
+
+      for (const id of layer) {
+        const vals: number[] = [];
+        const refs = forward ? prevAdj.get(id) : nextAdj.get(id);
+        if (refs !== undefined) {
+          for (const nb of refs) {
+            const ny = yOf.get(nb);
+            if (ny !== undefined) vals.push(ny);
+          }
+        }
+        if (isDummyId(id)) {
+          const otherRefs = forward ? nextAdj.get(id) : prevAdj.get(id);
+          if (otherRefs !== undefined) {
+            for (const nb of otherRefs) {
+              const ny = yOf.get(nb);
+              if (ny !== undefined) vals.push(ny);
+            }
+          }
+        }
+        if (vals.length > 0) {
+          yOf.set(id, isDummyId(id) ? vals.reduce((a, b) => a + b, 0) / vals.length : medianOf(vals));
+        }
+      }
+
+      const n = layer.length;
+      const topDown = new Array<number>(n);
+      const bottomUp = new Array<number>(n);
+
+      let minTop = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const id = layer[i]!;
+        const ext = extents.get(id) ?? FALLBACK_EXTENT;
+        let cy = yOf.get(id) ?? 0;
+        if (cy - ext.top < minTop) cy = minTop + ext.top;
+        topDown[i] = cy;
+        minTop = cy + ext.bottom + rowGapY;
+      }
+
+      let maxBottom = Infinity;
+      for (let i = n - 1; i >= 0; i--) {
+        const id = layer[i]!;
+        const ext = extents.get(id) ?? FALLBACK_EXTENT;
+        let cy = yOf.get(id) ?? 0;
+        if (cy + ext.bottom > maxBottom) cy = maxBottom - ext.bottom;
+        bottomUp[i] = cy;
+        maxBottom = cy - ext.top - rowGapY;
+      }
+
+      let minFinalTop = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const id = layer[i]!;
+        const ext = extents.get(id) ?? FALLBACK_EXTENT;
+        let cy = (topDown[i]! + bottomUp[i]!) / 2;
+        if (cy - ext.top < minFinalTop) cy = minFinalTop + ext.top;
+        yOf.set(id, cy);
+        minFinalTop = cy + ext.bottom + rowGapY;
+      }
     }
   }
 
-  // Compute column X positions respecting node/contour widths and label footprints.
-  const colX: number[] = new Array<number>(layers.length).fill(0);
+  return yOf;
+}
+
+/** Places one connected component via multi-phase Sugiyama layout and returns routed bend points. */
+export function layoutComponentSugiyama(
+  comp: readonly string[],
+  edges: readonly PrimaryEdge[],
+  extents: ReadonlyMap<string, ExtentBox>,
+  layerGapX: number,
+  rowGapY: number,
+  foldableIds?: ReadonlySet<string>,
+): SugiyamaResult {
+  const centers = new Map<string, Point>();
+  const resultLayerOf = new Map<string, number>();
+  const routedEdgePoints = new Map<string, Point[]>();
+  if (comp.length === 0) {
+    return { centers, layerOf: resultLayerOf, routedEdgePoints, backEdgeIds: new Set() };
+  }
+  if (comp.length === 1) {
+    centers.set(comp[0]!, { x: 0, y: 0 });
+    resultLayerOf.set(comp[0]!, 0);
+    return { centers, layerOf: resultLayerOf, routedEdgePoints, backEdgeIds: new Set() };
+  }
+
+  const dag = breakCyclesAndAssignLayers(comp, edges);
+  const folded = foldLargeLeafFanouts(
+    comp,
+    edges,
+    dag.layerOf,
+    dag.forwardEdges,
+    extents,
+    layerGapX,
+    rowGapY,
+    foldableIds,
+  );
+  const sub = subdivideLongEdges(folded.layers, folded.layerOf, folded.forwardEdges, folded.extents);
+  const orderedLayers = minimizeCrossings(sub.layers, sub.stepEdges, sub.layerOf, 16);
+
+  const colX = new Array<number>(orderedLayers.length).fill(0);
   let prevRightEdge = 0;
-  for (let li = 0; li < layers.length; li++) {
-    const layer = layers[li]!;
+  for (let li = 0; li < orderedLayers.length; li++) {
     let maxLeft = 16;
     let maxRight = 24;
-    for (const id of layer) {
-      const ext = extents.get(id);
+    for (const id of orderedLayers[li]!) {
+      const ext = sub.extentsWithDummies.get(id);
       if (ext !== undefined) {
         if (ext.left > maxLeft) maxLeft = ext.left;
         if (ext.right > maxRight) maxRight = ext.right;
@@ -163,54 +287,60 @@ export function layoutComponentSugiyama(
     prevRightEdge = cx + maxRight;
   }
 
-  // Initial Y stacking centered around 0 per column, then 2 barycenter Y-alignment passes + overlap cleanup.
-  const yOf = new Map<string, number>();
-  const packColumn = (layer: readonly string[]): void => {
-    let totalH = 0;
-    for (let i = 0; i < layer.length; i++) {
-      const ext = extents.get(layer[i]!) ?? { left: 16, right: 20, top: 20, bottom: 16 };
-      totalH += ext.top + ext.bottom;
-      if (i > 0) totalH += rowGapY;
-    }
-    let curY = -totalH / 2;
-    for (const id of layer) {
-      const ext = extents.get(id) ?? { left: 16, right: 20, top: 20, bottom: 16 };
-      const cy = curY + ext.top;
-      yOf.set(id, cy);
-      curY = cy + ext.bottom + rowGapY;
-    }
-  };
-  for (const layer of layers) packColumn(layer);
-
-  for (let iter = 0; iter < 2; iter++) {
-    for (let li = 0; li < layers.length; li++) {
-      const layer = layers[li]!;
-      if (layer.length <= 1) continue;
-      // Nudge each node's y toward the average y of its neighbors in adjacent columns.
-      for (const id of layer) {
-        const adj = (allNeighbors.get(id) ?? []).filter((nb) => layerOf.get(nb) !== li);
-        if (adj.length === 0) continue;
-        let sum = 0;
-        for (const nb of adj) sum += yOf.get(nb) ?? 0;
-        yOf.set(id, sum / adj.length);
-      }
-      // Sweep top-to-bottom to enforce strict vertical separation.
-      let minTopAllowed = -Infinity;
-      for (const id of layer) {
-        const ext = extents.get(id) ?? { left: 16, right: 20, top: 20, bottom: 16 };
-        let cy = yOf.get(id) ?? 0;
-        if (cy - ext.top < minTopAllowed) cy = minTopAllowed + ext.top;
-        yOf.set(id, cy);
-        minTopAllowed = cy + ext.bottom + rowGapY;
-      }
-    }
-  }
-
-  for (let li = 0; li < layers.length; li++) {
+  const yOf = alignLayersVertically(orderedLayers, sub.stepEdges, sub.layerOf, sub.extentsWithDummies, rowGapY);
+  const allPositions = new Map<string, Point>();
+  for (let li = 0; li < orderedLayers.length; li++) {
     const cx = colX[li] ?? 0;
-    for (const id of layers[li]!) {
-      result.set(id, { x: cx, y: yOf.get(id) ?? 0 });
+    for (const id of orderedLayers[li]!) {
+      allPositions.set(id, { x: cx, y: yOf.get(id) ?? 0 });
     }
   }
-  return result;
+
+  const longPolylines = extractLongEdgePolylines(folded.forwardEdges, sub.dummyChainsByPairKey, allPositions);
+  for (const [pairId, pts] of longPolylines) routedEdgePoints.set(pairId, pts);
+
+  unpackLeafGrids(
+    folded.grids,
+    dag.forwardEdges,
+    allPositions,
+    sub.layerOf,
+    extents,
+    centers,
+    resultLayerOf,
+    routedEdgePoints,
+  );
+
+  for (const id of comp) {
+    if (centers.has(id)) continue;
+    const p = allPositions.get(id);
+    if (p !== undefined) centers.set(id, p);
+    resultLayerOf.set(id, sub.layerOf.get(id) ?? 0);
+  }
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [id, p] of centers) {
+    const ext = extents.get(id) ?? FALLBACK_EXTENT;
+    if (p.y - ext.top < minY) minY = p.y - ext.top;
+    if (p.y + ext.bottom > maxY) maxY = p.y + ext.bottom;
+  }
+  for (const pts of routedEdgePoints.values()) {
+    for (const pt of pts) {
+      if (pt.y - 12 < minY) minY = pt.y - 12;
+      if (pt.y + 12 > maxY) maxY = pt.y + 12;
+    }
+  }
+  if (!Number.isFinite(minY)) {
+    minY = -20;
+    maxY = 20;
+  }
+
+  const realLayers = orderedLayers.map((layer) => layer.filter((id) => !isDummyId(id) && !isLeafGridId(id)));
+  const sameRoutes = routeSameLayerEdges(dag.sameLayerEdges, realLayers, resultLayerOf, centers, extents);
+  for (const [pairId, pts] of sameRoutes) routedEdgePoints.set(pairId, pts);
+
+  const backRoutes = routeBackEdges(dag.perimeterBackEdges, centers, extents, { minY, maxY });
+  for (const [pairId, pts] of backRoutes) routedEdgePoints.set(pairId, pts);
+
+  return { centers, layerOf: resultLayerOf, routedEdgePoints, backEdgeIds: dag.backEdgeIds };
 }

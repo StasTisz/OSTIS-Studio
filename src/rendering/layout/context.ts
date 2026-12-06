@@ -14,7 +14,6 @@ import {
 } from '../../core/model.ts';
 import { NODE_RADIUS, estimateLinkBox, isVisibleLink } from '../geometry.ts';
 import {
-  CHAR_WIDTH_PX,
   DEFAULT_COMPONENT_GAP,
   DEFAULT_CONTOUR_PADDING,
   DEFAULT_LAYER_GAP_X,
@@ -255,18 +254,41 @@ export function translateSubtree(
   }
 }
 
+/**
+ * Estimates display label width for italic 600 13px system-ui without DOM Canvas `measureText`,
+ * accounting for wider Cyrillic glyphs and narrower punctuation/thin Latin characters.
+ */
+export function estimateLabelWidth(label: string): number {
+  if (label.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < label.length; i++) {
+    const ch = label[i]!;
+    if (/[ilI1.,:;'|! ]/.test(ch)) {
+      sum += 4.4;
+    } else if (/[\u0410-\u042F\u0401]/.test(ch)) {
+      sum += 9.0;
+    } else if (/[\u0400-\u04FF]/.test(ch)) {
+      sum += 7.8;
+    } else if (/[A-Z]/.test(ch)) {
+      sum += 8.2;
+    } else {
+      sum += 7.4;
+    }
+  }
+  return Math.min(MAX_LABEL_EXTENT_PX, Math.ceil(sum + 12));
+}
+
 /** Space a node needs around its centre: the link card, or the glyph plus its label. */
 export function nodeExtent(node: ScgNode): ExtentBox {
   if (isVisibleLink(node)) {
     const box = estimateLinkBox(node);
     return { left: box.width / 2, right: box.width / 2, top: box.height / 2, bottom: box.height / 2 };
   }
-  const label = getDisplayIdtf(node);
-  const labelW = label.length > 0 ? Math.min(MAX_LABEL_EXTENT_PX, label.length * CHAR_WIDTH_PX + 10) : 0;
+  const labelW = estimateLabelWidth(getDisplayIdtf(node));
   return {
     left: NODE_RADIUS + 6,
     right: Math.max(NODE_RADIUS + 8, NODE_RADIUS + 6 + labelW),
-    top: NODE_RADIUS + 16,
+    top: NODE_RADIUS + 18,
     bottom: NODE_RADIUS + 8,
   };
 }

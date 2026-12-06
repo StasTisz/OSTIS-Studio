@@ -23,7 +23,14 @@ export const DEFAULT_ROW_GAP_Y = 38;
 export const DEFAULT_COMPONENT_GAP = 72;
 export const DEFAULT_CONTOUR_PADDING = 36;
 export const CHAR_WIDTH_PX = 7.2;
-export const MAX_LABEL_EXTENT_PX = 210;
+export const MAX_LABEL_EXTENT_PX = 300;
+
+export interface SugiyamaResult {
+  readonly centers: Map<string, Point>;
+  readonly layerOf: Map<string, number>;
+  readonly routedEdgePoints: Map<string, Point[]>;
+  readonly backEdgeIds: ReadonlySet<string>;
+}
 
 export interface PairShape {
   points: Point[];
