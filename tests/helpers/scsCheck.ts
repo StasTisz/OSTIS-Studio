@@ -94,6 +94,19 @@ export function assertValidScs(text: string): void {
       continue;
     }
 
+    // Comments defined on HIDDEN channel by `standards/scs-grammar/scs.g4`
+    if (char === '/' && text[pos + 1] === '/') {
+      const nl = text.indexOf('\n', pos + 2);
+      pos = nl === -1 ? text.length : nl + 1;
+      continue;
+    }
+    if (char === '/' && text[pos + 1] === '*') {
+      const close = text.indexOf('*/', pos + 2);
+      if (close === -1) fail('unterminated block comment /* ... */', pos);
+      pos = close + 2;
+      continue;
+    }
+
     const frame = topFrame();
 
     // Variable sc-link literal: `_[...]` (note: `_[*` is invalid).
@@ -317,6 +330,19 @@ export function assertValidScs(text: string): void {
       let end = pos;
       while (end < text.length && IDENTIFIER_CHAR.test(text[end] ?? '')) end++;
       const ident = text.slice(pos, end);
+      if (
+        !frame.atSentenceStart &&
+        (lastToken === 'identifier' ||
+          lastToken === 'content' ||
+          lastToken === 'url' ||
+          lastToken === '@alias' ||
+          lastToken === ')' ||
+          lastToken === '}' ||
+          lastToken === '*]' ||
+          lastToken === '*)')
+      ) {
+        fail(`unexpected identifier "${ident}" without a preceding connector or ";;"`, pos);
+      }
       if (!isValidScsSystemIdtf(ident) && ident !== '...' && ident !== '_...') {
         fail(`invalid system identifier "${ident}"`, pos);
       }

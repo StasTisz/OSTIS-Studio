@@ -6,11 +6,12 @@
  *    hubs so radial branches comb cleanly off a vertical bus.
  */
 
-import { createBus } from '../../core/document.ts';
+import { NO_PARENT, createBus } from '../../core/document.ts';
 import type { ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
 import { isClassifierNode } from './builderAliasing.ts';
 import type { IrTriple, ScsIr } from './ir.ts';
+import { buildLinkLocalKey, buildScopedKey } from './layoutSchema.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf } from './mapping.ts';
 
 export interface FoldedMainIdtf {
@@ -52,13 +53,42 @@ function resolveFoldTargetKey(ir: ScsIr, triple: IrTriple): string | undefined {
   return undefined;
 }
 
+function irScopeKey(ir: ScsIr, scopeIrId: string): string {
+  const parts: string[] = [];
+  let cur = scopeIrId;
+  const seen = new Set<string>();
+  while (cur !== NO_PARENT && !seen.has(cur)) {
+    seen.add(cur);
+    const c = ir.contours.get(cur);
+    if (c === undefined) break;
+    parts.push(c.name ?? `..contour_${cur}`);
+    cur = c.parentScopeIrId;
+  }
+  return parts.reverse().join('/');
+}
+
+function isLinkPreserved(
+  preservedLinkKeys: ReadonlySet<string> | undefined,
+  scopeKey: string,
+  linkData: string,
+): boolean {
+  if (preservedLinkKeys === undefined || preservedLinkKeys.size === 0) return false;
+  const baseKey = buildScopedKey(scopeKey, buildLinkLocalKey(false, true, linkData));
+  if (preservedLinkKeys.has(baseKey)) return true;
+  const prefix = `${baseKey}#`;
+  for (const key of preservedLinkKeys) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
 /**
  * Finds `X => nrel_main_idtf: [Text] (* <- lang_*;; *);;` triples safe to store inside
  * `element.mainIdtfs`. Any triple whose link, tag arc, or main arc is referenced elsewhere,
  * lacks an explicit `lang_*` tag, has a `sc_link_class` type, or collides on `(target, lang)`
  * is preserved verbatim as SCg elements.
  */
-export function analyzeFoldableMainIdtfs(ir: ScsIr): MainIdtfFoldPlan {
+export function analyzeFoldableMainIdtfs(ir: ScsIr, preservedLinkKeys?: ReadonlySet<string>): MainIdtfFoldPlan {
   const referencedPairIrIds = new Set<string>();
   const triplesTouchingLink = new Map<string, IrTriple[]>();
 
@@ -92,7 +122,8 @@ export function analyzeFoldableMainIdtfs(ir: ScsIr): MainIdtfFoldPlan {
       t.dst.isVar ||
       t.dst.url ||
       t.dst.data.length === 0 ||
-      ir.linkDeclaredScType.has(t.dst.key)
+      ir.linkDeclaredScType.has(t.dst.key) ||
+      isLinkPreserved(preservedLinkKeys, irScopeKey(ir, t.scopeIrId), t.dst.data)
     ) {
       continue;
     }

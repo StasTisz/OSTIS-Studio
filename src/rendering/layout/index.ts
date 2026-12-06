@@ -13,15 +13,20 @@
  */
 
 import type { ScgDocument } from '../../core/model.ts';
+import { shiftUnroutedBuses } from './buses.ts';
 import { createLayoutContext } from './context.ts';
 import { layoutComponent } from './components.ts';
-import { shiftUnroutedBuses } from './buses.ts';
+import { layoutIncremental } from './incremental.ts';
 import { fitContourBox, packComponents } from './packing.ts';
 import { buildPrimaryGraph, splitIntoComponents } from './primaryGraph.ts';
 import { extractSatellites } from './satellites.ts';
 import type { LayoutOptions, LayoutSnapshot } from './types.ts';
 
 export function layoutScgDocument(doc: ScgDocument, options: LayoutOptions = {}): void {
+  if (options.pinnedIds !== undefined && options.pinnedIds.size > 0) {
+    layoutIncremental(doc, options.pinnedIds, options, computeScgLayout);
+    return;
+  }
   const snapshot = computeScgLayout(doc, options);
   for (const [id, pos] of snapshot.nodePositions) {
     const el = doc.elements.get(id);

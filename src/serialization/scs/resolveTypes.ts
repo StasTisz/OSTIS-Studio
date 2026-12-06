@@ -73,6 +73,10 @@ export interface ResolvedScsDocument {
   readonly pairs: Map<string, ResolvedPair>;
   /** Keyed by NO_PARENT and by every contour id. */
   readonly scopes: Map<string, ScopePlan>;
+  /** Canonical semantic node id for every `ScgNode` in the source document (resolving visual clones). */
+  readonly canonicalNodeMap: ReadonlyMap<string, string>;
+  /** Effective scope id (`NO_PARENT` or contour id) for every surviving element. */
+  readonly scopeOfElement: ReadonlyMap<string, string>;
   readonly warnings: string[];
 }
 

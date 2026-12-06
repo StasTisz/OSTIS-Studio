@@ -25,11 +25,12 @@ export function ScsPreviewTab({
   onToast,
 }: ScsPreviewTabProps) {
   const [copied, setCopied] = useState(false);
+  const [includeLayout, setIncludeLayout] = useState(false);
 
   const scsResult = useMemo(
-    () => writeScs(doc, { mapStandardKeynodes }),
+    () => writeScs(doc, { mapStandardKeynodes, includeLayout }),
     // `revision` invalidates when `doc` is mutated in place across commands.
-    [doc, revision, mapStandardKeynodes],
+    [doc, revision, mapStandardKeynodes, includeLayout],
   );
 
   const handleCopyScs = async (text: string): Promise<void> => {
@@ -60,6 +61,10 @@ export function ScsPreviewTab({
           <span>Подставлять ключевые узлы OSTIS (nrel_*, rrel_*, lang_*)</span>
         </label>
       )}
+      <label className="checkbox-row scs-option-row">
+        <input type="checkbox" checked={includeLayout} onChange={() => setIncludeLayout((v) => !v)} />
+        <span>Включить раскладку SCg (@ostis-studio-layout)</span>
+      </label>
 
       {scsResult.warnings.length > 0 && (
         <details className="warnings-box">

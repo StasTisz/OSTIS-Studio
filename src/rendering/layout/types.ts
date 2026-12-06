@@ -9,6 +9,8 @@ export interface LayoutOptions {
   readonly rowGapY?: number;
   readonly componentGap?: number;
   readonly contourPadding?: number;
+  /** Elements whose saved positions/shapes must remain intact; only newly added elements are laid out. */
+  readonly pinnedIds?: ReadonlySet<string>;
 }
 
 export interface ResolvedLayoutOptions {

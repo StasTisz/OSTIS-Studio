@@ -10,22 +10,49 @@
 
 import type { ScgDocument } from '../../core/model.ts';
 import { buildDocumentFromIr, type BuildOptions } from './builder.ts';
+import { applyScsLayout } from './layoutImport.ts';
+import { extractScsLayoutBlock } from './layoutSchema.ts';
 import { parseScs } from './parser.ts';
 
 export { ScsParseError } from './error.ts';
 
-export type ScsReadOptions = BuildOptions;
+export interface ScsReadOptions extends BuildOptions {
+  /** Skip restoring any embedded `@ostis-studio-layout:v1` comment block. Default: false. */
+  readonly ignoreLayout?: boolean;
+}
 
 export interface ScsReadResult {
   readonly document: ScgDocument;
   readonly warnings: string[];
+  /** True when a valid `@ostis-studio-layout:v1` block restored at least one element's geometry. */
+  readonly hasLayout?: boolean;
+  /** Element ids whose geometry/topology was restored from `@ostis-studio-layout:v1`. */
+  readonly layoutRestoredIds?: ReadonlySet<string>;
 }
 
 /**
  * Reads SCs source text. Throws `ScsParseError` (with 1-based line/column) on syntax errors;
- * semantic oddities the reader can work around come back as `warnings`.
+ * semantic oddities the reader can work around come back as `warnings`. When an embedded
+ * `@ostis-studio-layout:v1` comment block is present and valid, restores saved SCg geometry.
  */
 export function readScs(input: string, options: ScsReadOptions = {}): ScsReadResult {
+  const layout = options.ignoreLayout ? undefined : extractScsLayoutBlock(input);
   const ir = parseScs(input);
-  return buildDocumentFromIr(ir, options);
+  if (layout === undefined) {
+    return buildDocumentFromIr(ir, options);
+  }
+
+  const preservedLinkKeys = new Set(Object.keys(layout.nodes).filter((k) => k.includes('link:')));
+  const built = buildDocumentFromIr(ir, {
+    ...options,
+    foldMainIdtf: layout.foldMainIdtf ?? options.foldMainIdtf ?? true,
+    preserveTopologyForLayout: true,
+    preservedLinkKeys,
+  });
+  const restoredIds = applyScsLayout(built.document, layout);
+  return {
+    ...built,
+    hasLayout: restoredIds.size > 0,
+    ...(restoredIds.size > 0 ? { layoutRestoredIds: restoredIds } : {}),
+  };
 }

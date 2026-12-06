@@ -40,6 +40,7 @@ export function App() {
   const [mapStandardKeynodes, setMapStandardKeynodes] = useState(DEFAULT_MAP_STANDARD_KEYNODES);
   const [compactScsImport, setCompactScsImport] = useState(true);
   const [hideDictionaryNodes, setHideDictionaryNodes] = useState(true);
+  const [saveScsWithLayout, setSaveScsWithLayout] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );
@@ -52,7 +53,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  const io = useDocumentIO(controller, showToast, mapStandardKeynodes, compactScsImport);
+  const io = useDocumentIO(controller, showToast, mapStandardKeynodes, compactScsImport, saveScsWithLayout);
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
@@ -211,6 +212,8 @@ export function App() {
         hideDictionaryNodes={hideDictionaryNodes}
         redundantDictCount={redundantDictIds.size}
         onToggleHideDictionaryNodes={() => setHideDictionaryNodes((v) => !v)}
+        saveScsWithLayout={saveScsWithLayout}
+        onToggleSaveScsWithLayout={() => setSaveScsWithLayout((v) => !v)}
         gridStyle={gridStyle}
         onSetGridStyle={setGridStyle}
         zoomPercent={zoomPercent}
