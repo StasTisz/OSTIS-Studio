@@ -79,10 +79,13 @@ test('writeScs emits canonical multilingual nrel_main_idtf sorted deterministica
 });
 
 test('writeScs deduplicates explicit nrel_main_idtf triples against synthetic mainIdtfs', () => {
-  const imported = readScs(`
+  const imported = readScs(
+    `
     sc_node_class -> concept_sun;;
     concept_sun => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;
-  `);
+  `,
+    { foldMainIdtf: false },
+  );
   assert.deepEqual(imported.warnings, []);
 
   const sun = [...imported.document.elements.values()].find(

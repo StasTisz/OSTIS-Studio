@@ -171,7 +171,12 @@ export function renderInline(ctx: ScsFormatContext, inline: InlineTarget, target
     return `{\n${memberLines.join('\n')}\n${targetPad}}`;
   }
   const innerPad = `${targetPad}${ctx.indent}`;
-  const preds = inline.predicates.map((edge) => edgeToPredicate(ctx, edge));
+  const helperNode = inline.named ? ctx.resolved.nodes.get(inline.nodeId) : undefined;
+  const mainPreds =
+    helperNode !== undefined && helperNode.mainIdtfs.length > 0
+      ? buildMainIdtfPredicates(ctx, helperNode.scopeId, helperNode.scsId, helperNode.mainIdtfs)
+      : [];
+  const preds = [...mainPreds, ...inline.predicates.map((edge) => edgeToPredicate(ctx, edge))];
   const bodyLines = formatPredicatesBody(preds, innerPad, ctx.indent);
   const prefix = inline.named ? ctx.refOf(inline.nodeId) : '...';
   return `${prefix}\n${targetPad}(*\n${bodyLines.join('\n')}\n${targetPad}*)`;

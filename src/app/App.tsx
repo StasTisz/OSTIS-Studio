@@ -30,6 +30,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [quickIdtf, setQuickIdtf] = useState<QuickIdtfState | null>(null);
   const [mapStandardKeynodes, setMapStandardKeynodes] = useState(DEFAULT_MAP_STANDARD_KEYNODES);
+  const [compactScsImport, setCompactScsImport] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );
@@ -42,7 +43,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  const io = useDocumentIO(controller, showToast, mapStandardKeynodes);
+  const io = useDocumentIO(controller, showToast, mapStandardKeynodes, compactScsImport);
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
@@ -187,6 +188,8 @@ export function App() {
         onTogglePanel={togglePanel}
         themeMode={themeMode}
         onToggleTheme={() => setThemeMode((m) => (m === 'light' ? 'dark' : 'light'))}
+        compactScsImport={compactScsImport}
+        onToggleCompactScsImport={() => setCompactScsImport((v) => !v)}
         gridStyle={gridStyle}
         onSetGridStyle={setGridStyle}
         zoomPercent={zoomPercent}

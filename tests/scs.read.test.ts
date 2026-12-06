@@ -71,8 +71,15 @@ test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, cont
   assert.equal(contours[0]?.systemIdtf, 'outer_contour');
 
   const nodes = byKind(document, 'node');
-  const escapedLink = nodes.find((n) => n.content.data === 'Угроза [1] * \\');
-  assert.ok(escapedLink, 'escaped sc-link content should unescape cleanly');
+  const conceptThreat = nodes.find((n) => n.systemIdtf === 'concept_threat');
+  assert.equal(
+    conceptThreat?.mainIdtfs['lang_ru'],
+    'Угроза [1] * \\',
+    'default foldMainIdtf folds unescaped sc-link directly into node.mainIdtfs',
+  );
+  const rawDoc = readScs(src, { foldMainIdtf: false }).document;
+  const rawEscapedLink = byKind(rawDoc, 'node').find((n) => n.content.data === 'Угроза [1] * \\');
+  assert.ok(rawEscapedLink, 'raw mode keeps escaped sc-link node with unescaped content');
   const varLink = nodes.find((n) => n.systemIdtf === 'var_node');
   assert.equal(varLink?.content.data, 'temp');
   assert.equal(varLink?.scType, ScType.VarNodeLink.value);

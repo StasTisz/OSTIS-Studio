@@ -10,7 +10,7 @@ import type { ByteEncodingName } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 import { readGwf } from '../serialization/gwf/read.ts';
 import { writeGwfWithWarnings } from '../serialization/gwf/write.ts';
-import { readScs } from '../serialization/scs/read.ts';
+import { readScs, type ScsReadOptions } from '../serialization/scs/read.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
 import { layoutScgDocument } from '../rendering/layout/index.ts';
 import { UTF_8 } from '../serialization/text/encoding.ts';
@@ -43,9 +43,9 @@ export interface DocumentIO {
   readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
-function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
+function parseSample(sample: BuiltinSample, bytes: Uint8Array, scsOptions: ScsReadOptions) {
   if (sample.format === 'scs') {
-    const result = readScs(UTF_8.decode(bytes));
+    const result = readScs(UTF_8.decode(bytes), scsOptions);
     layoutScgDocument(result.document);
     return { document: result.document, warnings: result.warnings, encoding: 'utf-8' as ByteEncodingName };
   }
@@ -53,10 +53,15 @@ function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
   return { document: result.document, warnings: result.warnings, encoding: result.document.gwf?.encoding ?? 'utf-8' };
 }
 
+function scsReadOptionsFor(compact: boolean): ScsReadOptions {
+  return compact ? { foldMainIdtf: true } : { foldMainIdtf: false, hubBusThreshold: 0 };
+}
+
 export function useDocumentIO(
   controller: EditorController,
   showToast: (message: string) => void,
   mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
+  compactScsImport = true,
 ): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
   const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
@@ -72,7 +77,7 @@ export function useDocumentIO(
     void fetchSampleBytes(sample.url)
       .then((bytes) => {
         if (cancelled) return;
-        const parsed = parseSample(sample, bytes);
+        const parsed = parseSample(sample, bytes, { foldMainIdtf: true });
         controller.loadDocument(parsed.document, true);
         setDocName(sample.fileName);
         setSaveEncoding(parsed.encoding);
@@ -99,7 +104,7 @@ export function useDocumentIO(
   const loadScsText = useCallback(
     (text: string, fileName = 'spec_example.scs'): void => {
       try {
-        const { document: loaded, warnings } = readScs(text);
+        const { document: loaded, warnings } = readScs(text, scsReadOptionsFor(compactScsImport));
         // SCs carries no coordinates; place the imported elements on the canvas.
         layoutScgDocument(loaded);
         controller.loadDocument(loaded, true);
@@ -114,7 +119,7 @@ export function useDocumentIO(
         showToast(err instanceof Error ? err.message : 'Ошибка разбора SCs');
       }
     },
-    [controller, showToast],
+    [controller, compactScsImport, showToast],
   );
 
   const loadSample = useCallback(
@@ -124,7 +129,7 @@ export function useDocumentIO(
       if (sample === undefined) return;
       try {
         const bytes = await fetchSampleBytes(sample.url);
-        const parsed = parseSample(sample, bytes);
+        const parsed = parseSample(sample, bytes, scsReadOptionsFor(compactScsImport));
         controller.loadDocument(parsed.document, true);
         setDocName(sample.fileName);
         setSaveEncoding(parsed.encoding);
@@ -138,7 +143,7 @@ export function useDocumentIO(
         showToast(err instanceof Error ? err.message : 'Ошибка загрузки примера');
       }
     },
-    [controller, showToast],
+    [controller, compactScsImport, showToast],
   );
 
   const openFile = useCallback(
