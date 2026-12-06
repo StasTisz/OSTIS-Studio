@@ -11,7 +11,15 @@ import {
   type ScNodeSemantic,
 } from '../core/types.ts';
 import type { Canvas2DContext } from './canvas.ts';
-import { NODE_NOT_DEFINE_RADIUS, NODE_RADIUS, NODE_VAR_HALF, isVisibleLink, type LinkBox } from './geometry.ts';
+import {
+  NODE_NOT_DEFINE_RADIUS,
+  NODE_RADIUS,
+  NODE_VAR_HALF,
+  buildContentDataUrl,
+  isRenderableImageNode,
+  isVisibleLink,
+  type LinkBox,
+} from './geometry.ts';
 import { resolveElementColor, type ElementDrawState, type RenderTheme } from './theme.ts';
 
 function traceRoundedRect(ctx: Canvas2DContext, x: number, y: number, w: number, h: number, r: number): void {
@@ -253,6 +261,13 @@ function drawLinkCard(
 
   ctx.clip();
   ctx.setLineDash([]);
+  if (isRenderableImageNode(node) && ctx.drawDataImage !== undefined) {
+    const dataUrl = buildContentDataUrl(node);
+    if (dataUrl !== undefined && ctx.drawDataImage(dataUrl, x + 4, y + 4, box.width - 8, box.height - 8)) {
+      ctx.restore();
+      return;
+    }
+  }
   if (isUrl) {
     ctx.fillStyle = borderColor;
     ctx.fillRect(x, y, 3, box.height);

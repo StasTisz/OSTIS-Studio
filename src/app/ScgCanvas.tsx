@@ -4,8 +4,8 @@ import type { EditorController } from '../input/controller.ts';
 import type { PointerSample } from '../input/types.ts';
 import type { InputPointerKind } from '../rendering/hitTest.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
-import type { Canvas2DContext } from '../rendering/canvas.ts';
 import { renderScene, type GridStyle } from '../rendering/renderer.ts';
+import { createCanvasImageCache, wrapCanvas2DContext } from './imageExport.ts';
 
 interface ScgCanvasProps {
   readonly controller: EditorController;
@@ -69,13 +69,15 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
     const canvas = canvasRef.current;
     if (canvas === null) return;
 
+    const imageCache = createCanvasImageCache(() => scheduleDrawRef.current?.());
+
     const drawFrame = (): void => {
       rafRef.current = null;
       const { width, height, dpr } = sizeRef.current;
       if (width <= 0 || height <= 0) return;
       const rawCtx = canvas.getContext('2d');
       if (rawCtx === null) return;
-      const ctx = rawCtx as unknown as Canvas2DContext;
+      const ctx = wrapCanvas2DContext(rawCtx, imageCache);
       const overlay = controller.getOverlay();
       const { theme: currentTheme, gridStyle: currentGrid, hiddenIds: currentHiddenIds } = renderOptionsRef.current;
       renderScene(

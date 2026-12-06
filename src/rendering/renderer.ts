@@ -186,7 +186,7 @@ function contourDepth(doc: ScgDocument, contour: ScgContour): number {
   return depth;
 }
 
-function labelAnchorForElement(el: ScgElement, geometry: SceneGeometry): Point | null {
+export function labelAnchorForElement(el: ScgElement, geometry: SceneGeometry): Point | null {
   switch (el.kind) {
     case 'node': {
       const box = geometry.linkBoxes.get(el.id);

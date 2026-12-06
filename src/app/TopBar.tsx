@@ -157,6 +157,31 @@ export function TopBar(props: TopBarProps) {
                 </label>
               </div>
               <div className="divider" />
+              <button
+                type="button"
+                className="menu-item"
+                title="Сохранить векторную копию графа в формате SVG (точно как на холсте)"
+                onClick={() => {
+                  io.exportSvg();
+                  setOpenMenu(null);
+                }}
+              >
+                <span>Экспорт SVG</span>
+                <span className="menu-badge">вектор</span>
+              </button>
+              <button
+                type="button"
+                className="menu-item"
+                title="Сохранить растровое изображение высокого разрешения (до 4× HiDPI)"
+                onClick={() => {
+                  void io.exportPng();
+                  setOpenMenu(null);
+                }}
+              >
+                <span>Экспорт PNG</span>
+                <span className="menu-badge">4× HD</span>
+              </button>
+              <div className="divider" />
               <label className="menu-field">
                 <span>Кодировка .gwf</span>
                 <select

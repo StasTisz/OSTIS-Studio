@@ -1187,3 +1187,55 @@ select {
     display: none;
   }
 }
+
+.media-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.media-preview-frame {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 6px;
+  background: var(--input-bg);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.media-thumb {
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  display: block;
+}
+
+.media-audio {
+  width: 100%;
+  height: 36px;
+}
+
+.media-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.media-meta span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.media-actions > .secondary-btn {
+  flex: 1 1 auto;
+}

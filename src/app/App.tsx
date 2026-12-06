@@ -53,7 +53,44 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  const io = useDocumentIO(controller, showToast, mapStandardKeynodes, compactScsImport, saveScsWithLayout);
+  const doc = controller.getDocument();
+  const tool = controller.getTool();
+  const zoomPercent = Math.round(controller.getViewport().zoom * 100);
+  const theme = themeMode === 'dark' ? DARK_THEME : LIGHT_THEME;
+  const revision = controller.getRevision();
+
+  const prevDictIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const redundantDictIds = useMemo(() => {
+    const next = findRedundantDictionaryNodeIds(doc);
+    if (setsEqual(prevDictIdsRef.current, next)) return prevDictIdsRef.current;
+    prevDictIdsRef.current = next;
+    return next;
+  }, [doc, revision]);
+  const hiddenIds = hideDictionaryNodes && redundantDictIds.size > 0 ? redundantDictIds : undefined;
+
+  const counts: ElementCounts = useMemo(() => {
+    let nodes = 0;
+    let pairs = 0;
+    let buses = 0;
+    let contours = 0;
+    for (const el of doc.elements.values()) {
+      if (el.kind === 'node') nodes++;
+      else if (el.kind === 'pair') pairs++;
+      else if (el.kind === 'bus') buses++;
+      else contours++;
+    }
+    return { nodes, pairs, buses, contours };
+  }, [doc, revision]);
+
+  const io = useDocumentIO(
+    controller,
+    showToast,
+    mapStandardKeynodes,
+    compactScsImport,
+    saveScsWithLayout,
+    theme,
+    hiddenIds,
+  );
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
@@ -157,35 +194,6 @@ export function App() {
     },
     [io],
   );
-
-  const doc = controller.getDocument();
-  const tool = controller.getTool();
-  const zoomPercent = Math.round(controller.getViewport().zoom * 100);
-  const theme = themeMode === 'dark' ? DARK_THEME : LIGHT_THEME;
-
-  const revision = controller.getRevision();
-  const counts: ElementCounts = useMemo(() => {
-    let nodes = 0;
-    let pairs = 0;
-    let buses = 0;
-    let contours = 0;
-    for (const el of doc.elements.values()) {
-      if (el.kind === 'node') nodes++;
-      else if (el.kind === 'pair') pairs++;
-      else if (el.kind === 'bus') buses++;
-      else contours++;
-    }
-    return { nodes, pairs, buses, contours };
-  }, [doc, revision]);
-
-  const prevDictIdsRef = useRef<ReadonlySet<string>>(new Set());
-  const redundantDictIds = useMemo(() => {
-    const next = findRedundantDictionaryNodeIds(doc);
-    if (setsEqual(prevDictIdsRef.current, next)) return prevDictIdsRef.current;
-    prevDictIdsRef.current = next;
-    return next;
-  }, [doc, revision]);
-  const hiddenIds = hideDictionaryNodes && redundantDictIds.size > 0 ? redundantDictIds : undefined;
 
   const activeToolHint = TOOL_META.find((t) => t.id === tool)?.hint;
 
