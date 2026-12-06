@@ -12,7 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractScsCodeBlocks, parseSpecMarkdown } from '../src/app/specMarkdown.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
+import { SCS_ACTIVE_CONNECTOR_TABLE } from '../src/serialization/scs/connectorTable.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 
@@ -53,6 +55,105 @@ function runCommand(cmd, args, options = {}) {
     maxBuffer: 16 * 1024 * 1024,
     ...options,
   });
+}
+
+function enforceMaxSourceLoc(maxLines = 500) {
+  const srcRoot = resolve(ROOT_DIR, 'src');
+  const violations = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = resolve(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+        const text = readFileSync(abs, 'utf8');
+        const lines = text.length === 0 ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+        if (lines > maxLines) {
+          violations.push({ file: abs.slice(ROOT_DIR.length + 1), lines });
+        }
+      }
+    }
+  };
+  walk(srcRoot);
+  if (violations.length > 0) {
+    console.error(`Source file size gate failed (limit ${maxLines} LOC):`);
+    for (const v of violations) console.error(`  ${v.file}: ${v.lines} LOC`);
+    process.exit(1);
+  }
+  console.log(`Source file size gate passed (all src/*.{ts,tsx} <= ${maxLines} LOC).`);
+}
+
+function buildAll105ConnectorsFixture() {
+  const connectors = Object.keys(SCS_ACTIVE_CONNECTOR_TABLE);
+  const lines = [
+    'sc_node -> type_node; type_url_host; contour_a; contour_b;;',
+    'sc_node_tuple -> type_tuple; _var_tuple;;',
+    'sc_node_structure -> type_struct; sub_contour;;',
+    'sc_node_role_relation -> rrel_role; _rrel_var;;',
+    'sc_node_non_role_relation -> nrel_non_role; nrel_main_idtf; _nrel_var;;',
+    'sc_node_class -> type_class; lang_ru; lang_en; _var_class;;',
+    'sc_node_superclass -> type_super; _var_super;;',
+    'sc_link -> [Text sc-link content];;',
+    'sc_link_class -> [Class sc-link pattern];;',
+    'type_url_host -> "https://ostis.net";;',
+    'type_class => nrel_main_idtf: [Класс] (* <- lang_ru;; *); => nrel_main_idtf: [Class] (* <- lang_en;; *);;',
+    'sub_contour = [* contour_a -> contour_b;; *];;',
+  ];
+  const nodeDecls = [];
+  const triples = [];
+  for (let i = 0; i < connectors.length; i++) {
+    const a = `c_src_${i}`;
+    const b = `c_dst_${i}`;
+    nodeDecls.push(a, b);
+    triples.push(`${a} ${connectors[i]} ${b};;`);
+  }
+  lines.push(`sc_node -> ${nodeDecls.join('; ')};;`);
+  lines.push(...triples);
+  const source = `${lines.join('\n')}\n`;
+  const { document, warnings: readWarnings } = readScs(source);
+  const exported = writeScs(document);
+  return {
+    id: 'stress-all-105-connectors',
+    group: 'stress-010',
+    source: `synthetic ${connectors.length} active connectors`,
+    scsText: exported.text,
+    warnings: [...readWarnings, ...exported.warnings],
+  };
+}
+
+function collectExtraGateExports() {
+  const cases = [buildAll105ConnectorsFixture()];
+
+  // Group D: export legacy GWF samples with `mapStandardKeynodes: true`.
+  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
+    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
+    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
+    const exported = writeScs(document, { mapStandardKeynodes: true });
+    cases.push({
+      id: `keynodes-${name.replace(/\.gwf$/, '')}`,
+      group: 'map-standard-keynodes',
+      source: `src/app/samples/${name} (mapStandardKeynodes: true)`,
+      scsText: exported.text,
+      warnings: [...warnings, ...exported.warnings],
+    });
+  }
+
+  // Group E: compile every valid ```scs block from `docs/ostis-0.10-spec.md`.
+  const specPath = resolve(ROOT_DIR, 'docs/ostis-0.10-spec.md');
+  const specBlocks = extractScsCodeBlocks(parseSpecMarkdown(readFileSync(specPath, 'utf8'))).filter((b) => !b.invalid);
+  for (let i = 0; i < specBlocks.length; i++) {
+    const { document, warnings } = readScs(specBlocks[i].code);
+    const exported = writeScs(document);
+    cases.push({
+      id: `spec-doc-${i + 1}`,
+      group: 'spec-docs',
+      source: `docs/ostis-0.10-spec.md (block ${i + 1})`,
+      scsText: exported.text,
+      warnings: [...warnings, ...exported.warnings],
+    });
+  }
+
+  return cases;
 }
 
 function collectFixtureExports() {
@@ -247,6 +348,8 @@ function main() {
   const { requireBuilder, externalKbDir, skipCheck } = parseArgs(process.argv.slice(2));
   const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
 
+  enforceMaxSourceLoc(500);
+
   if (!skipCheck) {
     console.log('1/3 Running `npm run check` ...');
     const checkRes = runCommand('npm', ['run', 'check'], { stdio: 'inherit' });
@@ -261,7 +364,7 @@ function main() {
   rmSync(TMP_ROOT, { recursive: true, force: true });
   mkdirSync(TMP_ROOT, { recursive: true });
 
-  const cases = collectFixtureExports();
+  const cases = [...collectFixtureExports(), ...collectExtraGateExports()];
   if (externalKbDir) {
     cases.push(...collectExternalFixtureExports(externalKbDir));
   }
