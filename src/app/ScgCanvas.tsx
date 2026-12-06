@@ -58,6 +58,12 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sizeRef = useRef<{ width: number; height: number; dpr: number }>({ width: 0, height: 0, dpr: 1 });
   const rafRef = useRef<number | null>(null);
+  const renderOptionsRef = useRef<{
+    theme: RenderTheme;
+    gridStyle: GridStyle;
+    hiddenIds: ReadonlySet<string> | undefined;
+  }>({ theme, gridStyle, hiddenIds });
+  const scheduleDrawRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -71,13 +77,21 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
       if (rawCtx === null) return;
       const ctx = rawCtx as unknown as Canvas2DContext;
       const overlay = controller.getOverlay();
+      const { theme: currentTheme, gridStyle: currentGrid, hiddenIds: currentHiddenIds } = renderOptionsRef.current;
       renderScene(
         ctx,
         controller.getDocument(),
         controller.getGeometry(),
         controller.getViewport(),
         { width, height, pixelRatio: dpr },
-        { theme, overlay: { ...overlay, gridStyle, ...(hiddenIds !== undefined ? { hiddenIds } : {}) } },
+        {
+          theme: currentTheme,
+          overlay: {
+            ...overlay,
+            gridStyle: currentGrid,
+            ...(currentHiddenIds !== undefined ? { hiddenIds: currentHiddenIds } : {}),
+          },
+        },
       );
     };
 
@@ -85,16 +99,34 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
       if (rafRef.current !== null) return;
       rafRef.current = requestAnimationFrame(drawFrame);
     };
+    scheduleDrawRef.current = scheduleDraw;
 
     const updateSize = (): void => {
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const width = Math.max(1, Math.floor(rect.width));
       const height = Math.max(1, Math.floor(rect.height));
+      const pixelWidth = Math.round(width * dpr);
+      const pixelHeight = Math.round(height * dpr);
+      const prevSize = sizeRef.current;
+      const logicalChanged = prevSize.width !== width || prevSize.height !== height;
+      const backingChanged = canvas.width !== pixelWidth || canvas.height !== pixelHeight;
       sizeRef.current = { width, height, dpr };
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      controller.setSurfaceSize(width, height);
+
+      if (logicalChanged) {
+        controller.setSurfaceSize(width, height);
+      }
+      if (backingChanged) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+        if (rafRef.current !== null) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        // Changing canvas dimensions resets the bitmap; redraw synchronously to avoid a blank frame.
+        drawFrame();
+        return;
+      }
       scheduleDraw();
     };
 
@@ -116,6 +148,7 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
     canvas.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
+      scheduleDrawRef.current = null;
       observer.disconnect();
       unsubscribe();
       canvas.removeEventListener('wheel', onWheel);
@@ -124,7 +157,12 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
         rafRef.current = null;
       }
     };
-  }, [controller, theme, gridStyle, hiddenIds]);
+  }, [controller]);
+
+  useEffect(() => {
+    renderOptionsRef.current = { theme, gridStyle, hiddenIds };
+    scheduleDrawRef.current?.();
+  }, [theme, gridStyle, hiddenIds]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     const canvas = canvasRef.current;
