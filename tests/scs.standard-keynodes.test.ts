@@ -60,7 +60,8 @@ test('writeScs with mapStandardKeynodes cleans up infosec GWF subject domains an
   const structOut = writeScs(loadAppSampleGwf('infosec_structural_specification.gwf'), {
     mapStandardKeynodes: true,
   }).text;
-  assert.ok(structOut.includes('concept_subject_domain'));
+  assert.ok(structOut.includes('subject_domain'));
+  assert.ok(!structOut.includes('concept_subject_domain'));
   assert.ok(structOut.includes('nrel_ontology'));
   assert.ok(structOut.includes('rrel_maximum_studied_object_class'));
   assert.ok(structOut.includes('rrel_explored_relation'));

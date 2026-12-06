@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   SCS_ALL_CONNECTORS_BY_LENGTH,
+  SCS_DEPRECATED_KEYNODES,
   SCS_NODE_TYPE_KEYNODES,
   SCS_RESERVED_KEYNODES,
   SCS_VALID_CONNECTORS,
@@ -118,5 +119,18 @@ test('every active and deprecated keynode in scs.g4 rule idtf_lvl1_preffix match
   }
   for (const keynode of SCS_RESERVED_KEYNODES) {
     assert.ok(allSet.has(keynode), `Extra keynode in SCS_RESERVED_KEYNODES not found in scs.g4: ${keynode}`);
+  }
+
+  const deprecatedSet = new Set(deprecated);
+  assert.equal(Object.keys(SCS_DEPRECATED_KEYNODES).length, deprecatedSet.size);
+  for (const oldKeynode of deprecatedSet) {
+    assert.ok(
+      Object.hasOwn(SCS_DEPRECATED_KEYNODES, oldKeynode),
+      `Missing deprecated scs.g4 keynode in SCS_DEPRECATED_KEYNODES: ${oldKeynode}`,
+    );
+    assert.ok(
+      activeSet.has(SCS_DEPRECATED_KEYNODES[oldKeynode]!),
+      `Canonical replacement for "${oldKeynode}" must be an active scs.g4 keynode`,
+    );
   }
 });
