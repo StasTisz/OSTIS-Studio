@@ -1,9 +1,9 @@
 {
-  "name": "kbe2",
+  "name": "ostis-studio",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "KBE 2.0 — stylus-first SCg knowledge base editor for Android tablets (OSTIS)",
+  "description": "OSTIS Studio — cross-platform SCg/SCs knowledge base editor for OSTIS 0.10+",
   "engines": {
     "node": ">=22.18"
   },

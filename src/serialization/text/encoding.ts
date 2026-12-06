@@ -1,6 +1,6 @@
 import type { ByteEncodingName } from '../../core/model.ts';
 
-/** A charset KBE 2.0 can decode and encode without platform-specific help. */
+/** A charset OSTIS Studio can decode and encode without platform-specific help. */
 export interface ByteEncoding {
   readonly name: ByteEncodingName;
   /** Name as it appears in the XML declaration. */
@@ -112,7 +112,7 @@ const CP1251_LABELS = new Set(['windows-1251', 'cp1251', 'cp-1251', '1251']);
 export interface DecodedText {
   text: string;
   /**
-   * Charset the text was decoded with, as one KBE 2.0 can write back. A file in some other
+   * Charset the text was decoded with, as one OSTIS Studio can write back. A file in some other
    * charset (UTF-16, KOI8-R…) is decoded with the platform decoder and reported as UTF-8,
    * because that is the lossless encoding to save it in.
    */

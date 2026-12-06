@@ -9,7 +9,7 @@ import type { ByteEncodingName } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
 import { BUILTIN_SAMPLES } from './samples.ts';
-import type { DocumentIO } from './useDocumentIO';
+import type { DocumentIO } from './useDocumentIO.ts';
 import logoUrl from '../../assets/logo.png';
 import logoDarkUrl from '../../assets/logo_dark.png';
 import {

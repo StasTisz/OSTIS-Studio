@@ -1,5 +1,6 @@
 import { addElement, createDocument } from '../../core/document.ts';
 import {
+  GWF_LEGACY_TYPE_KEY,
   classifyLegacyIdtf,
   type GwfVersion,
   type Point,
@@ -19,6 +20,7 @@ import {
   CONTENT_ATTRS,
   CONTENT_EXTRA_PREFIX,
   CONTENT_KIND_BY_GWF,
+  GWF_IDTF_POS_KEY,
   GWF_VERSIONS,
   NODE_ATTRS,
   PAIR_ATTRS,
@@ -60,7 +62,7 @@ export function readGwf(bytes: Uint8Array): GwfReadResult {
     throw new GwfError(`Unsupported GWF version "${version ?? ''}" (only 1.6 and 2.0 exist)`);
   }
 
-  const document = createDocument({ version: version as GwfVersion, encoding: decoded.encoding });
+  const document = createDocument({ gwf: { version: version as GwfVersion, encoding: decoded.encoding } });
   const sector = root.children.find((child) => child.name === 'staticSector');
   if (sector === undefined) throw new GwfError('The document has no <staticSector> element');
 
@@ -207,19 +209,26 @@ function readNode(element: XmlElement, warnings: string[]): ScgNode {
 
   const objectExtra = readExtra(element, NODE_ATTRS);
   const contentExtra = readExtra(content, CONTENT_ATTRS, CONTENT_EXTRA_PREFIX);
-  const extra =
+  let extra =
     objectExtra === undefined
       ? contentExtra
       : contentExtra === undefined
         ? objectExtra
         : { ...objectExtra, ...contentExtra };
 
+  if (xmlAttr(element, 'idtf_pos') !== undefined) {
+    const idtfPos = intAttr(element, 'idtf_pos', context);
+    if (idtfPos !== 0) {
+      extra ??= {};
+      extra[GWF_IDTF_POS_KEY] = String(idtfPos);
+    }
+  }
+
   return {
     kind: 'node',
     ...base,
     scType: mapped.scType,
     pos: { x: requireNumber(element, 'x', context), y: requireNumber(element, 'y', context) },
-    idtfPos: xmlAttr(element, 'idtf_pos') === undefined ? 0 : intAttr(element, 'idtf_pos', context),
     content: {
       kind,
       mimeType: requireAttr(content, 'mime_type', context),
@@ -244,12 +253,15 @@ function readPair(element: XmlElement, warnings: string[]): ScgPair {
   // and writes fresh values on save (see `anchorOf` in write.ts).
   for (const name of ['b_x', 'b_y', 'e_x', 'e_y']) numberAttr(element, name, context);
 
-  const extra = readExtra(element, PAIR_ATTRS);
+  let extra = readExtra(element, PAIR_ATTRS);
+  if (mapped.legacyTemporalFuzzy) {
+    extra ??= {};
+    extra[GWF_LEGACY_TYPE_KEY] = typeRaw;
+  }
   return {
     kind: 'pair',
     ...base,
     scType: mapped.scType,
-    ...(mapped.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true as const } : {}),
     beginId: requireAttr(element, 'id_b', context),
     endId: requireAttr(element, 'id_e', context),
     beginDot: requireNumber(element, 'dotBBalance', context),

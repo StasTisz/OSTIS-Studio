@@ -281,11 +281,23 @@ export function drawNode(
     return;
   }
 
+  const isInferred = node.inferredScType !== undefined;
   const struct = decomposeNodeScType(node.inferredScType ?? node.scType).semantic;
   ctx.fillStyle = theme.nodeFill;
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.0;
   ctx.setLineDash([]);
+
+  const renderInnerMark = (radius: number, varBox: boolean): void => {
+    if (isInferred) {
+      ctx.save();
+      ctx.globalAlpha *= 0.36;
+      drawNodeInnerMark(ctx, struct, color, radius, varBox);
+      ctx.restore();
+      return;
+    }
+    drawNodeInnerMark(ctx, struct, color, radius, varBox);
+  };
 
   if (isVar) {
     const h = NODE_VAR_HALF;
@@ -294,14 +306,14 @@ export function drawNode(
     ctx.fill();
     ctx.stroke();
     ctx.clip();
-    drawNodeInnerMark(ctx, struct, color, h, true);
+    renderInnerMark(h, true);
   } else {
     ctx.beginPath();
     ctx.arc(0, 0, NODE_RADIUS, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.clip();
-    drawNodeInnerMark(ctx, struct, color, NODE_RADIUS, false);
+    renderInnerMark(NODE_RADIUS, false);
   }
 
   ctx.restore();
@@ -379,6 +391,11 @@ function drawLinkCard(
 
 /* ---------------------------------------------------------------- pairs */
 
+/**
+ * Computes the OSTIS Studio compact center badge (`~`, `%`, `?`) for OSTIS 0.10 connector
+ * bitmasks whose SCg glyph is marked `Not specified` in `ostis-ai/sc-machine/docs/scs/sc_element_types.md`.
+ * Classical MOIS arcs/edges return `null` so standard glyphs stay untouched.
+ */
 function resolvePairBadge(scType: number, decomposed: DecomposedConnectorScType): '~' | '%' | '?' | null {
   if (decomposed.actuality === 'actual') return '~';
   if (decomposed.actuality === 'inactual') return '%';

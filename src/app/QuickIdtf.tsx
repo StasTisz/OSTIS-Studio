@@ -62,6 +62,9 @@ function describeQuickClassification(
     return { label: '→ системный ID (system_idtf)', warn: false };
   }
   if (classified.mainIdtfs['lang_ru'] !== undefined) {
+    if (el !== undefined && el.systemIdtf === '') {
+      return { label: '→ nrel_main_idtf (lang_ru) · без латинского system_idtf в SCs создастся ..node_N', warn: false };
+    }
     return { label: '→ основной idtf (lang_ru)', warn: false };
   }
   return { label: '→ основной idtf (lang_en)', warn: false };

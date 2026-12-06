@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { busOfNode, byKind, validateDocument } from '../src/core/document.ts';
 import type { ScgDocument, ScgElement } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
+import { GWF_EXTRA_PREFIX } from '../src/serialization/gwf/format.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { loadSample, sampleNames } from './helpers/samples.ts';
 
@@ -39,8 +40,8 @@ test('every real sample is read, with the object counts the files contain', () =
     } else {
       assert.deepEqual(warnings, [], name);
     }
-    assert.equal(document.version, '1.6', name);
-    assert.equal(document.encoding, 'windows-1251', name);
+    assert.equal(document.gwf?.version, '1.6', name);
+    assert.equal(document.gwf?.encoding, 'windows-1251', name);
     assert.deepEqual(
       [
         byKind(document, 'node').length,
@@ -74,10 +75,12 @@ test('the samples are reference-clean, except test1.gwf which is a fragment save
 });
 
 test('the model interprets every attribute that real files contain', () => {
-  // A non-empty `extra` would mean the reader met an attribute it does not know.
+  // Any non-`gwf:*` key in `extra` would mean the reader met an attribute it does not know.
   for (const name of sampleNames()) {
-    for (const element of allElements(read(name)))
-      assert.equal(element.extra, undefined, `${name}: ${element.kind} ${element.id}`);
+    for (const element of allElements(read(name))) {
+      const unknownKeys = Object.keys(element.extra ?? {}).filter((k) => !k.startsWith(GWF_EXTRA_PREFIX));
+      assert.deepEqual(unknownKeys, [], `${name}: ${element.kind} ${element.id}`);
+    }
   }
 });
 

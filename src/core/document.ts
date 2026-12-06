@@ -1,6 +1,5 @@
 import type {
-  ByteEncodingName,
-  GwfVersion,
+  GwfDocumentMeta,
   Point,
   ScgBus,
   ScgContour,
@@ -16,10 +15,16 @@ import { isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from '.
 /** `parentId` value of objects that are not inside a contour. */
 export const NO_PARENT = '0';
 
-export function createDocument(init: { version?: GwfVersion; encoding?: ByteEncodingName } = {}): ScgDocument {
+export function createDocument(init: { gwf?: Partial<GwfDocumentMeta> } = {}): ScgDocument {
   return {
-    version: init.version ?? '2.0',
-    encoding: init.encoding ?? 'utf-8',
+    ...(init.gwf !== undefined
+      ? {
+          gwf: {
+            version: init.gwf.version ?? '2.0',
+            encoding: init.gwf.encoding ?? 'utf-8',
+          },
+        }
+      : {}),
     elements: new Map(),
   };
 }
@@ -133,7 +138,6 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
       visible: init.content?.visible ?? true,
       data: init.content?.data ?? '',
     },
-    idtfPos: 0,
   };
 }
 
@@ -144,7 +148,6 @@ export function createNode(doc: ScgDocument, init: NewNodeInit): ScgNode {
 
 export interface NewPairInit {
   scType?: number;
-  legacyTemporalFuzzy?: true;
   beginId: string;
   endId: string;
   systemIdtf?: string;
@@ -154,6 +157,7 @@ export interface NewPairInit {
   beginDot?: number;
   endDot?: number;
   points?: Point[];
+  extra?: Readonly<Record<string, string>>;
 }
 
 /** Builds a pair without adding it (see `buildNode`). */
@@ -171,12 +175,12 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
     shapeColor: init.shapeColor ?? 0,
     text: {},
     scType,
-    ...(init.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true } : {}),
     beginId: init.beginId,
     endId: init.endId,
     beginDot: init.beginDot ?? 0,
     endDot: init.endDot ?? 0,
     points: init.points !== undefined ? init.points.map((p) => ({ x: p.x, y: p.y })) : [],
+    ...(init.extra !== undefined ? { extra: { ...init.extra } } : {}),
   };
 }
 

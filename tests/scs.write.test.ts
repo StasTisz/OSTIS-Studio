@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import type { ScgDocument } from '../src/core/model.ts';
+import { GWF_LEGACY_TYPE_KEY, type ScgDocument } from '../src/core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType, isVarNodeScType } from '../src/core/types.ts';
 import { mapNodeToScs, mapPairToScs } from '../src/serialization/scs/mapping.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
@@ -62,8 +62,18 @@ test('all canonical OSTIS 0.10 node/pair types and legacy GWF variants produce t
   const legacyDoc = createDocument();
   const l1 = createNode(legacyDoc, { scType: ScType.ConstNode.value, systemIdtf: 'l1' });
   const l2 = createNode(legacyDoc, { scType: ScType.ConstNode.value, systemIdtf: 'l2' });
-  createPair(legacyDoc, { scType: ScType.ConstFuzArc.value, legacyTemporalFuzzy: true, beginId: l1.id, endId: l2.id });
-  createPair(legacyDoc, { scType: ScType.VarFuzArc.value, legacyTemporalFuzzy: true, beginId: l1.id, endId: l2.id });
+  createPair(legacyDoc, {
+    scType: ScType.ConstFuzArc.value,
+    beginId: l1.id,
+    endId: l2.id,
+    extra: { [GWF_LEGACY_TYPE_KEY]: 'arc/const/fuz/temp' },
+  });
+  createPair(legacyDoc, {
+    scType: ScType.VarFuzArc.value,
+    beginId: l1.id,
+    endId: l2.id,
+    extra: { [GWF_LEGACY_TYPE_KEY]: 'arc/var/fuz/temp' },
+  });
   const legacyResult = writeScs(legacyDoc);
   assertValidScs(legacyResult.text);
   assert.equal(legacyResult.warnings.filter((warning) => /temporal fuzzy arc/.test(warning)).length, 2);

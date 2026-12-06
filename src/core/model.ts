@@ -5,7 +5,7 @@ export interface Point {
 
 export type ElementKind = 'node' | 'pair' | 'bus' | 'contour';
 
-/** Byte encodings KBE 2.0 can read and write. GWF files use both. */
+/** Byte encodings OSTIS Studio can read and write. GWF files use both. */
 export type ByteEncodingName = 'utf-8' | 'windows-1251';
 
 /**
@@ -70,16 +70,19 @@ export interface ScgNode extends ScgObjectBase {
   /** Position in scene coordinates. */
   pos: Point;
   content: ScgContent;
-  /** Identifier placement (GWF `idtf_pos`, a KBE enum value; 0 when the file has none). */
-  idtfPos: number;
+}
+
+/** Key in `ScgPair.extra` preserving legacy GWF temporal-fuzzy arc dialect for GWF round-trips. */
+export const GWF_LEGACY_TYPE_KEY = 'gwf:legacyType';
+
+export function isLegacyTemporalFuzzyPair(pair: Pick<ScgPair, 'extra'>): boolean {
+  return pair.extra?.[GWF_LEGACY_TYPE_KEY] !== undefined;
 }
 
 export interface ScgPair extends ScgObjectBase {
   kind: 'pair';
   /** Canonical 16-bit OSTIS 0.10 ScType mask. */
   scType: number;
-  /** True only when imported from legacy GWF `fuz/temp` (0.10 has no temporal fuzzy arc). */
-  legacyTemporalFuzzy?: true;
   beginId: string;
   endId: string;
   /** Relative position [0..1] of the arrow start along the begin object's outline. */
@@ -112,16 +115,21 @@ export interface ScgElementByKind {
   contour: ScgContour;
 }
 
+export interface GwfDocumentMeta {
+  /** GWF dialect label. "2.0" is written by current KBE builds, "1.6" by older ones. */
+  version: GwfVersion;
+  /** Encoding the document was read from; the default when it is saved back. */
+  encoding: ByteEncodingName;
+}
+
 /**
  * An SCg fragment. All coordinates of all elements are scene coordinates: containment in a
  * contour is expressed only through `parentId`, never through coordinate nesting.
  */
 export interface ScgDocument {
-  /** GWF dialect label. "2.0" is written by current KBE builds, "1.6" by older ones. */
-  version: GwfVersion;
-  /** Encoding the document was read from; the default when it is saved back. */
-  encoding: ByteEncodingName;
-  /** All elements by id, in file order. The file order carries no meaning for KBE. */
+  /** Present only when imported from legacy GWF 1.6/2.0 to preserve dialect & encoding defaults. */
+  gwf?: GwfDocumentMeta;
+  /** All elements by id, in file order. */
   elements: Map<string, ScgElement>;
 }
 

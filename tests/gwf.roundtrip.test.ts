@@ -23,8 +23,8 @@ function assertRoundTrip(document: ScgDocument, label: string, expectedWarnings 
       const bytes = writeGwf(document, { encoding, version });
       const reread = readGwf(bytes);
       assert.equal(reread.warnings.length, expectedWarnings, what);
-      assert.equal(reread.document.encoding, encoding, what);
-      assert.equal(reread.document.version, version, what);
+      assert.equal(reread.document.gwf?.encoding, encoding, what);
+      assert.equal(reread.document.gwf?.version, version, what);
       assert.deepEqual(elementsOf(reread.document), elementsOf(document), what);
       // Stable output: rewriting what was read reproduces the same bytes.
       assert.deepEqual(writeGwf(reread.document), bytes, what);
@@ -196,7 +196,7 @@ test('a new document with every kind of object reads back unchanged', () => {
 
 test('writing defaults to the charset and dialect the document was read with', () => {
   const document = readGwf(loadSample('sun_system.gwf')).document;
-  assert.ok(document.encoding === 'windows-1251' && document.version === '1.6');
+  assert.ok(document.gwf?.encoding === 'windows-1251' && document.gwf?.version === '1.6');
   const firstLine = byteEncoding('windows-1251').decode(writeGwf(document)).split('\n')[0];
   assert.equal(firstLine, '<?xml version="1.0" encoding="windows-1251"?>');
   assert.match(

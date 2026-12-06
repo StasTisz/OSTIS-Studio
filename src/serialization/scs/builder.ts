@@ -38,7 +38,7 @@ export function buildDocumentFromIr(ir: ScsIr, options: BuildOptions = {}): Buil
 class IrDocumentBuilder {
   private readonly ir: ScsIr;
   private readonly cloneHighDegreeAttrs: boolean;
-  private readonly doc: ScgDocument = createDocument({ version: '2.0', encoding: 'utf-8' });
+  private readonly doc: ScgDocument = createDocument();
   private readonly warnings: string[] = [];
   private readonly contourIdByIrId = new Map<string, string>();
   private readonly sharedNodes = new Map<string, ScgNode>();

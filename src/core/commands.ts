@@ -6,6 +6,7 @@
 import { NO_PARENT, addElement } from './document.ts';
 import { CompositeCommand, cloneElement, type ScgCommand } from './history.ts';
 import {
+  GWF_LEGACY_TYPE_KEY,
   isValidSystemIdtf,
   type ElementKind,
   type Point,
@@ -331,6 +332,7 @@ export class SetNodeTypeCommand implements ScgCommand {
   private readonly id: string;
   private readonly newType: number;
   private prevType: number | undefined;
+  private prevInferredType: number | undefined;
 
   constructor(id: string, newType: number) {
     if (!isValidNodeScType(newType)) {
@@ -342,15 +344,25 @@ export class SetNodeTypeCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     const node = requireNode(doc, this.id);
-    this.prevType = node.scType;
+    if (this.prevType === undefined) {
+      this.prevType = node.scType;
+      this.prevInferredType = node.inferredScType;
+    }
     node.scType = this.newType;
+    delete node.inferredScType;
   }
 
   undo(doc: ScgDocument): void {
     if (this.prevType === undefined) {
       throw new Error(`SetNodeTypeCommand for "${this.id}" cannot undo before execute`);
     }
-    requireNode(doc, this.id).scType = this.prevType;
+    const node = requireNode(doc, this.id);
+    node.scType = this.prevType;
+    if (this.prevInferredType !== undefined) {
+      node.inferredScType = this.prevInferredType;
+    } else {
+      delete node.inferredScType;
+    }
   }
 }
 
@@ -359,7 +371,7 @@ export class SetPairTypeCommand implements ScgCommand {
   private readonly id: string;
   private readonly newType: number;
   private prevType: number | undefined;
-  private prevLegacyTemporalFuzzy: true | undefined;
+  private prevLegacyType: string | undefined;
 
   constructor(id: string, newType: number) {
     if (!isValidPairScType(newType)) {
@@ -371,10 +383,15 @@ export class SetPairTypeCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     const pair = requirePair(doc, this.id);
-    this.prevType = pair.scType;
-    this.prevLegacyTemporalFuzzy = pair.legacyTemporalFuzzy;
+    if (this.prevType === undefined) {
+      this.prevType = pair.scType;
+      this.prevLegacyType = pair.extra?.[GWF_LEGACY_TYPE_KEY];
+    }
     pair.scType = this.newType;
-    delete pair.legacyTemporalFuzzy;
+    if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
+      delete pair.extra[GWF_LEGACY_TYPE_KEY];
+      if (Object.keys(pair.extra).length === 0) delete pair.extra;
+    }
   }
 
   undo(doc: ScgDocument): void {
@@ -383,10 +400,12 @@ export class SetPairTypeCommand implements ScgCommand {
     }
     const pair = requirePair(doc, this.id);
     pair.scType = this.prevType;
-    if (this.prevLegacyTemporalFuzzy) {
-      pair.legacyTemporalFuzzy = true;
-    } else {
-      delete pair.legacyTemporalFuzzy;
+    if (this.prevLegacyType !== undefined) {
+      pair.extra ??= {};
+      pair.extra[GWF_LEGACY_TYPE_KEY] = this.prevLegacyType;
+    } else if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
+      delete pair.extra[GWF_LEGACY_TYPE_KEY];
+      if (Object.keys(pair.extra).length === 0) delete pair.extra;
     }
   }
 }

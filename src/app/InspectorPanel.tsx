@@ -7,11 +7,11 @@ import {
   SetPairTypeCommand,
   SetSystemIdtfCommand,
 } from '../core/commands.ts';
-import type { ScgContentKind, ScgElement } from '../core/model.ts';
+import { isLegacyTemporalFuzzyPair, type ScgContentKind, type ScgElement } from '../core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
-import { writeScs } from '../serialization/scs/write.ts';
+import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
 import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
 
 export type RightPanelTab = 'inspector' | 'scs';
@@ -46,6 +46,9 @@ const LINK_TYPE_OPTIONS: readonly number[] = [
 
 function validateSystemIdtfForElement(el: ScgElement): string | null {
   if (el.systemIdtf === '') return null;
+  if (/[\u0400-\u04FF]/.test(el.systemIdtf)) {
+    return 'Кириллица синтаксически запрещена в ID_SYSTEM (OSTIS 0.10 допускает только [a-zA-Z0-9_.]). Задайте английский system_idtf, а русское имя укажите в nrel_main_idtf (lang_ru) ниже.';
+  }
   if (!isValidScsSystemIdtf(el.systemIdtf)) {
     return 'Допустимы только латинские буквы, цифры, «_» и точка (формат ID_SYSTEM)';
   }
@@ -74,7 +77,7 @@ export function InspectorPanel({
   onChangeTab,
   onClose,
   onDownloadScs,
-  mapStandardKeynodes = true,
+  mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
   onToggleMapStandardKeynodes,
   onToast,
 }: InspectorPanelProps) {
@@ -258,7 +261,18 @@ export function InspectorPanel({
 
               {selected.kind === 'node' && selected.inferredScType !== undefined && (
                 <div className="info-banner muted-banner">
-                  Значок по префиксу: {getNodeTypeLabel(selected.inferredScType)} (в памяти задан общий scType).
+                  <span>
+                    Значок по префиксу: {getNodeTypeLabel(selected.inferredScType)} (в памяти задан общий scType).
+                  </span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() =>
+                      controller.executeCommand(new SetNodeTypeCommand(selected.id, selected.inferredScType!))
+                    }
+                  >
+                    Закрепить тип
+                  </button>
                 </div>
               )}
 
@@ -276,6 +290,16 @@ export function InspectorPanel({
                 />
                 {systemIdtfError !== null && <span className="field-error">{systemIdtfError}</span>}
               </label>
+
+              {selected.systemIdtf === '' &&
+                (selected.kind === 'node' || selected.kind === 'contour') &&
+                Object.values(selected.mainIdtfs).some((v) => v.length > 0) && (
+                  <div className="info-banner muted-banner">
+                    Не задан системный ID (system_idtf): при экспорте в SCs создастся локальный узел ..node_N и
+                    дополнительная связка nrel_main_idtf. В OSTIS 0.10 рекомендуется задавать латинский system_idtf
+                    (русское имя без системного ID — наследие KBE).
+                  </div>
+                )}
 
               <label className="field">
                 <span className="field-head">
@@ -426,7 +450,7 @@ export function InspectorPanel({
                     >
                       {!CANONICAL_PAIR_TYPES_010.includes(selected.scType) && (
                         <option value={selected.scType}>
-                          {getPairTypeLabel(selected.scType, selected.legacyTemporalFuzzy)}
+                          {getPairTypeLabel(selected.scType, isLegacyTemporalFuzzyPair(selected))}
                         </option>
                       )}
                       {CANONICAL_PAIR_TYPES_010.map((scType) => (

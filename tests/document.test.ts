@@ -24,12 +24,11 @@ const SQUARE = [
   { x: -10, y: 90 },
 ];
 
-test('a new document is empty, GWF 2.0 in UTF-8', () => {
+test('a new document starts empty without legacy GWF dialect metadata', () => {
   const document = createDocument();
   assert.equal(document.elements.size, 0);
-  assert.equal(document.version, '2.0');
-  assert.equal(document.encoding, 'utf-8');
-  assert.deepEqual(createDocument({ version: '1.6', encoding: 'windows-1251' }).version, '1.6');
+  assert.equal(document.gwf, undefined);
+  assert.equal(createDocument({ gwf: { version: '1.6', encoding: 'windows-1251' } }).gwf?.version, '1.6');
 });
 
 test('new objects get counted-up ids and default style', () => {
@@ -63,7 +62,6 @@ test('new objects get counted-up ids and default style', () => {
     scType: ScType.ConstNode.value,
     pos: { x: 5, y: 7 },
     content: { kind: 'empty', mimeType: '', fileName: '', visible: true, data: '' },
-    idtfPos: 0,
   });
   assert.equal(pair.beginDot, 0);
   assert.deepEqual(pair.points, []);

@@ -29,7 +29,7 @@ test('rejects documents that are not GWF', () => {
 test('accepts only the GWF versions KBE accepts', () => {
   assert.throws(() => readGwf(gwf(NODE(), UTF_8, '3.0')), /Unsupported GWF version "3\.0"/);
   assert.throws(() => readGwf(UTF_8.encode('<GWF><staticSector/></GWF>')), /Unsupported GWF version ""/);
-  assert.equal(readGwf(gwf(NODE(), UTF_8, '2.0')).document.version, '2.0');
+  assert.equal(readGwf(gwf(NODE(), UTF_8, '2.0')).document.gwf?.version, '2.0');
 });
 
 test('requires a static sector', () => {
@@ -91,14 +91,14 @@ test('skips unknown elements with a warning and without failing', () => {
 
 test('reads windows-1251 files and records the charset', () => {
   const { document } = readGwf(gwf(NODE().replace('idtf="a"', 'idtf="проверка"'), WINDOWS_1251));
-  assert.equal(document.encoding, 'windows-1251');
+  assert.equal(document.gwf?.encoding, 'windows-1251');
   assert.equal(byKind(document, 'node')[0]?.mainIdtfs['lang_ru'], 'проверка');
   assert.equal(byKind(document, 'node')[0]?.systemIdtf, '');
 });
 
 test('reads files without an XML declaration as UTF-8', () => {
   const { document } = readGwf(UTF_8.encode(`<GWF version="2.0"><staticSector>${NODE()}</staticSector></GWF>`));
-  assert.equal(document.encoding, 'utf-8');
+  assert.equal(document.gwf?.encoding, 'utf-8');
   assert.equal(document.elements.size, 1);
 });
 
