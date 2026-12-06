@@ -206,6 +206,7 @@ export function App() {
         {panelOpen && (
           <InspectorPanel
             controller={controller}
+            theme={theme}
             activeTab={panelTab}
             width={panelWidth}
             onResize={setPanelWidth}

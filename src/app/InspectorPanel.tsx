@@ -10,6 +10,7 @@ import {
 import { isLegacyTemporalFuzzyPair, type ScgContentKind, type ScgElement } from '../core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
+import type { RenderTheme } from '../rendering/alphabet.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
@@ -20,6 +21,7 @@ export type RightPanelTab = 'inspector' | 'scs' | 'spec';
 
 interface InspectorPanelProps {
   readonly controller: EditorController;
+  readonly theme: RenderTheme;
   readonly activeTab: RightPanelTab;
   readonly width?: number;
   readonly onResize?: (width: number) => void;
@@ -74,6 +76,7 @@ function validateSystemIdtfForElement(el: ScgElement): string | null {
 
 export function InspectorPanel({
   controller,
+  theme,
   activeTab,
   width,
   onResize,
@@ -483,7 +486,7 @@ export function InspectorPanel({
           onToast={onToast}
         />
       ) : (
-        <SpecTab onLoadScsExample={onLoadScsExample} onToast={onToast} />
+        <SpecTab theme={theme} onLoadScsExample={onLoadScsExample} onToast={onToast} />
       )}
     </aside>
   );
