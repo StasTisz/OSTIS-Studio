@@ -33,6 +33,7 @@ export interface DocumentIO {
   setSaveEncoding(encoding: ByteEncodingName): void;
   readonly selectedSampleId: string;
   loadSample(sampleId: string): Promise<void>;
+  loadScsText(text: string, fileName?: string): void;
   openFile(file: File): Promise<void>;
   newDocument(): void;
   saveGwf(): void;
@@ -96,18 +97,22 @@ export function useDocumentIO(
   );
 
   const loadScsText = useCallback(
-    (text: string, fileName: string): void => {
-      const { document: loaded, warnings } = readScs(text);
-      // SCs carries no coordinates; place the imported elements on the canvas.
-      layoutScgDocument(loaded);
-      controller.loadDocument(loaded, true);
-      setDocName(fileName);
-      setSaveEncoding('utf-8');
-      showToast(
-        warnings.length > 0
-          ? `Импортирован ${fileName} (предупреждений: ${warnings.length})`
-          : `Импортирован ${fileName} (${loaded.elements.size} эл.)`,
-      );
+    (text: string, fileName = 'spec_example.scs'): void => {
+      try {
+        const { document: loaded, warnings } = readScs(text);
+        // SCs carries no coordinates; place the imported elements on the canvas.
+        layoutScgDocument(loaded);
+        controller.loadDocument(loaded, true);
+        setDocName(fileName);
+        setSaveEncoding('utf-8');
+        showToast(
+          warnings.length > 0
+            ? `Импортирован ${fileName} (предупреждений: ${warnings.length})`
+            : `Импортирован ${fileName} (${loaded.elements.size} эл.)`,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Ошибка разбора SCs');
+      }
     },
     [controller, showToast],
   );
@@ -200,6 +205,7 @@ export function useDocumentIO(
     setSaveEncoding,
     selectedSampleId,
     loadSample,
+    loadScsText,
     openFile,
     newDocument,
     saveGwf,

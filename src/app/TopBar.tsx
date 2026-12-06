@@ -12,7 +12,9 @@ import { BUILTIN_SAMPLES } from './samples.ts';
 import type { DocumentIO } from './useDocumentIO.ts';
 import logoUrl from '../../assets/logo.png';
 import logoDarkUrl from '../../assets/logo_dark.png';
+import type { RightPanelTab } from './InspectorPanel.tsx';
 import {
+  BookIcon,
   ChevronIcon,
   CodeIcon,
   FullscreenEnterIcon,
@@ -30,7 +32,7 @@ export interface ElementCounts {
   readonly contours: number;
 }
 
-export type PanelTab = 'inspector' | 'scs';
+export type PanelTab = RightPanelTab;
 
 interface TopBarProps {
   readonly controller: EditorController;
@@ -214,6 +216,15 @@ export function TopBar(props: TopBarProps) {
         >
           <CodeIcon />
           <span>SCs</span>
+        </button>
+        <button
+          type="button"
+          className={`cad-btn ${props.panelOpen && props.panelTab === 'spec' ? 'active' : ''}`}
+          title="Спецификация стандарта OSTIS 0.10"
+          onClick={() => togglePanel('spec')}
+        >
+          <BookIcon />
+          <span>Стандарт 0.10</span>
         </button>
 
         <div className="cad-sep" />
