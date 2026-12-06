@@ -14,8 +14,9 @@ import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
 import { ScsPreviewTab } from './ScsPreviewTab.tsx';
+import { SpecTab } from './SpecTab.tsx';
 
-export type RightPanelTab = 'inspector' | 'scs';
+export type RightPanelTab = 'inspector' | 'scs' | 'spec';
 
 interface InspectorPanelProps {
   readonly controller: EditorController;
@@ -25,6 +26,7 @@ interface InspectorPanelProps {
   readonly onChangeTab: (tab: RightPanelTab) => void;
   readonly onClose: () => void;
   readonly onDownloadScs: (text: string) => void;
+  readonly onLoadScsExample?: (scsText: string, fileName: string) => void;
   readonly mapStandardKeynodes?: boolean;
   readonly onToggleMapStandardKeynodes?: () => void;
   readonly onToast: (msg: string) => void;
@@ -78,6 +80,7 @@ export function InspectorPanel({
   onChangeTab,
   onClose,
   onDownloadScs,
+  onLoadScsExample,
   mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
   onToggleMapStandardKeynodes,
   onToast,
@@ -195,6 +198,15 @@ export function InspectorPanel({
             onClick={() => onChangeTab('scs')}
           >
             SCs
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'spec'}
+            className={`tab-btn ${activeTab === 'spec' ? 'active' : ''}`}
+            onClick={() => onChangeTab('spec')}
+          >
+            Стандарт 0.10
           </button>
         </div>
         <button
@@ -461,7 +473,7 @@ export function InspectorPanel({
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'scs' ? (
         <ScsPreviewTab
           doc={doc}
           revision={revision}
@@ -470,6 +482,8 @@ export function InspectorPanel({
           onDownloadScs={onDownloadScs}
           onToast={onToast}
         />
+      ) : (
+        <SpecTab onLoadScsExample={onLoadScsExample} onToast={onToast} />
       )}
     </aside>
   );

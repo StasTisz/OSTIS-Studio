@@ -122,12 +122,19 @@ export function App() {
     }
   }, [showToast]);
 
+  const ensureSpecReadingWidth = useCallback((tab: RightPanelTab): void => {
+    if (tab !== 'spec' || typeof window === 'undefined') return;
+    setPanelWidth((w) => Math.max(w, Math.min(460, window.innerWidth - 60)));
+  }, []);
+
   const togglePanel = useCallback(
     (tab: RightPanelTab): void => {
+      const openingOrSwitching = !panelOpen || panelTab !== tab;
+      if (openingOrSwitching) ensureSpecReadingWidth(tab);
       setPanelOpen((open) => !(open && panelTab === tab));
       setPanelTab(tab);
     },
-    [panelTab],
+    [ensureSpecReadingWidth, panelOpen, panelTab],
   );
 
   const handleOpenFile = useCallback(
@@ -202,9 +209,13 @@ export function App() {
             activeTab={panelTab}
             width={panelWidth}
             onResize={setPanelWidth}
-            onChangeTab={setPanelTab}
+            onChangeTab={(tab) => {
+              ensureSpecReadingWidth(tab);
+              setPanelTab(tab);
+            }}
             onClose={() => setPanelOpen(false)}
             onDownloadScs={io.downloadScs}
+            onLoadScsExample={io.loadScsText}
             mapStandardKeynodes={mapStandardKeynodes}
             onToggleMapStandardKeynodes={() => setMapStandardKeynodes((v) => !v)}
             onToast={showToast}
