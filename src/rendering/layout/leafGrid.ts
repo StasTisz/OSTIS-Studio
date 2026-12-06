@@ -7,6 +7,7 @@ import type { Point } from '../../core/model.ts';
 import type { ExtentBox, PrimaryEdge } from './types.ts';
 
 export const LEAF_FANOUT_THRESHOLD = 6;
+export const BUS_LEAF_FANOUT_THRESHOLD = 32;
 export const LEAF_MAX_COLS = 6;
 export const LEAF_GRID_PREFIX = '__leaf_grid_';
 
@@ -113,6 +114,7 @@ export function foldLargeLeafFanouts(
   layerGapX: number,
   rowGapY: number,
   foldableIds?: ReadonlySet<string>,
+  busOwnerIds?: ReadonlySet<string>,
 ): LeafFoldResult {
   let maxLayer = 0;
   for (const l of dagLayerOf.values()) {
@@ -159,7 +161,8 @@ export function foldLargeLeafFanouts(
   const grids: LeafGridSpec[] = [];
   const leafToGrid = new Map<string, LeafGridSpec>();
   for (const [parentId, leaves] of pureLeavesByParent) {
-    if (leaves.length <= LEAF_FANOUT_THRESHOLD) continue;
+    const threshold = busOwnerIds?.has(parentId) ? BUS_LEAF_FANOUT_THRESHOLD : LEAF_FANOUT_THRESHOLD;
+    if (leaves.length <= threshold) continue;
     const spec = buildLeafGridSpec(parentId, leaves, extents, layerGapX, rowGapY);
     grids.push(spec);
     for (const leafId of leaves) leafToGrid.set(leafId, spec);

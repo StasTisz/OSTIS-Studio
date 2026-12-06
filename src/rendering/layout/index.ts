@@ -15,7 +15,7 @@
 import type { ScgDocument } from '../../core/model.ts';
 import { createLayoutContext } from './context.ts';
 import { layoutComponent } from './components.ts';
-import { shiftBuses } from './buses.ts';
+import { shiftUnroutedBuses } from './buses.ts';
 import { fitContourBox, packComponents } from './packing.ts';
 import { buildPrimaryGraph, splitIntoComponents } from './primaryGraph.ts';
 import { extractSatellites } from './satellites.ts';
@@ -49,6 +49,7 @@ export function layoutScgDocument(doc: ScgDocument, options: LayoutOptions = {})
 export function computeScgLayout(doc: ScgDocument, options: LayoutOptions = {}): LayoutSnapshot {
   const ctx = createLayoutContext(doc, options);
 
+  const routedBusIds = new Set<string>();
   for (const scopeId of ctx.scopeOrder) {
     const scopeNodes = ctx.directNodesByScope.get(scopeId) ?? [];
     const scopeContours = ctx.directContoursByScope.get(scopeId) ?? [];
@@ -75,12 +76,15 @@ export function computeScgLayout(doc: ScgDocument, options: LayoutOptions = {}):
         satellites.linkTagsByLinkId,
       ),
     );
+    for (const lc of laidComponents) {
+      for (const bid of lc.busIds) routedBusIds.add(bid);
+    }
 
     packComponents(ctx, laidComponents);
     fitContourBox(ctx, scopeId, directItemIds);
   }
 
-  shiftBuses(ctx);
+  shiftUnroutedBuses(ctx, routedBusIds);
   return {
     nodePositions: ctx.positions.nodePositions,
     pairShapes: ctx.positions.pairShapes,

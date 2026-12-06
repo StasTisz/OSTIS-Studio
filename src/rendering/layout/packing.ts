@@ -1,59 +1,138 @@
 /*
- * Shelf packing: connected components flow into rows of roughly 16:10 width, and a scope
- * contour shrinks tightly around everything placed inside it.
+ * Balanced 2D shelf packing for components and contours:
+ * - Multi-element components and contours pack via height-sorted best-fit 2D shelves (~1.55:1 aspect).
+ * - Isolated single-node declarations pack into a compact multi-column strip below structural blocks.
+ * - `fitContourBox` wraps nodes, child contours, pair bends, AND routed `ScgBus` trunks tightly.
  */
 
 import { NO_PARENT } from '../../core/document.ts';
 import { getDisplayIdtf } from '../../core/model.ts';
-import type { LayoutContext } from './types.ts';
 import { nodeExtent, translateSubtree } from './context.ts';
-import type { LaidOutComponent } from './types.ts';
+import type { LaidOutComponent, LayoutContext } from './types.ts';
 
 const MIN_ROW_WIDTH = 1150;
-const ROW_ASPECT = 1.65;
+const ROW_ASPECT = 1.55;
 const PAIR_BEND_MARGIN = 16;
+const BUS_BEND_MARGIN = 10;
 const DEFAULT_CONTOUR_BOX = { width: 160, height: 100 };
 
-/** Packs laid-out components into rows (~16:10 aspect), translating each into its shelf. */
+interface Shelf {
+  y: number;
+  height: number;
+  usedX: number;
+}
+
+function translateComponent(ctx: LayoutContext, c: LaidOutComponent, dx: number, dy: number): void {
+  const moved = new Set<string>();
+  for (const id of c.itemIds) translateSubtree(ctx, id, dx, dy, moved);
+  for (const id of c.allNodeIds) {
+    if (!moved.has(id)) translateSubtree(ctx, id, dx, dy, moved);
+  }
+  for (const pid of c.pairIds) {
+    if (!moved.has(pid)) translateSubtree(ctx, pid, dx, dy, moved);
+  }
+  for (const bid of c.busIds) {
+    if (!moved.has(bid)) translateSubtree(ctx, bid, dx, dy, moved);
+  }
+}
+
+function isIsolatedSingleNode(ctx: LayoutContext, c: LaidOutComponent): boolean {
+  if (c.itemIds.length !== 1 || c.pairIds.length !== 0 || c.busIds.length !== 0) return false;
+  return ctx.doc.elements.get(c.itemIds[0]!)?.kind === 'node';
+}
+
+/** Packs laid-out components into balanced 2D shelves (~1.55:1 aspect) plus a tidy isolated-node strip. */
 export function packComponents(ctx: LayoutContext, laidComponents: readonly LaidOutComponent[]): void {
+  if (laidComponents.length === 0) return;
   const componentGap = ctx.options.componentGap;
 
-  let totalArea = 0;
-  for (const c of laidComponents) {
-    totalArea += (c.bbox.maxX - c.bbox.minX + componentGap) * (c.bbox.maxY - c.bbox.minY + componentGap);
+  const structural: { comp: LaidOutComponent; w: number; h: number; idx: number }[] = [];
+  const isolated: { comp: LaidOutComponent; w: number; h: number; idx: number }[] = [];
+
+  for (let idx = 0; idx < laidComponents.length; idx++) {
+    const comp = laidComponents[idx]!;
+    const w = comp.bbox.maxX - comp.bbox.minX;
+    const h = comp.bbox.maxY - comp.bbox.minY;
+    if (isIsolatedSingleNode(ctx, comp)) {
+      isolated.push({ comp, w, h, idx });
+    } else {
+      structural.push({ comp, w, h, idx });
+    }
   }
-  const targetRowWidth = Math.max(MIN_ROW_WIDTH, Math.sqrt(totalArea * ROW_ASPECT));
 
-  let cursorX = 0;
-  let cursorY = 0;
-  let rowHeight = 0;
+  let usedMaxX = 0;
+  let usedMaxY = 0;
 
-  for (const c of laidComponents) {
-    const w = c.bbox.maxX - c.bbox.minX;
-    const h = c.bbox.maxY - c.bbox.minY;
-    if (cursorX > 0 && cursorX + w > targetRowWidth) {
-      cursorX = 0;
-      cursorY += rowHeight + componentGap;
-      rowHeight = 0;
+  if (structural.length > 0) {
+    let totalArea = 0;
+    let maxW = 0;
+    for (const s of structural) {
+      totalArea += (s.w + componentGap) * (s.h + componentGap);
+      if (s.w > maxW) maxW = s.w;
     }
-    const dx = cursorX - c.bbox.minX;
-    const dy = cursorY - c.bbox.minY;
-    const moved = new Set<string>();
-    for (const id of c.itemIds) translateSubtree(ctx, id, dx, dy, moved);
-    for (const id of c.allNodeIds) {
-      if (!moved.has(id)) translateSubtree(ctx, id, dx, dy, moved);
+    const targetRowWidth = Math.max(MIN_ROW_WIDTH, maxW, Math.sqrt(totalArea * ROW_ASPECT));
+
+    // Sort tallest first so similarly sized contours/graphs align into compact horizontal shelves.
+    structural.sort((a, b) => (b.h !== a.h ? b.h - a.h : b.w !== a.w ? b.w - a.w : a.idx - b.idx));
+
+    const shelves: Shelf[] = [];
+    for (const item of structural) {
+      let chosen: Shelf | undefined;
+      let bestSlack = Infinity;
+      for (const shelf of shelves) {
+        const nextX = shelf.usedX === 0 ? item.w : shelf.usedX + componentGap + item.w;
+        if (nextX <= targetRowWidth && item.h <= shelf.height) {
+          const slack = shelf.height - item.h;
+          if (slack < bestSlack) {
+            bestSlack = slack;
+            chosen = shelf;
+          }
+        }
+      }
+
+      if (chosen === undefined) {
+        const y = shelves.length === 0 ? 0 : usedMaxY + componentGap;
+        chosen = { y, height: item.h, usedX: 0 };
+        shelves.push(chosen);
+      }
+
+      const placeX = chosen.usedX === 0 ? 0 : chosen.usedX + componentGap;
+      const placeY = chosen.y;
+      translateComponent(ctx, item.comp, placeX - item.comp.bbox.minX, placeY - item.comp.bbox.minY);
+      chosen.usedX = placeX + item.w;
+      if (chosen.usedX > usedMaxX) usedMaxX = chosen.usedX;
+      if (placeY + item.h > usedMaxY) usedMaxY = placeY + item.h;
     }
-    for (const pid of c.pairIds) {
-      if (!moved.has(pid)) translateSubtree(ctx, pid, dx, dy, moved);
+  }
+
+  if (isolated.length > 0) {
+    const isoGapX = Math.min(componentGap, 32);
+    const isoGapY = Math.min(componentGap, 24);
+    let isoArea = 0;
+    for (const item of isolated) isoArea += (item.w + isoGapX) * (item.h + isoGapY);
+    const targetStripWidth =
+      structural.length > 0 ? Math.max(MIN_ROW_WIDTH, usedMaxX) : Math.max(600, Math.sqrt(isoArea * ROW_ASPECT));
+
+    let cursorX = 0;
+    let cursorY = structural.length > 0 ? usedMaxY + componentGap : 0;
+    let rowHeight = 0;
+
+    for (const item of isolated) {
+      if (cursorX > 0 && cursorX + item.w > targetStripWidth) {
+        cursorX = 0;
+        cursorY += rowHeight + isoGapY;
+        rowHeight = 0;
+      }
+      translateComponent(ctx, item.comp, cursorX - item.comp.bbox.minX, cursorY - item.comp.bbox.minY);
+      cursorX += item.w + isoGapX;
+      if (item.h > rowHeight) rowHeight = item.h;
     }
-    cursorX += w + componentGap;
-    if (h > rowHeight) rowHeight = h;
   }
 }
 
 /**
- * Sizes the scope contour's polygon tightly around all placed direct items, satellites and
- * pairs, and moves the content so the contour starts at (0, 0) in local coordinates.
+ * Sizes the scope contour's polygon tightly around all placed direct items, satellites,
+ * pairs, and routed buses, and moves the content so the contour starts at (0, 0) locally.
  */
 export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds: ReadonlySet<string>): void {
   if (scopeId === NO_PARENT) return;
@@ -62,10 +141,11 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
 
   const allItemIds = [...directItemIds];
   const scopePairIds: string[] = [];
+  const scopeBusIds: string[] = [];
   for (const el of ctx.doc.elements.values()) {
-    if (el.kind === 'pair' && (ctx.effectiveParent.get(el.id) ?? NO_PARENT) === scopeId) {
-      scopePairIds.push(el.id);
-    }
+    if ((ctx.effectiveParent.get(el.id) ?? NO_PARENT) !== scopeId) continue;
+    if (el.kind === 'pair') scopePairIds.push(el.id);
+    else if (el.kind === 'bus') scopeBusIds.push(el.id);
   }
 
   let minX = Infinity;
@@ -102,6 +182,16 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
       maxY = Math.max(maxY, pt.y + PAIR_BEND_MARGIN);
     }
   }
+  for (const bid of scopeBusIds) {
+    const pts = ctx.positions.busPoints.get(bid);
+    if (pts === undefined) continue;
+    for (const pt of pts) {
+      minX = Math.min(minX, pt.x - BUS_BEND_MARGIN);
+      maxX = Math.max(maxX, pt.x + BUS_BEND_MARGIN);
+      minY = Math.min(minY, pt.y - BUS_BEND_MARGIN);
+      maxY = Math.max(maxY, pt.y + BUS_BEND_MARGIN);
+    }
+  }
 
   if (!Number.isFinite(minX)) {
     minX = 0;
@@ -122,6 +212,7 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
   const moved = new Set<string>();
   for (const id of allItemIds) translateSubtree(ctx, id, shiftX, shiftY, moved);
   for (const pid of scopePairIds) translateSubtree(ctx, pid, shiftX, shiftY, moved);
+  for (const bid of scopeBusIds) translateSubtree(ctx, bid, shiftX, shiftY, moved);
 
   const normMaxX = maxX - minX;
   const normMaxY = maxY - minY;
