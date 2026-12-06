@@ -47,6 +47,8 @@ interface TopBarProps {
   readonly hideDictionaryNodes: boolean;
   readonly redundantDictCount: number;
   readonly onToggleHideDictionaryNodes: () => void;
+  readonly saveScsWithLayout: boolean;
+  readonly onToggleSaveScsWithLayout: () => void;
   readonly gridStyle: GridStyle;
   readonly onSetGridStyle: (style: GridStyle) => void;
   readonly zoomPercent: number;
@@ -133,6 +135,21 @@ export function TopBar(props: TopBarProps) {
                 }}
               >
                 Сохранить .scs
+              </button>
+              <button
+                type="button"
+                className="menu-item"
+                title="Добавляет в конец .scs комментарий @ostis-studio-layout:v1 (координаты, шины, клоны). sc-builder его игнорирует."
+                onClick={() => {
+                  const next = !props.saveScsWithLayout;
+                  props.onToggleSaveScsWithLayout();
+                  props.showToast(
+                    next ? 'Раскладка SCg будет сохраняться в .scs' : 'Экспорт .scs без комментария раскладки',
+                  );
+                }}
+              >
+                <span>Раскладка в .scs</span>
+                <span className="menu-badge">{props.saveScsWithLayout ? 'Вкл' : 'Выкл'}</span>
               </button>
               <div className="divider" />
               <label className="menu-field">

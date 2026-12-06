@@ -46,7 +46,8 @@ export interface DocumentIO {
 function parseSample(sample: BuiltinSample, bytes: Uint8Array, scsOptions: ScsReadOptions) {
   if (sample.format === 'scs') {
     const result = readScs(UTF_8.decode(bytes), scsOptions);
-    layoutScgDocument(result.document);
+    const restored = result.layoutRestoredIds;
+    layoutScgDocument(result.document, restored && restored.size > 0 ? { pinnedIds: restored } : {});
     return { document: result.document, warnings: result.warnings, encoding: 'utf-8' as ByteEncodingName };
   }
   const result = readGwf(bytes);
@@ -62,6 +63,7 @@ export function useDocumentIO(
   showToast: (message: string) => void,
   mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
   compactScsImport = true,
+  saveScsWithLayout = true,
 ): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
   const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
@@ -104,17 +106,26 @@ export function useDocumentIO(
   const loadScsText = useCallback(
     (text: string, fileName = 'spec_example.scs'): void => {
       try {
-        const { document: loaded, warnings } = readScs(text, scsReadOptionsFor(compactScsImport));
-        // SCs carries no coordinates; place the imported elements on the canvas.
-        layoutScgDocument(loaded);
-        controller.loadDocument(loaded, true);
+        const result = readScs(text, scsReadOptionsFor(compactScsImport));
+        const restored = result.layoutRestoredIds;
+        // Preserve restored `@ostis-studio-layout:v1` coordinates and only lay out unpinned additions.
+        layoutScgDocument(result.document, restored && restored.size > 0 ? { pinnedIds: restored } : {});
+        controller.loadDocument(result.document, true);
         setDocName(fileName);
         setSaveEncoding('utf-8');
-        showToast(
-          warnings.length > 0
-            ? `Импортирован ${fileName} (предупреждений: ${warnings.length})`
-            : `Импортирован ${fileName} (${loaded.elements.size} эл.)`,
-        );
+        if (result.hasLayout) {
+          showToast(
+            result.warnings.length > 0
+              ? `Открыт ${fileName} (раскладка восстановлена · предупреждений: ${result.warnings.length})`
+              : `Открыт ${fileName} (раскладка восстановлена)`,
+          );
+        } else {
+          showToast(
+            result.warnings.length > 0
+              ? `Импортирован ${fileName} (предупреждений: ${result.warnings.length})`
+              : `Импортирован ${fileName} (${result.document.elements.size} эл.)`,
+          );
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Ошибка разбора SCs');
       }
@@ -197,12 +208,15 @@ export function useDocumentIO(
 
   const saveScsFile = useCallback((): void => {
     try {
-      const { text } = writeScs(controller.getDocument(), { mapStandardKeynodes });
+      const { text } = writeScs(controller.getDocument(), {
+        mapStandardKeynodes,
+        includeLayout: saveScsWithLayout,
+      });
       downloadScs(text);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
     }
-  }, [controller, downloadScs, mapStandardKeynodes, showToast]);
+  }, [controller, downloadScs, mapStandardKeynodes, saveScsWithLayout, showToast]);
 
   return {
     docName,

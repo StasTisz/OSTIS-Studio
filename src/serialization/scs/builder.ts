@@ -27,6 +27,10 @@ export interface BuildOptions {
   readonly foldMainIdtf?: boolean;
   /** Create an `ScgBus` for non-link hubs with at least this many outgoing same-scope pairs (`0` disables). Default: 6. */
   readonly hubBusThreshold?: number;
+  /** Internal: skip auto-cloning and heuristic hub buses when restoring an explicit layout block. */
+  readonly preserveTopologyForLayout?: boolean;
+  /** Internal: keep links present in `@ostis-studio-layout:v1` unfolded even if tagged with `lang_*`. */
+  readonly preservedLinkKeys?: ReadonlySet<string>;
 }
 
 export interface BuildResult {
@@ -66,9 +70,13 @@ class IrDocumentBuilder {
 
   constructor(ir: ScsIr, options: BuildOptions) {
     this.ir = ir;
-    this.cloneHighDegreeAttrs = options.cloneHighDegreeAttrs ?? true;
-    this.foldPlan = (options.foldMainIdtf ?? true) ? analyzeFoldableMainIdtfs(ir) : EMPTY_MAIN_IDTF_FOLD_PLAN;
-    this.hubBusThreshold = options.hubBusThreshold ?? DEFAULT_HUB_BUS_THRESHOLD;
+    const preserve = Boolean(options.preserveTopologyForLayout);
+    this.cloneHighDegreeAttrs = preserve ? false : (options.cloneHighDegreeAttrs ?? true);
+    this.foldPlan =
+      (options.foldMainIdtf ?? true)
+        ? analyzeFoldableMainIdtfs(ir, options.preservedLinkKeys)
+        : EMPTY_MAIN_IDTF_FOLD_PLAN;
+    this.hubBusThreshold = preserve ? 0 : (options.hubBusThreshold ?? DEFAULT_HUB_BUS_THRESHOLD);
   }
 
   build(): BuildResult {

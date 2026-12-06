@@ -8,6 +8,8 @@
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgDocument } from '../../core/model.ts';
 import { humanizeResolvedScs, type VirtualEdge } from './humanize.ts';
+import { buildScsLayoutBlock } from './layoutExport.ts';
+import { formatScsLayoutComment } from './layoutSchema.ts';
 import { resolveDocumentForScs, type ResolvedPair } from './resolve.ts';
 import {
   buildMainIdtfPredicates,
@@ -33,6 +35,8 @@ export interface ScsWriteOptions {
   mapStandardKeynodes?: boolean;
   /** Indentation string inside contours, sets, helpers and grouped predicate lists. Default: two spaces. */
   indent?: string;
+  /** Append a non-destructive `@ostis-studio-layout:v1` comment preserving SCg geometry. Default: false. */
+  includeLayout?: boolean;
 }
 
 export interface ScsWriteResult {
@@ -302,5 +306,11 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
 
   const lines: string[] = [];
   emitScope(NO_PARENT, 0, lines);
-  return { text: lines.length > 0 ? `${lines.join('\n')}\n` : '', warnings };
+  if (lines.length === 0) return { text: '', warnings };
+  let text = `${lines.join('\n')}\n`;
+  if (options.includeLayout) {
+    const layoutBlock = buildScsLayoutBlock(doc, resolved, humanized, { foldMainIdtf: emitMainIdtf });
+    text += `\n${formatScsLayoutComment(layoutBlock)}\n`;
+  }
+  return { text, warnings };
 }

@@ -74,7 +74,7 @@ export function resolveDocumentForScs(doc: ScgDocument, options: ScsResolveOptio
     });
   }
 
-  return { nodes, contours, pairs: finalPairs, scopes: finalScopes, warnings };
+  return { nodes, contours, pairs: finalPairs, scopes: finalScopes, canonicalNodeMap, scopeOfElement, warnings };
 }
 
 /** Returns `[NO_PARENT, ..., scopeId]` from root down to `scopeId`. */

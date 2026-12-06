@@ -153,6 +153,20 @@ function collectExtraGateExports() {
     });
   }
 
+  // Group F: export legacy GWF samples with `@ostis-studio-layout:v1` embedded comments.
+  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
+    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
+    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
+    const exported = writeScs(document, { includeLayout: true });
+    cases.push({
+      id: `layout-${name.replace(/\.gwf$/, '')}`,
+      group: 'scs-layout-v1',
+      source: `src/app/samples/${name} (includeLayout: true)`,
+      scsText: exported.text,
+      warnings: [...warnings, ...exported.warnings],
+    });
+  }
+
   return cases;
 }
 
@@ -200,6 +214,20 @@ function collectFixtureExports() {
     });
   }
 
+  // Group F: export legacy GWF samples with `@ostis-studio-layout:v1` embedded comments.
+  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
+    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
+    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
+    const exported = writeScs(document, { includeLayout: true });
+    cases.push({
+      id: `layout-${name.replace(/\.gwf$/, '')}`,
+      group: 'scs-layout-v1',
+      source: `src/app/samples/${name} (includeLayout: true)`,
+      scsText: exported.text,
+      warnings: [...warnings, ...exported.warnings],
+    });
+  }
+
   return cases;
 }
 
@@ -232,6 +260,20 @@ function collectExternalFixtureExports(externalRoot) {
       warnings: [...warnings, ...exported.warnings],
     });
   }
+  // Group F: export legacy GWF samples with `@ostis-studio-layout:v1` embedded comments.
+  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
+    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
+    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
+    const exported = writeScs(document, { includeLayout: true });
+    cases.push({
+      id: `layout-${name.replace(/\.gwf$/, '')}`,
+      group: 'scs-layout-v1',
+      source: `src/app/samples/${name} (includeLayout: true)`,
+      scsText: exported.text,
+      warnings: [...warnings, ...exported.warnings],
+    });
+  }
+
   return cases;
 }
 
