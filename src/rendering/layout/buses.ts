@@ -106,7 +106,7 @@ export function routeComponentBuses(
       if (otherEl?.kind !== 'node') continue;
       const op = ctx.positions.nodePositions.get(otherId);
       if (op === undefined || Math.abs(op.x - ownerPos.x) > 22) continue;
-      const ext = nodeExtent(otherEl);
+      const ext = nodeExtent(otherEl, ctx.resolveLabel);
       if (op.y < ownerPos.y) {
         minAllowedY = Math.max(minAllowedY, op.y + ext.bottom + 14);
       } else if (op.y > ownerPos.y) {

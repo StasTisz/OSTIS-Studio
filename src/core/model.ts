@@ -162,11 +162,7 @@ export function isSystemIdtfConst(idtf: string): boolean {
   return idtf[i] !== '_';
 }
 
-/**
- * Human-readable display label for an SCg element: prefers `mainIdtfs[preferredLang]`,
- * then `lang_ru`, `lang_en`, other language keys sorted alphabetically, and finally `systemIdtf`.
- */
-export function getDisplayIdtf(el: Pick<ScgObjectBase, 'systemIdtf' | 'mainIdtfs'>, preferredLang = 'lang_ru'): string {
+function getOwnMainIdtf(el: Pick<ScgObjectBase, 'mainIdtfs'>, preferredLang = 'lang_ru'): string | undefined {
   const preferred = Object.hasOwn(el.mainIdtfs, preferredLang) ? el.mainIdtfs[preferredLang] : undefined;
   if (preferred !== undefined && preferred.length > 0) return preferred;
 
@@ -184,7 +180,55 @@ export function getDisplayIdtf(el: Pick<ScgObjectBase, 'systemIdtf' | 'mainIdtfs
     if (candidate !== undefined && candidate.length > 0) return candidate;
   }
 
-  return el.systemIdtf;
+  return undefined;
+}
+
+/**
+ * Human-readable display label for an SCg element: prefers `mainIdtfs[preferredLang]`,
+ * then `lang_ru`, `lang_en`, other language keys sorted alphabetically, and finally `systemIdtf`.
+ */
+export function getDisplayIdtf(el: Pick<ScgObjectBase, 'systemIdtf' | 'mainIdtfs'>, preferredLang = 'lang_ru'): string {
+  return getOwnMainIdtf(el, preferredLang) ?? el.systemIdtf;
+}
+
+/**
+ * Builds a document-aware read-only display label resolver: uses the element's own `mainIdtfs`,
+ * falls back through `visualAliasOfId` to its canonical node, then inherits `mainIdtfs` declared
+ * on another element with the same `systemIdtf` (e.g. top-level declarations for contour symbols),
+ * without mutating `element.mainIdtfs` or altering SCs export.
+ */
+export function buildDisplayLabelResolver(doc: ScgDocument, preferredLang = 'lang_ru'): (el: ScgElement) => string {
+  const bySystemIdtf = new Map<string, string>();
+  // Prefer top-level declarations (`parentId === '0'`) first, then any contour declaration.
+  for (const passTopOnly of [true, false] as const) {
+    for (const el of doc.elements.values()) {
+      if (passTopOnly && el.parentId !== '0') continue;
+      if (el.systemIdtf.length === 0 || bySystemIdtf.has(el.systemIdtf)) continue;
+      const own = getOwnMainIdtf(el, preferredLang);
+      if (own !== undefined) bySystemIdtf.set(el.systemIdtf, own);
+    }
+  }
+
+  return (el: ScgElement): string => {
+    const own = getOwnMainIdtf(el, preferredLang);
+    if (own !== undefined) return own;
+
+    if (el.kind === 'node' && el.visualAliasOfId !== undefined) {
+      const seen = new Set<string>([el.id]);
+      let cur: ScgElement | undefined = doc.elements.get(el.visualAliasOfId);
+      while (cur?.kind === 'node' && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        const canonOwn = getOwnMainIdtf(cur, preferredLang);
+        if (canonOwn !== undefined) return canonOwn;
+        cur = cur.visualAliasOfId !== undefined ? doc.elements.get(cur.visualAliasOfId) : undefined;
+      }
+    }
+
+    if (el.systemIdtf.length > 0) {
+      return bySystemIdtf.get(el.systemIdtf) ?? el.systemIdtf;
+    }
+    return '';
+  };
 }
 
 /**

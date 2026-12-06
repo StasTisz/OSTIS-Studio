@@ -5,10 +5,12 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import {
+  buildDisplayLabelResolver,
   getDisplayIdtf,
   type Point,
   type ScgContour,
   type ScgDocument,
+  type ScgElement,
   type ScgNode,
   type ScgPair,
 } from '../../core/model.ts';
@@ -164,6 +166,7 @@ export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): L
     contourBoxes: new Map(),
     orderRank,
     origNodePos,
+    resolveLabel: buildDisplayLabelResolver(doc),
   };
 }
 
@@ -279,12 +282,12 @@ export function estimateLabelWidth(label: string): number {
 }
 
 /** Space a node needs around its centre: the link card, or the glyph plus its label. */
-export function nodeExtent(node: ScgNode): ExtentBox {
+export function nodeExtent(node: ScgNode, resolveLabel?: (el: ScgElement) => string): ExtentBox {
   if (isVisibleLink(node)) {
     const box = estimateLinkBox(node);
     return { left: box.width / 2, right: box.width / 2, top: box.height / 2, bottom: box.height / 2 };
   }
-  const labelW = estimateLabelWidth(getDisplayIdtf(node));
+  const labelW = estimateLabelWidth(resolveLabel !== undefined ? resolveLabel(node) : getDisplayIdtf(node));
   return {
     left: NODE_RADIUS + 6,
     right: Math.max(NODE_RADIUS + 8, NODE_RADIUS + 6 + labelW),

@@ -2,7 +2,7 @@
  * Shared types of the SCg auto-layout engine (`src/rendering/layout/`).
  */
 
-import type { Point, ScgContour, ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
+import type { Point, ScgContour, ScgDocument, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
 
 export interface LayoutOptions {
   readonly layerGapX?: number;
@@ -133,4 +133,6 @@ export interface LayoutContext {
   /** Document insertion rank, for deterministic tie-breaking. */
   readonly orderRank: ReadonlyMap<string, number>;
   readonly origNodePos: ReadonlyMap<string, Point>;
+  /** Document-aware label resolver (inherits `mainIdtfs` across aliases and scopes). */
+  readonly resolveLabel: (el: ScgElement) => string;
 }

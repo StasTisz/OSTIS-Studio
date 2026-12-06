@@ -5,7 +5,7 @@
 
 import { NO_PARENT } from '../core/document.ts';
 import {
-  getDisplayIdtf,
+  buildDisplayLabelResolver,
   type Point,
   type ScgContour,
   type ScgDocument,
@@ -348,8 +348,9 @@ export function renderScene(
   }
 
   // 5. Identifier labels on top of shapes so they stay readable.
+  const resolveLabel = buildDisplayLabelResolver(doc);
   for (const el of doc.elements.values()) {
-    const label = getDisplayIdtf(el);
+    const label = resolveLabel(el);
     if (label.length === 0) continue;
     const anchor = labelAnchorForElement(el, geometry);
     if (anchor !== null) drawLabel(ctx, label, anchor, theme, el.text);

@@ -6,8 +6,7 @@
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgContour, ScgNode } from '../../core/model.ts';
 import { ancestorChainOf, nodeExtent, proxyInScope, resolveBus } from './context.ts';
-import type { LayoutContext } from './types.ts';
-import type { ExtentBox, LinkTag, PrimaryEdge, PrimaryGraph } from './types.ts';
+import type { EdgeSatellite, ExtentBox, LayoutContext, LinkTag, PrimaryEdge, PrimaryGraph } from './types.ts';
 
 export function buildPrimaryGraph(
   ctx: LayoutContext,
@@ -16,6 +15,7 @@ export function buildPrimaryGraph(
   scopeNodes: readonly ScgNode[],
   satelliteNodeIds: ReadonlySet<string>,
   linkTagsByLinkId: ReadonlyMap<string, readonly LinkTag[]>,
+  edgeSatellitesByPair?: ReadonlyMap<string, readonly EdgeSatellite[]>,
 ): PrimaryGraph {
   const primaryIds: string[] = [
     ...scopeContours.map((c) => c.id),
@@ -48,29 +48,42 @@ export function buildPrimaryGraph(
     }
   }
 
+  // Track nodes incident to attributed edges so their rows reserve clean headroom for edge satellites.
+  const nodesWithEdgeSatellites = new Set<string>();
+  if (edgeSatellitesByPair !== undefined) {
+    for (const e of primaryEdges) {
+      const sats = edgeSatellitesByPair.get(e.pairId);
+      if (sats !== undefined && sats.length > 0) {
+        nodesWithEdgeSatellites.add(e.from);
+        nodesWithEdgeSatellites.add(e.to);
+      }
+    }
+  }
+
   // Footprint of every primary item around its centre; link tags widen their host to the right.
   const extents = new Map<string, ExtentBox>();
   for (const id of primaryIds) {
     const el = ctx.doc.elements.get(id);
     if (el === undefined) continue;
     if (el.kind === 'node') {
-      const base = nodeExtent(el);
+      const base = nodeExtent(el, ctx.resolveLabel);
+      const satTop = nodesWithEdgeSatellites.has(id) ? Math.max(base.top, 42) : base.top;
       const tags = linkTagsByLinkId.get(id);
       if (tags !== undefined && tags.length > 0) {
         let maxTagRight = 0;
         for (const tag of tags) {
-          const tagExtent = nodeExtent(tag.node);
+          const tagExtent = nodeExtent(tag.node, ctx.resolveLabel);
           maxTagRight = Math.max(maxTagRight, 46 + tagExtent.left + tagExtent.right);
         }
         const extraTopBottom = Math.max(0, ((tags.length - 1) * 32) / 2);
         extents.set(id, {
           left: base.left,
           right: base.right + maxTagRight,
-          top: Math.max(base.top, extraTopBottom + 18),
+          top: Math.max(satTop, extraTopBottom + 18),
           bottom: Math.max(base.bottom, extraTopBottom + 18),
         });
       } else {
-        extents.set(id, base);
+        extents.set(id, { ...base, top: satTop });
       }
     } else if (el.kind === 'contour') {
       const box = ctx.contourBoxes.get(id);

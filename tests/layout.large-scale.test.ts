@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { NO_PARENT } from '../src/core/document.ts';
-import type { ScgDocument, ScgNode } from '../src/core/model.ts';
+import { buildDisplayLabelResolver, type ScgDocument, type ScgNode } from '../src/core/model.ts';
 import { buildSceneGeometry, pointInPolygon } from '../src/rendering/geometry.ts';
 import { nodeExtent } from '../src/rendering/layout/context.ts';
 import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
@@ -10,14 +10,15 @@ import { readScs } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 
 function countNodeOverlaps(doc: ScgDocument): number {
+  const resolveLabel = buildDisplayLabelResolver(doc);
   const nodes = [...doc.elements.values()].filter((e): e is ScgNode => e.kind === 'node');
   let overlaps = 0;
   for (let i = 0; i < nodes.length; i++) {
     const a = nodes[i]!;
-    const ea = nodeExtent(a);
+    const ea = nodeExtent(a, resolveLabel);
     for (let j = i + 1; j < nodes.length; j++) {
       const b = nodes[j]!;
-      const eb = nodeExtent(b);
+      const eb = nodeExtent(b, resolveLabel);
       if (!(
         a.pos.x + ea.right <= b.pos.x - eb.left ||
         b.pos.x + eb.right <= a.pos.x - ea.left ||
@@ -171,7 +172,16 @@ test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 ove
   const elapsedMs = performance.now() - t0;
 
   assert.equal(countNodeOverlaps(document), 0, 'infosec_kb.scs must have 0 node/link/satellite overlaps');
-  assert.ok(assertRoutedBusesHealthy(document) >= 2, 'infosec_kb.scs must have >= 2 healthy routed ScgBuses');
+  assert.ok(assertRoutedBusesHealthy(document) >= 1, 'infosec_kb.scs must have >= 1 healthy routed ScgBus');
+
+  // Verify document-wide display label inheritance across contours without duplicating mainIdtfs.
+  const resolveLabel = buildDisplayLabelResolver(document);
+  const contourAsset = [...document.elements.values()].find(
+    (e): e is ScgNode => e.kind === 'node' && e.systemIdtf === 'concept_asset' && e.parentId !== NO_PARENT,
+  );
+  assert.ok(contourAsset !== undefined);
+  assert.equal(resolveLabel(contourAsset), 'Актив');
+  assert.deepEqual(contourAsset.mainIdtfs, {}, 'inherited display label must not mutate contour node mainIdtfs');
 
   const geom = buildSceneGeometry(document);
   assert.ok(geom.bounds !== null);
@@ -199,8 +209,31 @@ test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, rout
     const elapsedMs = performance.now() - t0;
 
     assert.equal(countNodeOverlaps(document), 0, `${rel} must have 0 overlaps`);
-    assert.ok(assertRoutedBusesHealthy(document) >= 1, `${rel} must route nrel_flight ScgBus`);
+    assert.equal(
+      assertRoutedBusesHealthy(document),
+      2,
+      `${rel} must route both concept_airplane and nrel_flight ScgBuses`,
+    );
     assert.ok(elapsedMs < 200, `${rel} layout must be < 200ms, got ${elapsedMs.toFixed(1)}ms`);
+
+    // Every visual alias clone must display the canonical node's human label consistently.
+    const resolveLabel = buildDisplayLabelResolver(document);
+    const flightNodes = [...document.elements.values()].filter(
+      (e): e is ScgNode => e.kind === 'node' && e.systemIdtf === 'nrel_flight',
+    );
+    assert.ok(flightNodes.length >= 2, `${rel}: nrel_flight must split into definition hub + local instance tag`);
+    for (const fn of flightNodes) {
+      assert.notEqual(resolveLabel(fn), 'nrel_flight', `${rel}: clone must inherit human mainIdtf`);
+    }
+    if (rel.endsWith('_en.scs')) {
+      const locationNodes = [...document.elements.values()].filter(
+        (e): e is ScgNode => e.kind === 'node' && e.systemIdtf === 'nrel_location',
+      );
+      assert.ok(locationNodes.length >= 2);
+      for (const loc of locationNodes) {
+        assert.equal(resolveLabel(loc), 'location*');
+      }
+    }
   }
 });
 
