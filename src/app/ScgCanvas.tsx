@@ -11,6 +11,7 @@ interface ScgCanvasProps {
   readonly controller: EditorController;
   readonly theme: RenderTheme;
   readonly gridStyle: GridStyle;
+  readonly hiddenIds?: ReadonlySet<string>;
 }
 
 function normalizePointerKind(pointerType: string): InputPointerKind {
@@ -53,7 +54,7 @@ function toPointerSample(
   };
 }
 
-export function ScgCanvas({ controller, theme, gridStyle }: ScgCanvasProps) {
+export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sizeRef = useRef<{ width: number; height: number; dpr: number }>({ width: 0, height: 0, dpr: 1 });
   const rafRef = useRef<number | null>(null);
@@ -76,7 +77,7 @@ export function ScgCanvas({ controller, theme, gridStyle }: ScgCanvasProps) {
         controller.getGeometry(),
         controller.getViewport(),
         { width, height, pixelRatio: dpr },
-        { theme, overlay: { ...overlay, gridStyle } },
+        { theme, overlay: { ...overlay, gridStyle, ...(hiddenIds !== undefined ? { hiddenIds } : {}) } },
       );
     };
 
@@ -123,7 +124,7 @@ export function ScgCanvas({ controller, theme, gridStyle }: ScgCanvasProps) {
         rafRef.current = null;
       }
     };
-  }, [controller, theme, gridStyle]);
+  }, [controller, theme, gridStyle, hiddenIds]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     const canvas = canvasRef.current;

@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDocument } from '../core/document.ts';
-import { getDisplayIdtf } from '../core/model.ts';
+import { findRedundantDictionaryNodeIds, getDisplayIdtf } from '../core/model.ts';
 import { EditorController } from '../input/controller.ts';
 import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
@@ -31,6 +31,7 @@ export function App() {
   const [quickIdtf, setQuickIdtf] = useState<QuickIdtfState | null>(null);
   const [mapStandardKeynodes, setMapStandardKeynodes] = useState(DEFAULT_MAP_STANDARD_KEYNODES);
   const [compactScsImport, setCompactScsImport] = useState(true);
+  const [hideDictionaryNodes, setHideDictionaryNodes] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );
@@ -168,6 +169,9 @@ export function App() {
     return { nodes, pairs, buses, contours };
   }, [doc, revision]);
 
+  const redundantDictIds = useMemo(() => findRedundantDictionaryNodeIds(doc), [doc, revision]);
+  const hiddenIds = hideDictionaryNodes && redundantDictIds.size > 0 ? redundantDictIds : undefined;
+
   const activeToolHint = TOOL_META.find((t) => t.id === tool)?.hint;
 
   return (
@@ -190,6 +194,9 @@ export function App() {
         onToggleTheme={() => setThemeMode((m) => (m === 'light' ? 'dark' : 'light'))}
         compactScsImport={compactScsImport}
         onToggleCompactScsImport={() => setCompactScsImport((v) => !v)}
+        hideDictionaryNodes={hideDictionaryNodes}
+        redundantDictCount={redundantDictIds.size}
+        onToggleHideDictionaryNodes={() => setHideDictionaryNodes((v) => !v)}
         gridStyle={gridStyle}
         onSetGridStyle={setGridStyle}
         zoomPercent={zoomPercent}
@@ -202,7 +209,7 @@ export function App() {
 
       {/* Main CAD viewport and docked palettes */}
       <div className="cad-workspace">
-        <ScgCanvas controller={controller} theme={theme} gridStyle={gridStyle} />
+        <ScgCanvas controller={controller} theme={theme} gridStyle={gridStyle} hiddenIds={hiddenIds} />
 
         <ToolDock controller={controller} theme={theme} />
 

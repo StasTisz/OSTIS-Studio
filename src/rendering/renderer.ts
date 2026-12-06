@@ -57,6 +57,7 @@ export interface RenderOverlayState {
   readonly strokePreview?: StrokePreview | null;
   readonly showGrid?: boolean;
   readonly gridStyle?: GridStyle;
+  readonly hiddenIds?: ReadonlySet<string>;
 }
 
 export interface RenderSurface {
@@ -341,15 +342,17 @@ export function renderScene(
   }
 
   // 4. Nodes and visible sc-links.
+  const hiddenIds = overlay.hiddenIds;
   for (const el of doc.elements.values()) {
-    if (el.kind === 'node') {
+    if (el.kind === 'node' && !hiddenIds?.has(el.id)) {
       drawNode(ctx, el, geometry.linkBoxes.get(el.id), theme, stateOf(el.id));
     }
   }
 
   // 5. Identifier labels on top of shapes so they stay readable.
-  const resolveLabel = buildDisplayLabelResolver(doc);
+  const resolveLabel = buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true });
   for (const el of doc.elements.values()) {
+    if (hiddenIds?.has(el.id)) continue;
     const label = resolveLabel(el);
     if (label.length === 0) continue;
     const anchor = labelAnchorForElement(el, geometry);

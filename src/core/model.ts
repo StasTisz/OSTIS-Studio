@@ -191,13 +191,26 @@ export function getDisplayIdtf(el: Pick<ScgObjectBase, 'systemIdtf' | 'mainIdtfs
   return getOwnMainIdtf(el, preferredLang) ?? el.systemIdtf;
 }
 
+/** True when `idtf` is an auto-generated anonymous set name (`..set_12`, `.._set_4`). */
+export function isSyntheticSetIdtf(idtf: string): boolean {
+  return /^\.\._?set_\d+$/.test(idtf);
+}
+
+export interface DisplayLabelOptions {
+  readonly hideSyntheticSets?: boolean;
+}
+
 /**
  * Builds a document-aware read-only display label resolver: uses the element's own `mainIdtfs`,
  * falls back through `visualAliasOfId` to its canonical node, then inherits `mainIdtfs` declared
  * on another element with the same `systemIdtf` (e.g. top-level declarations for contour symbols),
  * without mutating `element.mainIdtfs` or altering SCs export.
  */
-export function buildDisplayLabelResolver(doc: ScgDocument, preferredLang = 'lang_ru'): (el: ScgElement) => string {
+export function buildDisplayLabelResolver(
+  doc: ScgDocument,
+  preferredLang = 'lang_ru',
+  options: DisplayLabelOptions = {},
+): (el: ScgElement) => string {
   const bySystemIdtf = new Map<string, string>();
   // Prefer top-level declarations (`parentId === '0'`) first, then any contour declaration.
   for (const passTopOnly of [true, false] as const) {
@@ -225,10 +238,49 @@ export function buildDisplayLabelResolver(doc: ScgDocument, preferredLang = 'lan
     }
 
     if (el.systemIdtf.length > 0) {
-      return bySystemIdtf.get(el.systemIdtf) ?? el.systemIdtf;
+      const inherited = bySystemIdtf.get(el.systemIdtf);
+      if (inherited !== undefined) return inherited;
+      if (options.hideSyntheticSets && isSyntheticSetIdtf(el.systemIdtf)) return '';
+      return el.systemIdtf;
     }
     return '';
   };
+}
+
+/**
+ * Returns IDs of isolated root-level nodes (`parentId === '0'`, no incident pairs/buses,
+ * non-link, non-empty `systemIdtf`) whose `systemIdtf` already appears inside at least one contour.
+ */
+export function findRedundantDictionaryNodeIds(doc: ScgDocument): Set<string> {
+  const contourSystemIdtfs = new Set<string>();
+  const referencedIds = new Set<string>();
+
+  for (const el of doc.elements.values()) {
+    if (el.parentId !== '0' && el.systemIdtf.length > 0) {
+      contourSystemIdtfs.add(el.systemIdtf);
+    }
+    if (el.kind === 'pair') {
+      referencedIds.add(el.beginId);
+      referencedIds.add(el.endId);
+    } else if (el.kind === 'bus') {
+      referencedIds.add(el.ownerId);
+    }
+  }
+
+  const redundant = new Set<string>();
+  for (const el of doc.elements.values()) {
+    if (
+      el.kind === 'node' &&
+      el.parentId === '0' &&
+      el.content.kind === 'empty' &&
+      el.systemIdtf.length > 0 &&
+      !referencedIds.has(el.id) &&
+      contourSystemIdtfs.has(el.systemIdtf)
+    ) {
+      redundant.add(el.id);
+    }
+  }
+  return redundant;
 }
 
 /**
