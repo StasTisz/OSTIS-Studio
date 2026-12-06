@@ -29,8 +29,8 @@ export interface BuildOptions {
   readonly hubBusThreshold?: number;
   /** Internal: skip auto-cloning and heuristic hub buses when restoring an explicit layout block. */
   readonly preserveTopologyForLayout?: boolean;
-  /** Internal: keep links present in `@ostis-studio-layout:v1` unfolded even if tagged with `lang_*`. */
-  readonly preservedLinkKeys?: ReadonlySet<string>;
+  /** Internal: per-base-key link budget present in `@ostis-studio-layout:v1` to avoid over-folding explicit links. */
+  readonly preservedLinkCounts?: ReadonlyMap<string, number>;
 }
 
 export interface BuildResult {
@@ -74,7 +74,7 @@ class IrDocumentBuilder {
     this.cloneHighDegreeAttrs = preserve ? false : (options.cloneHighDegreeAttrs ?? true);
     this.foldPlan =
       (options.foldMainIdtf ?? true)
-        ? analyzeFoldableMainIdtfs(ir, options.preservedLinkKeys)
+        ? analyzeFoldableMainIdtfs(ir, options.preservedLinkCounts)
         : EMPTY_MAIN_IDTF_FOLD_PLAN;
     this.hubBusThreshold = preserve ? 0 : (options.hubBusThreshold ?? DEFAULT_HUB_BUS_THRESHOLD);
   }

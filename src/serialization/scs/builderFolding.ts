@@ -67,19 +67,30 @@ function irScopeKey(ir: ScsIr, scopeIrId: string): string {
   return parts.reverse().join('/');
 }
 
-function isLinkPreserved(
-  preservedLinkKeys: ReadonlySet<string> | undefined,
-  scopeKey: string,
-  linkData: string,
-): boolean {
-  if (preservedLinkKeys === undefined || preservedLinkKeys.size === 0) return false;
-  const baseKey = buildScopedKey(scopeKey, buildLinkLocalKey(false, true, linkData));
-  if (preservedLinkKeys.has(baseKey)) return true;
-  const prefix = `${baseKey}#`;
-  for (const key of preservedLinkKeys) {
-    if (key.startsWith(prefix)) return true;
+function buildPreservedBudget(
+  ir: ScsIr,
+  preservedLinkCounts: ReadonlyMap<string, number> | undefined,
+  foldCandidateLinkKeys: ReadonlySet<string>,
+): Map<string, number> {
+  if (preservedLinkCounts === undefined || preservedLinkCounts.size === 0) return new Map();
+  const remaining = new Map(preservedLinkCounts);
+  const countedNonCandidateLinks = new Set<string>();
+  const consume = (scopeIrId: string, linkKey: string, data: string): void => {
+    if (foldCandidateLinkKeys.has(linkKey) || countedNonCandidateLinks.has(linkKey)) return;
+    countedNonCandidateLinks.add(linkKey);
+    const baseKey = buildScopedKey(irScopeKey(ir, scopeIrId), buildLinkLocalKey(false, true, data));
+    const cur = remaining.get(baseKey) ?? 0;
+    if (cur > 0) remaining.set(baseKey, cur - 1);
+  };
+
+  for (const t of ir.triples) {
+    if (t.src.kind === 'link' && !t.src.url && !t.src.isVar) consume(t.scopeIrId, t.src.key, t.src.data);
+    if (t.dst.kind === 'link' && !t.dst.url && !t.dst.isVar) consume(t.scopeIrId, t.dst.key, t.dst.data);
   }
-  return false;
+  for (const decl of ir.declaredInlineLinks) {
+    if (!decl.ref.url && !decl.ref.isVar) consume(decl.scopeIrId, decl.ref.key, decl.ref.data);
+  }
+  return remaining;
 }
 
 /**
@@ -88,7 +99,10 @@ function isLinkPreserved(
  * lacks an explicit `lang_*` tag, has a `sc_link_class` type, or collides on `(target, lang)`
  * is preserved verbatim as SCg elements.
  */
-export function analyzeFoldableMainIdtfs(ir: ScsIr, preservedLinkKeys?: ReadonlySet<string>): MainIdtfFoldPlan {
+export function analyzeFoldableMainIdtfs(
+  ir: ScsIr,
+  preservedLinkCounts?: ReadonlyMap<string, number>,
+): MainIdtfFoldPlan {
   const referencedPairIrIds = new Set<string>();
   const triplesTouchingLink = new Map<string, IrTriple[]>();
 
@@ -108,10 +122,16 @@ export function analyzeFoldableMainIdtfs(ir: ScsIr, preservedLinkKeys?: Readonly
     if (t.dst.kind === 'link') recordLinkTouch(t.dst.key, t);
   }
 
-  const foldedMainTriples = new Map<string, FoldedMainIdtf>();
-  const foldedTagTripleIds = new Set<string>();
-  const foldedServiceNames = new Set<string>();
-  const claimedLangByTarget = new Map<string, string>();
+  const candidates: {
+    readonly triple: IrTriple;
+    readonly tagTripleId: string;
+    readonly lang: string;
+    readonly text: string;
+    readonly baseKey: string;
+    readonly claimKey: string;
+  }[] = [];
+  const foldCandidateLinkKeys = new Set<string>();
+  const seenCandidateClaims = new Set<string>();
 
   for (const t of ir.triples) {
     if (t.scType !== ScType.ConstCommonArc.value) continue;
@@ -122,8 +142,7 @@ export function analyzeFoldableMainIdtfs(ir: ScsIr, preservedLinkKeys?: Readonly
       t.dst.isVar ||
       t.dst.url ||
       t.dst.data.length === 0 ||
-      ir.linkDeclaredScType.has(t.dst.key) ||
-      isLinkPreserved(preservedLinkKeys, irScopeKey(ir, t.scopeIrId), t.dst.data)
+      ir.linkDeclaredScType.has(t.dst.key)
     ) {
       continue;
     }
@@ -151,16 +170,32 @@ export function analyzeFoldableMainIdtfs(ir: ScsIr, preservedLinkKeys?: Readonly
 
     const lang = tagTriple.src.name;
     const claimKey = `${t.scopeIrId}\0${targetKey}\0${lang}`;
-    const existingText = claimedLangByTarget.get(claimKey);
-    if (existingText !== undefined && existingText !== t.dst.data) {
+    if (seenCandidateClaims.has(claimKey)) continue;
+    seenCandidateClaims.add(claimKey);
+    const baseKey = buildScopedKey(irScopeKey(ir, t.scopeIrId), buildLinkLocalKey(false, true, t.dst.data));
+    candidates.push({ triple: t, tagTripleId: tagTriple.irId, lang, text: t.dst.data, baseKey, claimKey });
+    foldCandidateLinkKeys.add(t.dst.key);
+  }
+
+  const remainingPreserved = buildPreservedBudget(ir, preservedLinkCounts, foldCandidateLinkKeys);
+  const foldedMainTriples = new Map<string, FoldedMainIdtf>();
+  const foldedTagTripleIds = new Set<string>();
+  const foldedServiceNames = new Set<string>();
+  const claimedLangByTarget = new Map<string, string>();
+
+  for (const c of candidates) {
+    const budget = remainingPreserved.get(c.baseKey) ?? 0;
+    if (budget > 0) {
+      remainingPreserved.set(c.baseKey, budget - 1);
       continue;
     }
-
-    claimedLangByTarget.set(claimKey, t.dst.data);
-    foldedMainTriples.set(t.irId, { lang, text: t.dst.data });
-    foldedTagTripleIds.add(tagTriple.irId);
+    const existingText = claimedLangByTarget.get(c.claimKey);
+    if (existingText !== undefined && existingText !== c.text) continue;
+    claimedLangByTarget.set(c.claimKey, c.text);
+    foldedMainTriples.set(c.triple.irId, { lang: c.lang, text: c.text });
+    foldedTagTripleIds.add(c.tagTripleId);
     foldedServiceNames.add('nrel_main_idtf');
-    foldedServiceNames.add(lang);
+    foldedServiceNames.add(c.lang);
   }
 
   return { foldedMainTriples, foldedTagTripleIds, foldedServiceNames };

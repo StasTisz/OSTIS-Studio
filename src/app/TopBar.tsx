@@ -124,33 +124,38 @@ export function TopBar(props: TopBarProps) {
                   setOpenMenu(null);
                 }}
               >
-                Сохранить .gwf
+                <span>Сохранить .gwf</span>
+                <span className="menu-badge menu-badge-deprecated">устарел</span>
               </button>
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  io.saveScsFile();
-                  setOpenMenu(null);
-                }}
-              >
-                Сохранить .scs
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                title="Добавляет в конец .scs комментарий @ostis-studio-layout:v1 (координаты, шины, клоны). sc-builder его игнорирует."
-                onClick={() => {
-                  const next = !props.saveScsWithLayout;
-                  props.onToggleSaveScsWithLayout();
-                  props.showToast(
-                    next ? 'Раскладка SCg будет сохраняться в .scs' : 'Экспорт .scs без комментария раскладки',
-                  );
-                }}
-              >
-                <span>Раскладка в .scs</span>
-                <span className="menu-badge">{props.saveScsWithLayout ? 'Вкл' : 'Выкл'}</span>
-              </button>
+              <div className="menu-item-split">
+                <button
+                  type="button"
+                  className="menu-item menu-item-grow"
+                  onClick={() => {
+                    io.saveScsFile();
+                    setOpenMenu(null);
+                  }}
+                >
+                  Сохранить .scs
+                </button>
+                <label
+                  className="menu-inline-check"
+                  title="Добавляет в конец .scs комментарий @ostis-studio-layout:v1 (координаты, шины, клоны). sc-builder его игнорирует."
+                >
+                  <span>раскладка</span>
+                  <input
+                    type="checkbox"
+                    checked={props.saveScsWithLayout}
+                    onChange={() => {
+                      const next = !props.saveScsWithLayout;
+                      props.onToggleSaveScsWithLayout();
+                      props.showToast(
+                        next ? 'Раскладка SCg будет сохраняться в .scs' : 'Экспорт .scs без комментария раскладки',
+                      );
+                    }}
+                  />
+                </label>
+              </div>
               <div className="divider" />
               <label className="menu-field">
                 <span>Кодировка .gwf</span>

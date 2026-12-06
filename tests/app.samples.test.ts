@@ -172,24 +172,41 @@ test('infosec_kb.scs layout places all nrel_main_idtf attributes cleanly without
   );
 });
 
-test('kr_variant_100_en.scs uses pure English identifiers/labels and passes SCs round-trip with zero orphans', () => {
+test('kr_variant_100_en.scs uses pure English identifiers/labels, restores exact GWF SCg layout, and passes SCs round-trip with zero orphans', () => {
   const src = readFileSync(`${APP_SAMPLES_DIR}kr_variant_100_en.scs`, 'utf8');
   assert.doesNotMatch(src, /[\u0400-\u04FF]/, 'English sample must not contain Cyrillic characters');
   assert.ok(src.includes('lang_en'), 'English sample must tag labels with lang_en');
 
-  const { document, warnings } = readScs(src);
+  const gwf = readGwf(new Uint8Array(readFileSync(`${APP_SAMPLES_DIR}kr_variant_100.gwf`))).document;
+  const gwfNodes = byKind(gwf, 'node');
+  const gwfBuses = byKind(gwf, 'bus');
+
+  const { document, warnings, hasLayout, layoutRestoredIds } = readScs(src);
+  assert.equal(hasLayout, true, 'English sample must restore embedded @ostis-studio-layout:v1');
   assert.deepEqual(warnings, []);
   assert.deepEqual(validateDocument(document), []);
 
-  layoutScgDocument(document);
+  layoutScgDocument(document, { pinnedIds: layoutRestoredIds });
   const nodes = byKind(document, 'node');
   const pairs = byKind(document, 'pair');
+  const buses = byKind(document, 'bus');
+  assert.equal(nodes.length, gwfNodes.length);
+  assert.equal(buses.length, gwfBuses.length);
+  assert.deepEqual(
+    buses.map((b) => b.points),
+    gwfBuses.map((b) => b.points),
+  );
+
+  const gwfPosSet = new Set(gwfNodes.map((n) => `${n.pos.x},${n.pos.y}`));
+  const scsPosSet = new Set(nodes.map((n) => `${n.pos.x},${n.pos.y}`));
+  assert.deepEqual(scsPosSet, gwfPosSet);
+
   const connected = new Set<string>();
   for (const p of pairs) {
     connected.add(p.beginId);
     connected.add(p.endId);
   }
-  for (const b of byKind(document, 'bus')) connected.add(b.ownerId);
+  for (const b of buses) connected.add(b.ownerId);
   assert.deepEqual(
     nodes.filter((n) => !connected.has(n.id)).map((n) => getDisplayIdtf(n)),
     [],

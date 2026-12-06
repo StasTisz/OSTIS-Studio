@@ -201,7 +201,7 @@ test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 ove
 test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, routed flight bus, and 0 bent noodles', () => {
   for (const rel of ['../src/app/samples/kr_variant_100.scs', '../src/app/samples/kr_variant_100_en.scs']) {
     const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
-    const { document, warnings } = readScs(src);
+    const { document, warnings } = readScs(src, { ignoreLayout: true });
     assert.deepEqual(warnings, []);
 
     const t0 = performance.now();

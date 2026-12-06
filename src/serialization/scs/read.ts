@@ -42,12 +42,17 @@ export function readScs(input: string, options: ScsReadOptions = {}): ScsReadRes
     return buildDocumentFromIr(ir, options);
   }
 
-  const preservedLinkKeys = new Set(Object.keys(layout.nodes).filter((k) => k.includes('link:')));
+  const preservedLinkCounts = new Map<string, number>();
+  for (const [key, entry] of Object.entries(layout.nodes)) {
+    if (!key.includes('link:')) continue;
+    const baseKey = key.replace(/#\d+$/, '');
+    preservedLinkCounts.set(baseKey, (preservedLinkCounts.get(baseKey) ?? 0) + 1 + (entry.aliases?.length ?? 0));
+  }
   const built = buildDocumentFromIr(ir, {
     ...options,
     foldMainIdtf: layout.foldMainIdtf ?? options.foldMainIdtf ?? true,
     preserveTopologyForLayout: true,
-    preservedLinkKeys,
+    preservedLinkCounts,
   });
   const restoredIds = applyScsLayout(built.document, layout);
   return {

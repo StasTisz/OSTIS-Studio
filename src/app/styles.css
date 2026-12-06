@@ -298,6 +298,39 @@ select {
   color: var(--muted);
 }
 
+.menu-badge-deprecated {
+  opacity: 0.8;
+}
+
+.menu-item-split {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+}
+
+.menu-item-grow {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.menu-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.menu-inline-check input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .menu-segment-row {
   display: flex;
   align-items: center;
