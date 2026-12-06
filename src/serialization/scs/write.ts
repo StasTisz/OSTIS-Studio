@@ -61,6 +61,11 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
   };
 
   const emittedTypeDecl = new Set<string>();
+  // Contours (`X = [* ... *]`) are intrinsically `sc_node_structure` in SCs 0.10;
+  // do not re-emit redundant `<- sc_node_structure` on cross-scope proxy nodes for them.
+  for (const contour of resolved.contours.values()) {
+    emittedTypeDecl.add(`${contour.scsId}\0sc_node_structure`);
+  }
   const ctx: ScsFormatContext = {
     resolved,
     indent,
