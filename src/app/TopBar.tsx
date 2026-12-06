@@ -42,6 +42,8 @@ interface TopBarProps {
   readonly onTogglePanel: (tab: PanelTab) => void;
   readonly themeMode: 'light' | 'dark';
   readonly onToggleTheme: () => void;
+  readonly compactScsImport: boolean;
+  readonly onToggleCompactScsImport: () => void;
   readonly gridStyle: GridStyle;
   readonly onSetGridStyle: (style: GridStyle) => void;
   readonly zoomPercent: number;
@@ -301,6 +303,21 @@ export function TopBar(props: TopBarProps) {
               <button type="button" className="menu-item" onClick={props.onToggleTheme}>
                 <span>Тема</span>
                 <span className="menu-badge">{props.themeMode === 'light' ? 'Светлая' : 'Тёмная'}</span>
+              </button>
+              <button
+                type="button"
+                className="menu-item"
+                title="Компактный: имена nrel_main_idtf в узлах и шины для хабов. Подробный: все тройки nrel_main_idtf на холсте."
+                onClick={() => {
+                  const next = !props.compactScsImport;
+                  props.onToggleCompactScsImport();
+                  props.showToast(
+                    next ? 'Импорт SCs: компактный граф (имена в узлах)' : 'Импорт SCs: подробный граф (все тройки)',
+                  );
+                }}
+              >
+                <span>Импорт SCs</span>
+                <span className="menu-badge">{props.compactScsImport ? 'Компактный' : 'Подробный'}</span>
               </button>
               <div className="divider" />
               <div className="menu-stats">

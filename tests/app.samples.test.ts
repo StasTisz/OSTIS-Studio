@@ -108,6 +108,7 @@ test('kr_variant_100.scs parses with zero orphans, dual rrel_subject/rrel_passen
     connected.add(p.beginId);
     connected.add(p.endId);
   }
+  for (const b of byKind(document, 'bus')) connected.add(b.ownerId);
   const orphans = nodes.filter((n) => !connected.has(n.id));
   assert.deepEqual(
     orphans.map((n) => getDisplayIdtf(n)),
@@ -149,6 +150,7 @@ test('readScs does not spawn disconnected orphan nodes for declared cloned attri
     connected.add(p.beginId);
     connected.add(p.endId);
   }
+  for (const b of byKind(document, 'bus')) connected.add(b.ownerId);
 
   const orphans = nodes.filter((n) => !connected.has(n.id));
   assert.deepEqual(
@@ -187,6 +189,7 @@ test('kr_variant_100_en.scs uses pure English identifiers/labels and passes SCs 
     connected.add(p.beginId);
     connected.add(p.endId);
   }
+  for (const b of byKind(document, 'bus')) connected.add(b.ownerId);
   assert.deepEqual(
     nodes.filter((n) => !connected.has(n.id)).map((n) => getDisplayIdtf(n)),
     [],

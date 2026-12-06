@@ -294,7 +294,6 @@ export function humanizeResolvedScs(resolved: ResolvedScsDocument): HumanizedScs
         node.keynode !== 'sc_node' ||
         node.constancy !== 'const' ||
         node.element.systemIdtf === '' ||
-        node.mainIdtfs.length > 0 ||
         hasAliasedIncident(id)
       ) {
         continue;

@@ -8,6 +8,13 @@
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
 import { SC_TYPE_NODE, ScType, isMembershipArcScType } from '../../core/types.ts';
+import {
+  DEFAULT_HUB_BUS_THRESHOLD,
+  EMPTY_MAIN_IDTF_FOLD_PLAN,
+  analyzeFoldableMainIdtfs,
+  attachHubBuses,
+  type MainIdtfFoldPlan,
+} from './builderFolding.ts';
 import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
@@ -15,6 +22,10 @@ import { isScsIdtfConst } from './mapping.ts';
 export interface BuildOptions {
   /** Clone repeated attribute/tag nodes locally beside their arrows/links. Default: true. */
   readonly cloneHighDegreeAttrs?: boolean;
+  /** Fold single-tagged `X => nrel_main_idtf: [Text] (* <- lang_*;; *);;` into `element.mainIdtfs`. Default: true. */
+  readonly foldMainIdtf?: boolean;
+  /** Create an `ScgBus` for non-link hubs with at least this many outgoing same-scope pairs (`0` disables). Default: 6. */
+  readonly hubBusThreshold?: number;
 }
 
 export interface BuildResult {
@@ -32,12 +43,14 @@ const CONTOUR_PLACEHOLDER = [
 ];
 
 export function buildDocumentFromIr(ir: ScsIr, options: BuildOptions = {}): BuildResult {
-  return new IrDocumentBuilder(ir, options.cloneHighDegreeAttrs ?? true).build();
+  return new IrDocumentBuilder(ir, options).build();
 }
 
 class IrDocumentBuilder {
   private readonly ir: ScsIr;
   private readonly cloneHighDegreeAttrs: boolean;
+  private readonly foldPlan: MainIdtfFoldPlan;
+  private readonly hubBusThreshold: number;
   private readonly doc: ScgDocument = createDocument();
   private readonly warnings: string[] = [];
   private readonly contourIdByIrId = new Map<string, string>();
@@ -47,11 +60,14 @@ class IrDocumentBuilder {
   private readonly pairIdByIrId = new Map<string, string>();
   private readonly attrCounts = new Map<string, number>();
   private readonly primaryCounts = new Map<string, number>();
+  private readonly globalUsageCounts = new Map<string, number>();
   private readonly linkTagCounts = new Map<string, number>();
 
-  constructor(ir: ScsIr, cloneHighDegreeAttrs: boolean) {
+  constructor(ir: ScsIr, options: BuildOptions) {
     this.ir = ir;
-    this.cloneHighDegreeAttrs = cloneHighDegreeAttrs;
+    this.cloneHighDegreeAttrs = options.cloneHighDegreeAttrs ?? true;
+    this.foldPlan = (options.foldMainIdtf ?? true) ? analyzeFoldableMainIdtfs(ir) : EMPTY_MAIN_IDTF_FOLD_PLAN;
+    this.hubBusThreshold = options.hubBusThreshold ?? DEFAULT_HUB_BUS_THRESHOLD;
   }
 
   build(): BuildResult {
@@ -72,6 +88,22 @@ class IrDocumentBuilder {
           i++;
           continue;
         }
+        if (this.foldPlan.foldedTagTripleIds.has(t.irId)) {
+          pending.splice(i, 1);
+          progress = true;
+          continue;
+        }
+        const folded = this.foldPlan.foldedMainTriples.get(t.irId);
+        if (folded !== undefined) {
+          const targetId = this.resolveRef(t.src, t.scopeIrId);
+          const targetEl = this.doc.elements.get(targetId);
+          if (targetEl?.kind === 'node' || targetEl?.kind === 'contour') {
+            targetEl.mainIdtfs[folded.lang] = folded.text;
+          }
+          pending.splice(i, 1);
+          progress = true;
+          continue;
+        }
         this.createTriple(
           t.irId,
           t.scopeIrId,
@@ -87,6 +119,7 @@ class IrDocumentBuilder {
 
     this.ensureDeclaredNodes();
     this.ensureStandaloneLinks();
+    attachHubBuses(this.doc, this.hubBusThreshold);
 
     if (pending.length > 0) {
       this.warnings.push(`Skipped ${pending.length} unresolved pair references`);
@@ -129,13 +162,18 @@ class IrDocumentBuilder {
   /** Per scope: how often a name is a triple end, an attribute, or a link tag. */
   private countUsage(): void {
     for (const t of this.ir.triples) {
+      if (this.foldPlan.foldedMainTriples.has(t.irId) || this.foldPlan.foldedTagTripleIds.has(t.irId)) {
+        continue;
+      }
       for (const attr of t.attrs) {
         const k = `${t.scopeIrId}\0${attr.name}`;
         this.attrCounts.set(k, (this.attrCounts.get(k) ?? 0) + 1);
+        this.globalUsageCounts.set(attr.name, (this.globalUsageCounts.get(attr.name) ?? 0) + 1);
       }
       if (t.src.kind === 'symbol') {
         const k = `${t.scopeIrId}\0${t.src.name}`;
         this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
+        this.globalUsageCounts.set(t.src.name, (this.globalUsageCounts.get(t.src.name) ?? 0) + 1);
         if (t.dst.kind === 'link' && t.attrs.length === 0 && isMembershipArcScType(t.scType)) {
           this.linkTagCounts.set(k, (this.linkTagCounts.get(k) ?? 0) + 1);
         }
@@ -143,6 +181,7 @@ class IrDocumentBuilder {
       if (t.dst.kind === 'symbol') {
         const k = `${t.scopeIrId}\0${t.dst.name}`;
         this.primaryCounts.set(k, (this.primaryCounts.get(k) ?? 0) + 1);
+        this.globalUsageCounts.set(t.dst.name, (this.globalUsageCounts.get(t.dst.name) ?? 0) + 1);
       }
     }
   }
@@ -190,12 +229,14 @@ class IrDocumentBuilder {
 
   private getOrCreateSymbolNode(scopeIrId: string, name: string, forceFresh = false): ScgNode {
     const key = `${scopeIrId}\0${name}`;
-    if (!forceFresh) {
-      const existing = this.sharedNodes.get(key);
-      if (existing !== undefined) return existing;
-    }
-
     const canonical = this.canonicalNodes.get(key);
+    if (!forceFresh) {
+      const existing = this.sharedNodes.get(key) ?? canonical;
+      if (existing !== undefined) {
+        this.sharedNodes.set(key, existing);
+        return existing;
+      }
+    }
     const linkInfo = this.ir.namedLinks.get(name);
     const declared = this.ir.declaredTypesByScope.get(key) ?? this.ir.declaredTypesAny.get(name);
 
@@ -319,6 +360,9 @@ class IrDocumentBuilder {
       for (const name of names) {
         if (this.ir.namedContoursByScope.has(`${scopeIrId}\0${name}`) || this.ir.namedContoursAny.has(name)) continue;
         if (this.shouldCloneAttr(scopeIrId, name) || this.shouldCloneLinkTag(scopeIrId, name)) continue;
+        if (this.foldPlan.foldedServiceNames.has(name) && (this.globalUsageCounts.get(name) ?? 0) === 0) {
+          continue;
+        }
         this.getOrCreateSymbolNode(scopeIrId, name, false);
       }
     }
