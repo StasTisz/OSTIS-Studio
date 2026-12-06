@@ -199,9 +199,11 @@ export function computeGroupBounds(
   primaryIds: readonly string[],
   nodeIds: readonly string[],
   pairIds: readonly string[],
+  busIds: readonly string[],
   doc: ScgDocument,
   nodePositions: ReadonlyMap<string, Point>,
   pairShapes: ReadonlyMap<string, PairShape>,
+  busPoints: ReadonlyMap<string, readonly Point[]>,
   contourBoxes: ReadonlyMap<string, Box>,
   nodeExtent: (node: ScgNode) => ExtentBox,
 ): { minX: number; minY: number; maxX: number; maxY: number } {
@@ -237,6 +239,16 @@ export function computeGroupBounds(
       maxX = Math.max(maxX, pt.x + 16);
       minY = Math.min(minY, pt.y - 16);
       maxY = Math.max(maxY, pt.y + 16);
+    }
+  }
+  for (const bid of busIds) {
+    const pts = busPoints.get(bid);
+    if (pts === undefined) continue;
+    for (const pt of pts) {
+      minX = Math.min(minX, pt.x - 10);
+      maxX = Math.max(maxX, pt.x + 10);
+      minY = Math.min(minY, pt.y - 10);
+      maxY = Math.max(maxY, pt.y + 10);
     }
   }
 

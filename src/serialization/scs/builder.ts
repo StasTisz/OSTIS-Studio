@@ -211,6 +211,9 @@ class IrDocumentBuilder {
     if (declared !== undefined) {
       return { scType: declared | constBit };
     }
+    if (this.ir.namedContoursAny.has(name)) {
+      return { scType: ScType.ConstNodeStructure.value };
+    }
 
     const baseType = SC_TYPE_NODE | constBit;
     const inferredBit =
@@ -314,10 +317,12 @@ class IrDocumentBuilder {
         return node.id;
       }
       case 'symbol': {
-        const contourIrId =
-          this.ir.namedContoursByScope.get(`${scopeIrId}\0${ref.name}`) ?? this.ir.namedContoursAny.get(ref.name);
-        if (contourIrId !== undefined && contourIrId !== scopeIrId) {
-          return this.contourIdByIrId.get(contourIrId)!;
+        // Resolve directly to an ScgContour only when that contour is a direct child of this scope.
+        // Cross-scope references to a sibling/ancestor contour become local `sc_node_structure`
+        // proxy nodes inside `scopeIrId`, avoiding long cross-contour edge bundles in SCg.
+        const localContourIrId = this.ir.namedContoursByScope.get(`${scopeIrId}\0${ref.name}`);
+        if (localContourIrId !== undefined && localContourIrId !== scopeIrId) {
+          return this.contourIdByIrId.get(localContourIrId)!;
         }
         const cloneAsTag = partnerRef?.kind === 'link' && this.shouldCloneLinkTag(scopeIrId, ref.name);
         return this.getOrCreateSymbolNode(scopeIrId, ref.name, cloneAsTag).id;

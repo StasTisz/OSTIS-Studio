@@ -6,6 +6,7 @@
 import type { Point } from '../../core/model.ts';
 import { estimateLinkBox } from '../geometry.ts';
 import { computeGroupBounds, placeAndResolveSatellites, type SatelliteTarget } from './bounds.ts';
+import { routeComponentBuses, type BusAttachment } from './buses.ts';
 import { addToList, nodeExtent, translateSubtree } from './context.ts';
 import { layoutComponentSugiyama } from './sugiyama.ts';
 import type {
@@ -56,12 +57,13 @@ function offsetBendPolyline(start: Point, baseBends: readonly Point[], end: Poin
   return result;
 }
 
-/** Routes self-loops, dummy/perimeter-routed edges, and parallel-edge fans. */
+/** Routes self-loops, dummy/perimeter-routed edges, bus branches, and parallel-edge fans. */
 function routeEdges(
   ctx: LayoutContext,
   compEdges: readonly PrimaryEdge[],
   extents: ReadonlyMap<string, ExtentBox>,
   sugiyama: SugiyamaResult,
+  busAttachments: ReadonlyMap<string, BusAttachment>,
 ): Map<string, PairRouteInfo> {
   const { pairShapes } = ctx.positions;
   const edgeGroups = new Map<string, PrimaryEdge[]>();
@@ -75,6 +77,17 @@ function routeEdges(
   }
 
   const pairRoutes = new Map<string, PairRouteInfo>();
+  const endpointsOf = (
+    e: PrimaryEdge,
+  ): { readonly a: Point; readonly b: Point; readonly beginDot: number; readonly endDot: number } => {
+    const att = busAttachments.get(e.pairId);
+    return {
+      a: att?.beginPoint ?? itemAnchorOf(ctx, e.from),
+      b: att?.endPoint ?? itemAnchorOf(ctx, e.to),
+      beginDot: att?.beginDot ?? 0,
+      endDot: att?.endDot ?? 0,
+    };
+  };
 
   for (const group of edgeGroups.values()) {
     const first = group[0]!;
@@ -94,12 +107,11 @@ function routeEdges(
       continue;
     }
 
-    // A single pair between two items: apply Sugiyama dummy/perimeter bend points if any.
+    // A single pair between two items: apply Sugiyama dummy/perimeter bend points and bus dots.
     if (group.length === 1) {
-      const a = itemAnchorOf(ctx, first.from);
-      const b = itemAnchorOf(ctx, first.to);
+      const { a, b, beginDot, endDot } = endpointsOf(first);
       const bends = (sugiyama.routedEdgePoints.get(first.pairId) ?? []).map((p) => ({ x: p.x, y: p.y }));
-      pairShapes.set(first.pairId, { points: bends, beginDot: 0, endDot: 0 });
+      pairShapes.set(first.pairId, { points: bends, beginDot, endDot });
       const polyline = [a, ...bends, b];
       pairRoutes.set(first.pairId, {
         polyline,
@@ -111,16 +123,14 @@ function routeEdges(
     // Parallel pairs: check if base route already uses non-empty Sugiyama bends.
     const baseBends = sugiyama.routedEdgePoints.get(first.pairId);
     if (baseBends !== undefined && baseBends.length > 0) {
-      const baseStart = itemAnchorOf(ctx, first.from);
-      const baseEnd = itemAnchorOf(ctx, first.to);
+      const { a: baseStart, b: baseEnd } = endpointsOf(first);
       for (let i = 0; i < group.length; i++) {
         const e = group[i]!;
-        const a = itemAnchorOf(ctx, e.from);
-        const b = itemAnchorOf(ctx, e.to);
+        const { a, b, beginDot, endDot } = endpointsOf(e);
         const offset = (i - (group.length - 1) / 2) * PARALLEL_ROUTED_STEP;
         const bends = offsetBendPolyline(baseStart, baseBends, baseEnd, offset);
         if (e.from !== first.from) bends.reverse();
-        pairShapes.set(e.pairId, { points: bends, beginDot: 0, endDot: 0 });
+        pairShapes.set(e.pairId, { points: bends, beginDot, endDot });
         const polyline = [a, ...bends, b];
         pairRoutes.set(e.pairId, {
           polyline,
@@ -130,9 +140,10 @@ function routeEdges(
       continue;
     }
 
-    // Adjacent-layer parallel pairs: canonical midpoint perpendicular fan.
-    const canonicalA = first.from < first.to ? itemAnchorOf(ctx, first.from) : itemAnchorOf(ctx, first.to);
-    const canonicalB = first.from < first.to ? itemAnchorOf(ctx, first.to) : itemAnchorOf(ctx, first.from);
+    // Adjacent-layer parallel pairs: canonical midpoint perpendicular fan (respecting bus dots).
+    const firstEndpoints = endpointsOf(first);
+    const canonicalA = first.from < first.to ? firstEndpoints.a : firstEndpoints.b;
+    const canonicalB = first.from < first.to ? firstEndpoints.b : firstEndpoints.a;
     const cdx = canonicalB.x - canonicalA.x;
     const cdy = canonicalB.y - canonicalA.y;
     const clen = Math.hypot(cdx, cdy) || 1;
@@ -143,11 +154,10 @@ function routeEdges(
 
     for (let i = 0; i < group.length; i++) {
       const e = group[i]!;
+      const { a, b, beginDot, endDot } = endpointsOf(e);
       const offset = (i - (group.length - 1) / 2) * PARALLEL_FAN_STEP;
       const bend = { x: mx + nx * offset, y: my + ny * offset };
-      pairShapes.set(e.pairId, { points: [bend], beginDot: 0, endDot: 0 });
-      const a = itemAnchorOf(ctx, e.from);
-      const b = itemAnchorOf(ctx, e.to);
+      pairShapes.set(e.pairId, { points: [bend], beginDot, endDot });
       pairRoutes.set(e.pairId, { polyline: [a, bend, b], segIndex: 0 });
     }
   }
@@ -243,6 +253,7 @@ export function layoutComponent(
     ctx.options.layerGapX,
     ctx.options.rowGapY,
     foldableIds,
+    ctx.hasBus,
   );
 
   // Apply centre shifts for contours/nodes inside this component (before packing).
@@ -264,7 +275,8 @@ export function layoutComponent(
     }
   }
 
-  const pairRoutes = routeEdges(ctx, compEdges, extents, sugiyama);
+  const routedBuses = routeComponentBuses(ctx, comp, compEdges);
+  const pairRoutes = routeEdges(ctx, compEdges, extents, sugiyama, routedBuses.attachments);
 
   const allNodeIds: string[] = [];
   for (const id of comp) {
@@ -300,11 +312,13 @@ export function layoutComponent(
     comp,
     allNodeIds,
     pairIds,
+    routedBuses.busIds,
     ctx.doc,
     nodePositions,
     ctx.positions.pairShapes,
+    ctx.positions.busPoints,
     ctx.contourBoxes,
     nodeExtent,
   );
-  return { itemIds: comp, allNodeIds, pairIds, bbox };
+  return { itemIds: comp, allNodeIds, pairIds, busIds: routedBuses.busIds, bbox };
 }

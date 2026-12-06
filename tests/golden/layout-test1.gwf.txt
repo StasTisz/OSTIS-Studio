@@ -1,137 +1,137 @@
-88638200 node idtf="геометрическая фигура" parent=71050772 pos=(579,154.59375)
-88669136 node idtf="Геометрия Евклида" parent=71050772 pos=(922,100)
-88705824 node idtf="" parent=71050772 pos=(922,226)
-88742560 node idtf="константы, входящие в определение*" parent=71050772 pos=(1007,232.56282171507843)
-88779208 node idtf="синонимы*" parent=71050772 pos=(16,440)
-88815872 node idtf="основной_" parent=71050772 pos=(362.6285076662521,355.64162048437504)
-88852536 node idtf="" parent=71050772 pos=(579,505.59375)
-88889120 node idtf="Английский язык" parent=71050772 pos=(691,505.59375)
+88638200 node idtf="геометрическая фигура" parent=71050772 pos=(653,1900)
+88669136 node idtf="Геометрия Евклида" parent=71050772 pos=(996,1944)
+88705824 node idtf="" parent=71050772 pos=(996,2154)
+88742560 node idtf="константы, входящие в определение*" parent=71050772 pos=(1191,2050)
+88779208 node idtf="синонимы*" parent=71050772 pos=(16,1860)
+88815872 node idtf="основной_" parent=71050772 pos=(451.5,2004)
+88852536 node idtf="" parent=71050772 pos=(653,1974)
+88889120 node idtf="Английский язык" parent=71050772 pos=(765,1974)
 88925656 pair idtf="" parent=71050772 begin=88889120 end=88852536 dots=(0,0) points=[]
-88937176 node idtf="" parent=71050772 pos=(579,224.59375)
-88974416 node idtf="идентификация*" parent=71050772 pos=(569.2848688853489,273.8116668523613)
-89011128 node idtf="множество" parent=71050772 pos=(16,1329.5)
-89041560 node idtf="пример_" parent=71050772 pos=(771.1193481012502,1354.4845807153406)
-89078288 node idtf="определяемое понятие_" parent=71050772 pos=(1117,28)
-89114992 bus idtf="" parent=71050772 owner=89128760 points=[(16,580) (14.004999999999995,1146.5)]
-89128760 node idtf="Русский язык" parent=71050772 pos=(16,580)
-89159848 pair idtf="" parent=71050772 begin=89128760 end=88937176 dots=(0,0) points=[(325,16)]
-89171096 node idtf="" parent=71050772 pos=(579,319.59375)
-89202144 node idtf="" parent=71050772 pos=(579,418.59375)
-89238808 node idtf="" parent=71050772 pos=(579,596.59375)
-89275560 node idtf="" parent=71050772 pos=(579,695.59375)
-89312160 node idtf="" parent=71050772 pos=(579,802.59375)
-89348816 pair idtf="" parent=71050772 begin=89114992 end=89312160 dots=(0,0) points=[(325,738)]
-89359968 pair idtf="" parent=71050772 begin=89114992 end=89275560 dots=(0,0) points=[(325,622)]
-89365632 pair idtf="" parent=71050772 begin=89114992 end=89238808 dots=(0,0) points=[(325,506)]
-89371248 pair idtf="" parent=71050772 begin=89114992 end=89202144 dots=(0,0) points=[(325,248)]
-89376888 pair idtf="" parent=71050772 begin=89114992 end=89171096 dots=(0,0) points=[(325,132)]
-89382584 node idtf="Геометрическая фигура (A,,B,,C)" parent=71050772 pos=(1096.5,1332)
-89413632 node idtf="иллюстрация*" parent=71050772 pos=(1412.075,1292)
-89450208 node idtf="текст" parent=71050772 pos=(2256,1332)
-89486840 node idtf="комментарий*" parent=71050772 pos=(1842,1260)
-89523256 node idtf="" parent=71050772 pos=(2102,1332)
+88937176 node idtf="" parent=71050772 pos=(653,2044)
+88974416 node idtf="идентификация*" parent=71050772 pos=(451.5,1860)
+89011128 node idtf="множество" parent=71050772 pos=(1082,28)
+89041560 node idtf="пример_" parent=71050772 pos=(1528.25,142)
+89078288 node idtf="определяемое понятие_" parent=71050772 pos=(1247.247171278954,1998.2365091458132)
+89114992 bus idtf="" parent=71050772 owner=89128760 points=[(250,2028) (250,2754)]
+89128760 node idtf="Русский язык" parent=71050772 pos=(250,2028)
+89159848 pair idtf="" parent=71050772 begin=89128760 end=88937176 dots=(0,0) points=[]
+89171096 node idtf="" parent=71050772 pos=(653,2118)
+89202144 node idtf="" parent=71050772 pos=(653,2200)
+89238808 node idtf="" parent=71050772 pos=(653,2282)
+89275560 node idtf="" parent=71050772 pos=(653,2364)
+89312160 node idtf="" parent=71050772 pos=(653,2462)
+89348816 pair idtf="" parent=71050772 begin=89114992 end=89312160 dots=(0.5977961432506887,0) points=[]
+89359968 pair idtf="" parent=71050772 begin=89114992 end=89275560 dots=(0.4628099173553719,0) points=[]
+89365632 pair idtf="" parent=71050772 begin=89114992 end=89238808 dots=(0.349862258953168,0) points=[]
+89371248 pair idtf="" parent=71050772 begin=89114992 end=89202144 dots=(0.2369146005509642,0) points=[]
+89376888 pair idtf="" parent=71050772 begin=89114992 end=89171096 dots=(0.12396694214876033,0) points=[]
+89382584 node idtf="Геометрическая фигура (A,,B,,C)" parent=71050772 pos=(1642,182)
+89413632 node idtf="иллюстрация*" parent=71050772 pos=(1950.25,142)
+89450208 node idtf="текст" parent=71050772 pos=(2727,182)
+89486840 node idtf="комментарий*" parent=71050772 pos=(2313,110)
+89523256 node idtf="" parent=71050772 pos=(2573,182)
 89559800 pair idtf="" parent=71050772 begin=89450208 end=89523256 dots=(0,0) points=[]
 89571640 pair idtf="" parent=71050772 begin=89382584 end=89983568 dots=(0,0) points=[]
-89577568 pair idtf="" parent=71050772 begin=89413632 end=89571640 dots=(0,0.65) points=[]
-89583160 node idtf="определение*" parent=71050772 pos=(1544.2360141498773,174.0159545448694)
-89614136 node idtf="высказывание" parent=71050772 pos=(922,405)
-89650504 node idtf="трансляция*" parent=71050772 pos=(1501.6332340149515,451.89557475048974)
-89686848 node idtf="" parent=71050772 pos=(1312,562)
-89723400 node idtf="текст" parent=71050772 pos=(1466,546)
+89577568 pair idtf="" parent=71050772 begin=89413632 end=89571640 dots=(0,0.75) points=[]
+89583160 node idtf="определение*" parent=71050772 pos=(1600,2108.390625)
+89614136 node idtf="высказывание" parent=71050772 pos=(1556,1860)
+89650504 node idtf="трансляция*" parent=71050772 pos=(1571.8619273570985,2219.7655944580847)
+89686848 node idtf="" parent=71050772 pos=(1386,2374)
+89723400 node idtf="текст" parent=71050772 pos=(1540,2358)
 89760048 pair idtf="" parent=71050772 begin=89723400 end=89686848 dots=(0,0) points=[]
-89772024 node idtf="Геометрия Евклида" parent=71050772 pos=(922,489)
-89803064 pair idtf="" parent=71050772 begin=89772024 end=89862336 dots=(0,0) points=[(1312,476)]
-89814432 node idtf="определение_" parent=71050772 pos=(1512.2427881712879,360.0573802228062)
-89846064 pair idtf="" parent=71050772 begin=89814432 end=89803064 dots=(0,1.5) points=[]
-89856696 pair idtf="" parent=71050772 begin=89614136 end=89862336 dots=(0,0) points=[(1312,418)]
-89862336 node idtf="Опр.(геометрическая фигура)" parent=71050772 pos=(1740,319.234375)
-89893384 node idtf="Русский язык" parent=71050772 pos=(1466,578)
+89772024 node idtf="Геометрия Евклида" parent=71050772 pos=(1518,2028)
+89803064 pair idtf="" parent=71050772 begin=89772024 end=89862336 dots=(0,0) points=[]
+89814432 node idtf="определение_" parent=71050772 pos=(1668.0401433383797,1960.2242223654268)
+89846064 pair idtf="" parent=71050772 begin=89814432 end=89803064 dots=(0,0.5) points=[]
+89856696 pair idtf="" parent=71050772 begin=89614136 end=89862336 dots=(0,0) points=[]
+89862336 node idtf="Опр.(геометрическая фигура)" parent=71050772 pos=(1814,2036.390625)
+89893384 node idtf="Русский язык" parent=71050772 pos=(1540,2390)
 89930048 pair idtf="" parent=71050772 begin=89893384 end=89686848 dots=(0,0) points=[]
-89941296 node idtf="точка" parent=71050772 pos=(1312,184)
+89941296 node idtf="точка" parent=71050772 pos=(1386,2112)
 89972920 pair idtf="" parent=71050772 begin=88705824 end=89941296 dots=(0,0) points=[]
-89983568 node idtf="" parent=71050772 pos=(1582,1332)
-90021496 bus idtf="" parent=71050772 owner=90028368 points=[(325,440) (323.0042,1153.5)]
-90028368 node idtf="" parent=71050772 pos=(325,440)
+89983568 node idtf="" parent=71050772 pos=(2053,182)
+90021496 bus idtf="" parent=71050772 owner=90028368 points=[(250,1860) (250,2754)]
+90028368 node idtf="" parent=71050772 pos=(250,1860)
 90059424 pair idtf="" parent=71050772 begin=88779208 end=90028368 dots=(0,0) points=[]
-90070592 pair idtf="" parent=71050772 begin=90021496 end=88852536 dots=(0,0) points=[]
-90076400 node idtf="" parent=71050772 pos=(579,905.59375)
-90107376 pair idtf="" parent=71050772 begin=89114992 end=90076400 dots=(0,0) points=[(325,854)]
-90118624 pair idtf="" parent=71050772 begin=90021496 end=88638200 dots=(0,0) points=[]
-90124512 pair idtf="" parent=71050772 begin=88974416 end=90118624 dots=(0,0.75) points=[]
-90130096 node idtf="" parent=71050772 pos=(579,1008.59375)
-90161728 pair idtf="" parent=71050772 begin=89114992 end=90130096 dots=(0,0) points=[(325,970)]
-90172376 node idtf="" parent=71050772 pos=(579,1115.59375)
-90202736 pair idtf="" parent=71050772 begin=89114992 end=90172376 dots=(0,0) points=[(325,1086)]
-90214752 bus idtf="" parent=71050772 owner=90222928 points=[(16,664) (18.992999999999995,1343.5)]
-90222928 node idtf="внешнее обозначение" parent=71050772 pos=(16,664)
-90253984 pair idtf="" parent=71050772 begin=90214752 end=88852536 dots=(0,0) points=[(325,364)]
-90265144 pair idtf="" parent=71050772 begin=90021496 end=88937176 dots=(0,0) points=[]
-90270760 pair idtf="" parent=71050772 begin=90214752 end=88937176 dots=(0,0) points=[(325,74)]
-90276536 pair idtf="" parent=71050772 begin=90021496 end=90076400 dots=(0,0) points=[]
-90282096 pair idtf="" parent=71050772 begin=90214752 end=90076400 dots=(0,0) points=[(325,912)]
-90287712 pair idtf="" parent=71050772 begin=90021496 end=89171096 dots=(0,0) points=[]
-90293328 pair idtf="" parent=71050772 begin=90214752 end=89171096 dots=(0,0) points=[(325,190)]
-90298944 pair idtf="" parent=71050772 begin=90021496 end=89202144 dots=(0,0) points=[]
-90304560 pair idtf="" parent=71050772 begin=90214752 end=89202144 dots=(0,0) points=[(325,306)]
-90310176 pair idtf="" parent=71050772 begin=90021496 end=89238808 dots=(0,0) points=[]
-90315792 pair idtf="" parent=71050772 begin=90214752 end=89238808 dots=(0,0) points=[(325,564)]
-90321416 pair idtf="" parent=71050772 begin=90021496 end=89275560 dots=(0,0) points=[]
-90327032 pair idtf="" parent=71050772 begin=90214752 end=89275560 dots=(0,0) points=[]
-90332648 pair idtf="" parent=71050772 begin=90021496 end=89312160 dots=(0,0) points=[]
-90338264 pair idtf="" parent=71050772 begin=90214752 end=89312160 dots=(0,0) points=[(325,796)]
-90343880 pair idtf="" parent=71050772 begin=90021496 end=90130096 dots=(0,0) points=[]
-90349496 pair idtf="" parent=71050772 begin=90214752 end=90130096 dots=(0,0) points=[(325,1028)]
-90355224 pair idtf="" parent=71050772 begin=90021496 end=90172376 dots=(0,0) points=[]
-90360840 pair idtf="" parent=71050772 begin=90214752 end=90172376 dots=(0,0) points=[(325,1144)]
-90366456 bus idtf="" parent=71050772 owner=90374568 points=[(1312,100) (1311.0017,980.5)]
-90374568 node idtf="геометрическая фигура" parent=71050772 pos=(1312,100)
-90405568 pair idtf="" parent=71050772 begin=88669136 end=90366456 dots=(0,0) points=[]
-90416736 pair idtf="" parent=71050772 begin=89078288 end=90405568 dots=(0,0.5) points=[]
-90422464 pair idtf="" parent=71050772 begin=90366456 end=89862336 dots=(0,0) points=[]
+90070592 pair idtf="" parent=71050772 begin=90021496 end=88852536 dots=(0.12751677852348994,0) points=[]
+90076400 node idtf="" parent=71050772 pos=(653,2552)
+90107376 pair idtf="" parent=71050772 begin=89114992 end=90076400 dots=(0.721763085399449,0) points=[]
+90118624 pair idtf="" parent=71050772 begin=90021496 end=88638200 dots=(0.0447427293064877,0) points=[]
+90124512 pair idtf="" parent=71050772 begin=88974416 end=90118624 dots=(0,0.5) points=[]
+90130096 node idtf="" parent=71050772 pos=(653,2642)
+90161728 pair idtf="" parent=71050772 begin=89114992 end=90130096 dots=(0.8457300275482094,0) points=[]
+90172376 node idtf="" parent=71050772 pos=(653,2740)
+90202736 pair idtf="" parent=71050772 begin=89114992 end=90172376 dots=(0.9807162534435262,0) points=[]
+90214752 bus idtf="" parent=71050772 owner=90222928 points=[(250,1944) (250,2754)]
+90222928 node idtf="внешнее обозначение" parent=71050772 pos=(250,1944)
+90253984 pair idtf="" parent=71050772 begin=90214752 end=88852536 dots=(0.037037037037037035,0) points=[]
+90265144 pair idtf="" parent=71050772 begin=90021496 end=88937176 dots=(0.2058165548098434,0) points=[]
+90270760 pair idtf="" parent=71050772 begin=90214752 end=88937176 dots=(0.12345679012345678,0) points=[]
+90276536 pair idtf="" parent=71050772 begin=90021496 end=90076400 dots=(0.7740492170022372,0) points=[]
+90282096 pair idtf="" parent=71050772 begin=90214752 end=90076400 dots=(0.7506172839506173,0) points=[]
+90287712 pair idtf="" parent=71050772 begin=90021496 end=89171096 dots=(0.28859060402684567,0) points=[]
+90293328 pair idtf="" parent=71050772 begin=90214752 end=89171096 dots=(0.21481481481481482,0) points=[]
+90298944 pair idtf="" parent=71050772 begin=90021496 end=89202144 dots=(0.38031319910514544,0) points=[]
+90304560 pair idtf="" parent=71050772 begin=90214752 end=89202144 dots=(0.3160493827160494,0) points=[]
+90310176 pair idtf="" parent=71050772 begin=90021496 end=89238808 dots=(0.4720357941834452,0) points=[]
+90315792 pair idtf="" parent=71050772 begin=90214752 end=89238808 dots=(0.41728395061728396,0) points=[]
+90321416 pair idtf="" parent=71050772 begin=90021496 end=89275560 dots=(0.5637583892617449,0) points=[]
+90327032 pair idtf="" parent=71050772 begin=90214752 end=89275560 dots=(0.5185185185185185,0) points=[]
+90332648 pair idtf="" parent=71050772 begin=90021496 end=89312160 dots=(0.6733780760626398,0) points=[]
+90338264 pair idtf="" parent=71050772 begin=90214752 end=89312160 dots=(0.6395061728395062,0) points=[]
+90343880 pair idtf="" parent=71050772 begin=90021496 end=90130096 dots=(0.8747203579418344,0) points=[]
+90349496 pair idtf="" parent=71050772 begin=90214752 end=90130096 dots=(0.8617283950617284,0) points=[]
+90355224 pair idtf="" parent=71050772 begin=90021496 end=90172376 dots=(0.9843400447427293,0) points=[]
+90360840 pair idtf="" parent=71050772 begin=90214752 end=90172376 dots=(0.9827160493827161,0) points=[]
+90366456 bus idtf="" parent=71050772 owner=90374568 points=[(1386,1944) (1386,2168)]
+90374568 node idtf="геометрическая фигура" parent=71050772 pos=(1386,1944)
+90405568 pair idtf="" parent=71050772 begin=88669136 end=90366456 dots=(0,0.09821428571428571) points=[]
+90416736 pair idtf="" parent=71050772 begin=89078288 end=90405568 dots=(0,0.65) points=[]
+90422464 pair idtf="" parent=71050772 begin=90366456 end=89862336 dots=(0.41245814732142855,0) points=[]
 90428352 pair idtf="" parent=71050772 begin=89583160 end=90422464 dots=(0,0.5) points=[]
-90433912 node idtf="" parent=71050772 pos=(922,605)
+90433912 node idtf="" parent=71050772 pos=(996,2417)
 90464960 pair idtf="" parent=71050772 begin=90433912 end=89686848 dots=(0,0) points=[]
-90476216 node idtf="включение*" parent=71050772 pos=(1312,268)
+90476216 node idtf="включение*" parent=71050772 pos=(1386,2196)
 90513504 pair idtf="" parent=71050772 begin=88705824 end=90476216 dots=(0,0) points=[]
-90518864 node idtf="принадлежность*" parent=71050772 pos=(1312,352)
+90518864 node idtf="принадлежность*" parent=71050772 pos=(1386,2280)
 90550432 pair idtf="" parent=71050772 begin=88705824 end=90518864 dots=(0,0) points=[]
-90561080 pair idtf="" parent=71050772 begin=88705824 end=90366456 dots=(0,0) points=[]
-90566976 pair idtf="" parent=71050772 begin=88742560 end=90561080 dots=(0,0.25) points=[]
-90572480 bus idtf="" parent=71050772 owner=90580648 points=[(461,1455.5) (461,2294) (462,2363)]
-90580648 node idtf="геометрическая фигура" parent=71050772 pos=(461,1455.5)
-90612272 pair idtf="" parent=71050772 begin=89011128 end=90572480 dots=(0,0) points=[]
-90622920 node idtf="понятие 1-го логического уровня_" parent=71050772 pos=(1019.5,172)
-90653264 node idtf="прямая" parent=71050772 pos=(786,1416)
-90689936 node idtf="луч" parent=71050772 pos=(786,1500)
-90734200 node idtf="отрезок" parent=71050772 pos=(786,1584)
-90763968 node idtf="плоскость" parent=71050772 pos=(786,1668)
-90800656 node idtf="полуплоскость" parent=71050772 pos=(786,1752)
-90837664 node idtf="планарный угол" parent=71050772 pos=(986,1416)
-90873984 node idtf="включение*" parent=71050772 pos=(2411,1260)
-90911224 node idtf="окружность" parent=71050772 pos=(986,1500)
-90947888 node idtf="круг" parent=71050772 pos=(986,1584)
-90983976 node idtf="ломаная" parent=71050772 pos=(986,1668)
-91020640 node idtf="многоугольник" parent=71050772 pos=(986,1752)
-91057320 node idtf="фигуры, лежащие на прямой" parent=71050772 pos=(1190,1416)
-91093968 node idtf="фигуры, лежащие на плоскости" parent=71050772 pos=(1190,1500)
-91130544 node idtf="шар" parent=71050772 pos=(1190,1584)
-91167280 node idtf="пара точек" parent=71050772 pos=(1190,1668)
-91203944 node idtf="тройка точек" parent=71050772 pos=(1190,1752)
-91240616 pair idtf="" parent=71050772 begin=90572480 end=90653264 dots=(0,0) points=[]
-91252112 pair idtf="" parent=71050772 begin=90572480 end=90689936 dots=(0,0) points=[]
-91257944 pair idtf="" parent=71050772 begin=90572480 end=90734200 dots=(0,0) points=[]
-91263776 pair idtf="" parent=71050772 begin=90572480 end=90763968 dots=(0,0) points=[]
-91269608 pair idtf="" parent=71050772 begin=90572480 end=90800656 dots=(0,0) points=[]
-91275440 pair idtf="" parent=71050772 begin=90572480 end=90837664 dots=(0,0) points=[(754,1375) (962,1375)]
-91281248 pair idtf="" parent=71050772 begin=90572480 end=90911224 dots=(0,0) points=[(754,1459) (962,1459)]
-91287304 pair idtf="" parent=71050772 begin=90572480 end=90947888 dots=(0,0) points=[(754,1543) (962,1543)]
-91293080 pair idtf="" parent=71050772 begin=90572480 end=90983976 dots=(0,0) points=[(754,1627) (962,1627)]
-91298920 pair idtf="" parent=71050772 begin=90572480 end=91020640 dots=(0,0) points=[(754,1711) (962,1711)]
-91304760 pair idtf="" parent=71050772 begin=90572480 end=91057320 dots=(0,0) points=[(754,1372) (1166,1372)]
-91310592 pair idtf="" parent=71050772 begin=90572480 end=91093968 dots=(0,0) points=[(754,1456) (1166,1456)]
-91316424 pair idtf="" parent=71050772 begin=90572480 end=91130544 dots=(0,0) points=[(754,1540) (1166,1540)]
-91322232 pair idtf="" parent=71050772 begin=90572480 end=91167280 dots=(0,0) points=[(754,1624) (1166,1624)]
-91328072 pair idtf="" parent=71050772 begin=90572480 end=91203944 dots=(0,0) points=[(754,1708) (1166,1708)]
+90561080 pair idtf="" parent=71050772 begin=88705824 end=90366456 dots=(0,0.9375) points=[]
+90566976 pair idtf="" parent=71050772 begin=88742560 end=90561080 dots=(0,0.5) points=[]
+90572480 bus idtf="" parent=71050772 owner=90580648 points=[(1317,154) (1317,14) (1317,1456)]
+90580648 node idtf="геометрическая фигура" parent=71050772 pos=(1317,154)
+90612272 pair idtf="" parent=71050772 begin=89011128 end=90572480 dots=(0,1.01) points=[]
+90622920 node idtf="понятие 1-го логического уровня_" parent=71050772 pos=(1136.5550916978825,1879.814283537536)
+90653264 node idtf="прямая" parent=71050772 pos=(1642,266)
+90689936 node idtf="луч" parent=71050772 pos=(1642,350)
+90734200 node idtf="отрезок" parent=71050772 pos=(1642,434)
+90763968 node idtf="плоскость" parent=71050772 pos=(1642,518)
+90800656 node idtf="полуплоскость" parent=71050772 pos=(1642,602)
+90837664 node idtf="планарный угол" parent=71050772 pos=(1642,686)
+90873984 node idtf="включение*" parent=71050772 pos=(16,2864)
+90911224 node idtf="окружность" parent=71050772 pos=(1642,770)
+90947888 node idtf="круг" parent=71050772 pos=(1642,854)
+90983976 node idtf="ломаная" parent=71050772 pos=(1642,938)
+91020640 node idtf="многоугольник" parent=71050772 pos=(1642,1022)
+91057320 node idtf="фигуры, лежащие на прямой" parent=71050772 pos=(1642,1106)
+91093968 node idtf="фигуры, лежащие на плоскости" parent=71050772 pos=(1642,1190)
+91130544 node idtf="шар" parent=71050772 pos=(1642,1274)
+91167280 node idtf="пара точек" parent=71050772 pos=(1642,1358)
+91203944 node idtf="тройка точек" parent=71050772 pos=(1642,1442)
+91240616 pair idtf="" parent=71050772 begin=90572480 end=90653264 dots=(1.174757281553398,0) points=[]
+91252112 pair idtf="" parent=71050772 begin=90572480 end=90689936 dots=(1.233009708737864,0) points=[]
+91257944 pair idtf="" parent=71050772 begin=90572480 end=90734200 dots=(1.29126213592233,0) points=[]
+91263776 pair idtf="" parent=71050772 begin=90572480 end=90763968 dots=(1.3495145631067962,0) points=[]
+91269608 pair idtf="" parent=71050772 begin=90572480 end=90800656 dots=(1.4077669902912622,0) points=[]
+91275440 pair idtf="" parent=71050772 begin=90572480 end=90837664 dots=(1.4660194174757282,0) points=[]
+91281248 pair idtf="" parent=71050772 begin=90572480 end=90911224 dots=(1.5242718446601942,0) points=[]
+91287304 pair idtf="" parent=71050772 begin=90572480 end=90947888 dots=(1.5825242718446602,0) points=[]
+91293080 pair idtf="" parent=71050772 begin=90572480 end=90983976 dots=(1.6407766990291264,0) points=[]
+91298920 pair idtf="" parent=71050772 begin=90572480 end=91020640 dots=(1.6990291262135924,0) points=[]
+91304760 pair idtf="" parent=71050772 begin=90572480 end=91057320 dots=(1.7572815533980584,0) points=[]
+91310592 pair idtf="" parent=71050772 begin=90572480 end=91093968 dots=(1.8155339805825244,0) points=[]
+91316424 pair idtf="" parent=71050772 begin=90572480 end=91130544 dots=(1.8737864077669903,0) points=[]
+91322232 pair idtf="" parent=71050772 begin=90572480 end=91167280 dots=(1.9320388349514563,0) points=[]
+91328072 pair idtf="" parent=71050772 begin=90572480 end=91203944 dots=(1.99,0) points=[]
 91333904 pair idtf="" parent=71050772 begin=90873984 end=91240616 dots=(0,0) points=[]
 91339408 pair idtf="" parent=71050772 begin=90873984 end=91252112 dots=(0,0) points=[]
 91345088 pair idtf="" parent=71050772 begin=90873984 end=91257944 dots=(0,0) points=[]
@@ -147,149 +147,149 @@
 91401536 pair idtf="" parent=71050772 begin=90873984 end=91316424 dots=(0,0) points=[]
 91407152 pair idtf="" parent=71050772 begin=90873984 end=91322232 dots=(0,0) points=[]
 91412768 pair idtf="" parent=71050772 begin=90873984 end=91328072 dots=(0,0) points=[]
-91418384 bus idtf="" parent=71050772 owner=91426552 points=[(2765,1764) (2764.002,2674.5)]
-91426552 node idtf="геометрическая фигура" parent=71050772 pos=(2765,1764)
-91457592 node idtf="включение*" parent=71050772 pos=(2765,1260)
-91500544 node idtf="равенство*" parent=71050772 pos=(2765,1344)
-91530920 node idtf="пара пересекающихся множеств*" parent=71050772 pos=(2765,1428)
-91567432 node idtf="семейство пересекающихся множеств*" parent=71050772 pos=(2765,1512)
-91603776 node idtf="семейство попарно пересекающихся множеств*" parent=71050772 pos=(2765,1596)
-91640328 node idtf="пара непересекающихся множеств*" parent=71050772 pos=(2765,1680)
-91676976 node idtf="семейство непересекающихся множеств*" parent=71050772 pos=(2765,1848)
-91714352 node idtf="семейство попарно непересекающихся множеств*" parent=71050772 pos=(2765,1932)
-91751032 node idtf="пересечение*" parent=71050772 pos=(2765,2016)
-91787896 node idtf="объединение*" parent=71050772 pos=(2765,2100)
-91824728 node idtf="разбиение*" parent=71050772 pos=(2765,2184)
-91861656 node idtf="разность*" parent=71050772 pos=(2765,2268)
+91418384 bus idtf="" parent=71050772 owner=91426552 points=[(3042,532) (3042,480) (3042,684)]
+91426552 node idtf="геометрическая фигура" parent=71050772 pos=(3042,532)
+91457592 node idtf="включение*" parent=71050772 pos=(3042,28)
+91500544 node idtf="равенство*" parent=71050772 pos=(3042,112)
+91530920 node idtf="пара пересекающихся множеств*" parent=71050772 pos=(3042,196)
+91567432 node idtf="семейство пересекающихся множеств*" parent=71050772 pos=(3042,280)
+91603776 node idtf="семейство попарно пересекающихся множеств*" parent=71050772 pos=(3042,364)
+91640328 node idtf="пара непересекающихся множеств*" parent=71050772 pos=(3042,448)
+91676976 node idtf="семейство непересекающихся множеств*" parent=71050772 pos=(3042,616)
+91714352 node idtf="семейство попарно непересекающихся множеств*" parent=71050772 pos=(3042,700)
+91751032 node idtf="пересечение*" parent=71050772 pos=(3042,784)
+91787896 node idtf="объединение*" parent=71050772 pos=(3042,868)
+91824728 node idtf="разбиение*" parent=71050772 pos=(3042,952)
+91861656 node idtf="разность*" parent=71050772 pos=(3042,1036)
 92077528 pair idtf="" parent=71050772 begin=89983568 end=89523256 dots=(0,0) points=[]
 92083416 pair idtf="" parent=71050772 begin=89486840 end=92077528 dots=(0,0.5) points=[]
-92088920 bus idtf="" parent=71050772 owner=92097088 points=[(468,3289) (465.005,4176.5)]
-92097088 node idtf="геометрическая фигура" parent=71050772 pos=(468,3289)
-92135008 bus idtf="" parent=71050772 owner=92141880 points=[(16,2512) (16,2632.5)]
-92141880 node idtf="Разбиение геометрических фигур по признаку дискретности-непрерывности" parent=71050772 pos=(16,2512)
-92172920 pair idtf="" parent=71050772 begin=92141880 end=92088920 dots=(0,0) points=[]
-92184416 bus idtf="" parent=71050772 owner=92192472 points=[(16,2911) (16.984000000000037,3002.5)]
-92192472 node idtf="Разбиение геометрических фигур по признаку размерности" parent=71050772 pos=(16,2911)
-92223512 pair idtf="" parent=71050772 begin=92184416 end=92088920 dots=(0,0) points=[]
-92235008 bus idtf="" parent=71050772 owner=92243064 points=[(16,3205) (16,3332.5)]
-92243064 node idtf="Разбиение геометрических фигур по признаку существования граничных точек" parent=71050772 pos=(16,3205)
-92274104 pair idtf="" parent=71050772 begin=92235008 end=92088920 dots=(0,0) points=[]
-92285608 bus idtf="" parent=71050772 owner=92293664 points=[(16,3415) (16,3522.5)]
-92293664 node idtf="Разбиение геометрических фигур по признаку включения граничных точек" parent=71050772 pos=(16,3415)
-92331600 bus idtf="" parent=71050772 owner=92338440 points=[(16,3656.5) (16.979000000000042,3727)]
-92338440 node idtf="Разбиение геометрических фигур по признаку включения граничных точек" parent=71050772 pos=(16,3656.5)
-92369496 pair idtf="" parent=71050772 begin=92285608 end=92088920 dots=(0,0) points=[]
-92381000 pair idtf="" parent=71050772 begin=92331600 end=92088920 dots=(0,0) points=[]
-92386832 bus idtf="" parent=71050772 owner=92394896 points=[(16,3824.5) (16.98199999999997,3905)]
-92394896 node idtf="Разбиение геометрических фигур по признаку наличия пустот" parent=71050772 pos=(16,3824.5)
-92426528 node idtf="дискретная геометрическая фигура" parent=71050772 pos=(468,2386)
-92462624 pair idtf="" parent=71050772 begin=92135008 end=92426528 dots=(0,0) points=[]
-92473880 node idtf="непрерывная геометрическая фигура" parent=71050772 pos=(468,2470)
-92504248 pair idtf="" parent=71050772 begin=92135008 end=92473880 dots=(0,0) points=[]
-92516640 node idtf="  дискретно-непрерывная геометричеcкая фигура" parent=71050772 pos=(468,2554)
-92547680 pair idtf="" parent=71050772 begin=92135008 end=92516640 dots=(0,0) points=[]
-92558936 node idtf="дискретная геометрическая фигура" parent=71050772 pos=(468,2701)
-92590592 node idtf="линия" parent=71050772 pos=(468,2785)
-92627272 node idtf="поверхность" parent=71050772 pos=(468,2869)
-92663968 node idtf="геометрическое тело" parent=71050772 pos=(468,2953)
-92700056 node idtf="непрерывная геометрическая фигура смешанной размерности" parent=71050772 pos=(468,3037)
-92736720 pair idtf="" parent=71050772 begin=92184416 end=92558936 dots=(0,0) points=[]
-92747888 pair idtf="" parent=71050772 begin=92184416 end=92590592 dots=(0,0) points=[]
-92753504 pair idtf="" parent=71050772 begin=92184416 end=92627272 dots=(0,0) points=[]
-92759120 pair idtf="" parent=71050772 begin=92184416 end=92663968 dots=(0,0) points=[]
-92764736 pair idtf="" parent=71050772 begin=92184416 end=92700056 dots=(0,0) points=[]
-92770432 node idtf="геометрическая фигура, имеющая граничные точки" parent=71050772 pos=(468,3121)
-93850112 node idtf="  геометрическая фигура, не имеющая граничных точек" parent=71050772 pos=(468,3205)
-93886680 pair idtf="" parent=71050772 begin=92235008 end=92770432 dots=(0,0) points=[]
-93897888 pair idtf="" parent=71050772 begin=92235008 end=93850112 dots=(0,0) points=[]
-93903584 node idtf="геометрическая фигура, граничные точки которой входят в состав геометрической фигуры" parent=71050772 pos=(468,3373)
-93933944 pair idtf="" parent=71050772 begin=92285608 end=93903584 dots=(0,0) points=[]
-93945872 node idtf="геометрическая фигура, граничные точки которой не входят в состав геометрической фигуры" parent=71050772 pos=(468,3457)
-93977040 pair idtf="" parent=71050772 begin=92285608 end=93945872 dots=(0,0) points=[]
-93988328 node idtf="геометрическая фигура некоторые граничные точки которой входят в состав фигуры (но не все)" parent=71050772 pos=(468,3541)
-94019960 pair idtf="" parent=71050772 begin=92285608 end=93988328 dots=(0,0) points=[]
-94030600 node idtf="геометрическая фигура ограниченного размера" parent=71050772 pos=(468,3656.5)
-94060952 pair idtf="" parent=71050772 begin=92331600 end=94030600 dots=(0,0) points=[]
-94072928 node idtf=" геометрическая фигура неограниченного размера" parent=71050772 pos=(468,3740.5)
-94103944 pair idtf="" parent=71050772 begin=92331600 end=94072928 dots=(0,0) points=[]
-94115192 pair idtf="" parent=71050772 begin=92386832 end=92088920 dots=(0,0) points=[]
-94121392 node idtf="геометрическая фигура, внутри которой есть пустоты" parent=71050772 pos=(468,3824.5)
-94152160 node idtf="геометрическая фигура, внутри которой нет пустот" parent=71050772 pos=(468,3908.5)
-94188512 pair idtf="" parent=71050772 begin=92386832 end=94121392 dots=(0,0) points=[]
-94200184 pair idtf="" parent=71050772 begin=92386832 end=94152160 dots=(0,0) points=[]
-94205880 node idtf="разбиение*" parent=71050772 pos=(872,2386)
+92088920 bus idtf="" parent=71050772 owner=92097088 points=[(468,980) (468,928) (468,1038)]
+92097088 node idtf="геометрическая фигура" parent=71050772 pos=(468,980)
+92135008 bus idtf="" parent=71050772 owner=92141880 points=[(16,28) (16,238)]
+92141880 node idtf="Разбиение геометрических фигур по признаку дискретности-непрерывности" parent=71050772 pos=(16,28)
+92172920 pair idtf="" parent=71050772 begin=92141880 end=92088920 dots=(0,1.1272727272727272) points=[]
+92184416 bus idtf="" parent=71050772 owner=92192472 points=[(16,280) (16,994)]
+92192472 node idtf="Разбиение геометрических фигур по признаку размерности" parent=71050772 pos=(16,280)
+92223512 pair idtf="" parent=71050772 begin=92184416 end=92088920 dots=(0.9803921568627451,1.2727272727272727) points=[]
+92235008 bus idtf="" parent=71050772 owner=92243064 points=[(16,784) (16,994)]
+92243064 node idtf="Разбиение геометрических фигур по признаку существования граничных точек" parent=71050772 pos=(16,784)
+92274104 pair idtf="" parent=71050772 begin=92235008 end=92088920 dots=(0.9333333333333333,1.4181818181818182) points=[]
+92285608 bus idtf="" parent=71050772 owner=92293664 points=[(16,952) (16,1246)]
+92293664 node idtf="Разбиение геометрических фигур по признаку включения граничных точек" parent=71050772 pos=(16,952)
+92331600 bus idtf="" parent=71050772 owner=92338440 points=[(16,1456) (16,984) (16,1582)]
+92338440 node idtf="Разбиение геометрических фигур по признаку включения граничных точек" parent=71050772 pos=(16,1456)
+92369496 pair idtf="" parent=71050772 begin=92285608 end=92088920 dots=(0.09523809523809523,1.5636363636363635) points=[]
+92381000 pair idtf="" parent=71050772 begin=92331600 end=92088920 dots=(1.0234113712374582,1.7272727272727273) points=[]
+92386832 bus idtf="" parent=71050772 owner=92394896 points=[(16,1624) (16,1488) (16,1750)]
+92394896 node idtf="Разбиение геометрических фигур по признаку наличия пустот" parent=71050772 pos=(16,1624)
+92426528 node idtf="дискретная геометрическая фигура" parent=71050772 pos=(468,56)
+92462624 pair idtf="" parent=71050772 begin=92135008 end=92426528 dots=(0.13333333333333333,0) points=[]
+92473880 node idtf="непрерывная геометрическая фигура" parent=71050772 pos=(468,140)
+92504248 pair idtf="" parent=71050772 begin=92135008 end=92473880 dots=(0.5333333333333333,0) points=[]
+92516640 node idtf="  дискретно-непрерывная геометричеcкая фигура" parent=71050772 pos=(468,224)
+92547680 pair idtf="" parent=71050772 begin=92135008 end=92516640 dots=(0.9333333333333333,0) points=[]
+92558936 node idtf="дискретная геометрическая фигура" parent=71050772 pos=(468,308)
+92590592 node idtf="линия" parent=71050772 pos=(468,392)
+92627272 node idtf="поверхность" parent=71050772 pos=(468,476)
+92663968 node idtf="геометрическое тело" parent=71050772 pos=(468,560)
+92700056 node idtf="непрерывная геометрическая фигура смешанной размерности" parent=71050772 pos=(468,644)
+92736720 pair idtf="" parent=71050772 begin=92184416 end=92558936 dots=(0.0392156862745098,0) points=[]
+92747888 pair idtf="" parent=71050772 begin=92184416 end=92590592 dots=(0.1568627450980392,0) points=[]
+92753504 pair idtf="" parent=71050772 begin=92184416 end=92627272 dots=(0.27450980392156865,0) points=[]
+92759120 pair idtf="" parent=71050772 begin=92184416 end=92663968 dots=(0.39215686274509803,0) points=[]
+92764736 pair idtf="" parent=71050772 begin=92184416 end=92700056 dots=(0.5098039215686274,0) points=[]
+92770432 node idtf="геометрическая фигура, имеющая граничные точки" parent=71050772 pos=(468,812)
+93850112 node idtf="  геометрическая фигура, не имеющая граничных точек" parent=71050772 pos=(468,896)
+93886680 pair idtf="" parent=71050772 begin=92235008 end=92770432 dots=(0.13333333333333333,0) points=[]
+93897888 pair idtf="" parent=71050772 begin=92235008 end=93850112 dots=(0.5333333333333333,0) points=[]
+93903584 node idtf="геометрическая фигура, граничные точки которой входят в состав геометрической фигуры" parent=71050772 pos=(468,1064)
+93933944 pair idtf="" parent=71050772 begin=92285608 end=93903584 dots=(0.38095238095238093,0) points=[]
+93945872 node idtf="геометрическая фигура, граничные точки которой не входят в состав геометрической фигуры" parent=71050772 pos=(468,1148)
+93977040 pair idtf="" parent=71050772 begin=92285608 end=93945872 dots=(0.6666666666666666,0) points=[]
+93988328 node idtf="геометрическая фигура некоторые граничные точки которой входят в состав фигуры (но не все)" parent=71050772 pos=(468,1232)
+94019960 pair idtf="" parent=71050772 begin=92285608 end=93988328 dots=(0.9523809523809523,0) points=[]
+94030600 node idtf="геометрическая фигура ограниченного размера" parent=71050772 pos=(468,1484)
+94060952 pair idtf="" parent=71050772 begin=92331600 end=94030600 dots=(1.8361204013377925,0) points=[]
+94072928 node idtf=" геометрическая фигура неограниченного размера" parent=71050772 pos=(468,1568)
+94103944 pair idtf="" parent=71050772 begin=92331600 end=94072928 dots=(1.9765886287625418,0) points=[]
+94115192 pair idtf="" parent=71050772 begin=92386832 end=92088920 dots=(1.0534351145038168,1.8727272727272726) points=[]
+94121392 node idtf="геометрическая фигура, внутри которой есть пустоты" parent=71050772 pos=(468,1652)
+94152160 node idtf="геометрическая фигура, внутри которой нет пустот" parent=71050772 pos=(468,1736)
+94188512 pair idtf="" parent=71050772 begin=92386832 end=94121392 dots=(1.6259541984732824,0) points=[]
+94200184 pair idtf="" parent=71050772 begin=92386832 end=94152160 dots=(1.9465648854961832,0) points=[]
+94205880 node idtf="разбиение*" parent=71050772 pos=(170,2864)
 94237272 pair idtf="" parent=71050772 begin=94205880 end=92172920 dots=(0,0) points=[]
 94248104 pair idtf="" parent=71050772 begin=94205880 end=92223512 dots=(0,0) points=[]
 94253720 pair idtf="" parent=71050772 begin=94205880 end=92274104 dots=(0,0) points=[]
 94259336 pair idtf="" parent=71050772 begin=94205880 end=92369496 dots=(0,0) points=[]
 94264952 pair idtf="" parent=71050772 begin=94205880 end=92381000 dots=(0,0) points=[]
 94270568 pair idtf="" parent=71050772 begin=94205880 end=94115192 dots=(0,0) points=[]
-94276184 bus idtf="" parent=71050772 owner=94284352 points=[(1501,2386) (1501.998,3273.5)]
-94284352 node idtf="геометрическая фигура" parent=71050772 pos=(1501,2386)
-94322272 node idtf="способ задания*" parent=71050772 pos=(1269.089117881029,2432.686108799093)
-94352040 bus idtf="" parent=71050772 owner=94365752 points=[(1066,2554) (1066.9940000000001,2796.5)]
-94365752 node idtf="способ задания геометрической фигуры" parent=71050772 pos=(1066,2554)
-94397016 pair idtf="" parent=71050772 begin=94365752 end=94276184 dots=(0,0) points=[]
-94408320 pair idtf="" parent=71050772 begin=94322272 end=94397016 dots=(0,0.5) points=[]
-94413904 node idtf="Перечислительный способ" parent=71050772 pos=(1501,2470)
-94444952 pair idtf="" parent=71050772 begin=94352040 end=94413904 dots=(0,0) points=[]
-94456184 node idtf="Предикатный способ" parent=71050772 pos=(1501,2554)
-94487232 pair idtf="" parent=71050772 begin=94352040 end=94456184 dots=(0,0) points=[]
-94498488 node idtf="Множество задается с помощью теоретико-множественных операций" parent=71050772 pos=(1501,2638)
-94529552 pair idtf="" parent=71050772 begin=94352040 end=94498488 dots=(0,0) points=[]
-94540792 node idtf="Множество задается с помощью геометрических отношений" parent=71050772 pos=(1501,2722)
-94571848 pair idtf="" parent=71050772 begin=94352040 end=94540792 dots=(0,0) points=[]
-94583096 node idtf="геометрический чертеж" parent=71050772 pos=(1665,1332)
+94276184 bus idtf="" parent=71050772 owner=94284352 points=[(2570,1928) (2570,1872)]
+94284352 node idtf="геометрическая фигура" parent=71050772 pos=(2570,1928)
+94322272 node idtf="способ задания*" parent=71050772 pos=(2461.25,1860)
+94352040 bus idtf="" parent=71050772 owner=94365752 points=[(2135,1900) (2135,2278)]
+94365752 node idtf="способ задания геометрической фигуры" parent=71050772 pos=(2135,1900)
+94397016 pair idtf="" parent=71050772 begin=94365752 end=94276184 dots=(0,0.5) points=[]
+94408320 pair idtf="" parent=71050772 begin=94322272 end=94397016 dots=(0,0.75) points=[]
+94413904 node idtf="Перечислительный способ" parent=71050772 pos=(2570,2012)
+94444952 pair idtf="" parent=71050772 begin=94352040 end=94413904 dots=(0.2962962962962963,0) points=[]
+94456184 node idtf="Предикатный способ" parent=71050772 pos=(2570,2096)
+94487232 pair idtf="" parent=71050772 begin=94352040 end=94456184 dots=(0.5185185185185185,0) points=[]
+94498488 node idtf="Множество задается с помощью теоретико-множественных операций" parent=71050772 pos=(2570,2180)
+94529552 pair idtf="" parent=71050772 begin=94352040 end=94498488 dots=(0.7407407407407407,0) points=[]
+94540792 node idtf="Множество задается с помощью геометрических отношений" parent=71050772 pos=(2570,2264)
+94571848 pair idtf="" parent=71050772 begin=94352040 end=94540792 dots=(0.9629629629629629,0) points=[]
+94583096 node idtf="геометрический чертеж" parent=71050772 pos=(2136,182)
 94614136 pair idtf="" parent=71050772 begin=94583096 end=89983568 dots=(0,0) points=[]
-94625304 pair idtf="" parent=71050772 begin=88815872 end=90265144 dots=(0,0.25) points=[]
-94630928 pair idtf="" parent=71050772 begin=90572480 end=89382584 dots=(0,0) points=[]
-94636544 pair idtf="" parent=71050772 begin=89041560 end=94630928 dots=(0,0.5) points=[]
-94642240 node idtf="объект исследования Геометрии Евклида" parent=71050772 pos=(16,1413.5)
-94673280 node idtf="понятие" parent=71050772 pos=(16,1497.5)
-94709976 node idtf="канторовское множество" parent=71050772 pos=(16,1581.5)
-94746648 pair idtf="" parent=71050772 begin=94642240 end=90572480 dots=(0,0) points=[]
-94757832 pair idtf="" parent=71050772 begin=94673280 end=90572480 dots=(0,0) points=[]
-94763448 pair idtf="" parent=71050772 begin=94709976 end=90572480 dots=(0,0) points=[]
-94769144 pair idtf="" parent=71050772 begin=90433912 end=89862336 dots=(0,0) points=[(1312,648)]
+94625304 pair idtf="" parent=71050772 begin=88815872 end=90265144 dots=(0,0.5) points=[]
+94630928 pair idtf="" parent=71050772 begin=90572480 end=89382584 dots=(1.116504854368932,0) points=[]
+94636544 pair idtf="" parent=71050772 begin=89041560 end=94630928 dots=(0,0.65) points=[]
+94642240 node idtf="объект исследования Геометрии Евклида" parent=71050772 pos=(872,112)
+94673280 node idtf="понятие" parent=71050772 pos=(1098,196)
+94709976 node idtf="канторовское множество" parent=71050772 pos=(872,280)
+94746648 pair idtf="" parent=71050772 begin=94642240 end=90572480 dots=(0,1.0679611650485437) points=[]
+94757832 pair idtf="" parent=71050772 begin=94673280 end=90572480 dots=(0,1.1276005547850207) points=[]
+94763448 pair idtf="" parent=71050772 begin=94709976 end=90572480 dots=(0,1.1858529819694867) points=[]
+94769144 pair idtf="" parent=71050772 begin=90433912 end=89862336 dots=(0,0) points=[(1386,2460)]
 94775032 pair idtf="" parent=71050772 begin=89650504 end=94769144 dots=(0,1.5) points=[]
-94780568 pair idtf="" parent=71050772 begin=90622920 end=90405568 dots=(0,0.25) points=[]
-91959648 node idtf="" parent=71050772 pos=(2605,1302)
+94780568 pair idtf="" parent=71050772 begin=90622920 end=90405568 dots=(0,0.35) points=[]
+91959648 node idtf="" parent=71050772 pos=(2882,70)
 92067136 pair idtf="" parent=71050772 begin=91959648 end=91457592 dots=(0,0) points=[]
-92056896 pair idtf="" parent=71050772 begin=91959648 end=91418384 dots=(0,0) points=[]
-92052472 node idtf="" parent=71050772 pos=(2605,1386)
+92056896 pair idtf="" parent=71050772 begin=91959648 end=91418384 dots=(0,1.0686274509803921) points=[]
+92052472 node idtf="" parent=71050772 pos=(2882,154)
 95182640 pair idtf="" parent=71050772 begin=92052472 end=91500544 dots=(0,0) points=[]
-95207256 pair idtf="" parent=71050772 begin=92052472 end=91418384 dots=(0,0) points=[]
-95215048 node idtf="" parent=71050772 pos=(2605,1470)
+95207256 pair idtf="" parent=71050772 begin=92052472 end=91418384 dots=(0,1.1470588235294117) points=[]
+95215048 node idtf="" parent=71050772 pos=(2882,238)
 95259752 pair idtf="" parent=71050772 begin=95215048 end=91530920 dots=(0,0) points=[]
-95283480 pair idtf="" parent=71050772 begin=95215048 end=91418384 dots=(0,0) points=[]
-95295552 node idtf="" parent=71050772 pos=(2605,1554)
+95283480 pair idtf="" parent=71050772 begin=95215048 end=91418384 dots=(0,1.2254901960784315) points=[]
+95295552 node idtf="" parent=71050772 pos=(2882,322)
 95350848 pair idtf="" parent=71050772 begin=95295552 end=91567432 dots=(0,0) points=[]
-95362448 pair idtf="" parent=71050772 begin=95295552 end=91418384 dots=(0,0) points=[]
-95377168 node idtf="" parent=71050772 pos=(2605,1638)
+95362448 pair idtf="" parent=71050772 begin=95295552 end=91418384 dots=(0,1.303921568627451) points=[]
+95377168 node idtf="" parent=71050772 pos=(2882,406)
 95430800 pair idtf="" parent=71050772 begin=95377168 end=91603776 dots=(0,0) points=[]
-95452984 pair idtf="" parent=71050772 begin=95377168 end=91418384 dots=(0,0) points=[]
-95462640 node idtf="" parent=71050772 pos=(2605,1722)
+95452984 pair idtf="" parent=71050772 begin=95377168 end=91418384 dots=(0,1.3823529411764706) points=[]
+95462640 node idtf="" parent=71050772 pos=(2882,490)
 95508576 pair idtf="" parent=71050772 begin=95462640 end=91640328 dots=(0,0) points=[]
-95527880 pair idtf="" parent=71050772 begin=95462640 end=91418384 dots=(0,0) points=[]
-95536168 node idtf="" parent=71050772 pos=(2605,1806)
+95527880 pair idtf="" parent=71050772 begin=95462640 end=91418384 dots=(0,1.4607843137254901) points=[]
+95536168 node idtf="" parent=71050772 pos=(2882,574)
 95604168 pair idtf="" parent=71050772 begin=95536168 end=91676976 dots=(0,0) points=[]
-95622680 pair idtf="" parent=71050772 begin=95536168 end=91418384 dots=(0,0) points=[]
-95579552 node idtf="" parent=71050772 pos=(2605,1890)
+95622680 pair idtf="" parent=71050772 begin=95536168 end=91418384 dots=(0,1.5392156862745097) points=[]
+95579552 node idtf="" parent=71050772 pos=(2882,658)
 95698096 pair idtf="" parent=71050772 begin=95579552 end=91714352 dots=(0,0) points=[]
-95175056 pair idtf="" parent=71050772 begin=95579552 end=91418384 dots=(0,0) points=[]
-95722696 node idtf="" parent=71050772 pos=(2605,1974)
-95762168 pair idtf="" parent=71050772 begin=95722696 end=91418384 dots=(0,0) points=[]
+95175056 pair idtf="" parent=71050772 begin=95579552 end=91418384 dots=(0,1.6176470588235294) points=[]
+95722696 node idtf="" parent=71050772 pos=(2882,742)
+95762168 pair idtf="" parent=71050772 begin=95722696 end=91418384 dots=(0,1.696078431372549) points=[]
 95779632 pair idtf="" parent=71050772 begin=95722696 end=91751032 dots=(0,0) points=[]
-95784360 node idtf="" parent=71050772 pos=(2605,2058)
+95784360 node idtf="" parent=71050772 pos=(2882,826)
 95846176 pair idtf="" parent=71050772 begin=95784360 end=91787896 dots=(0,0) points=[]
-95874632 pair idtf="" parent=71050772 begin=95784360 end=91418384 dots=(0,0) points=[]
-95882936 node idtf="" parent=71050772 pos=(2605,2142)
+95874632 pair idtf="" parent=71050772 begin=95784360 end=91418384 dots=(0,1.7745098039215685) points=[]
+95882936 node idtf="" parent=71050772 pos=(2882,910)
 95927008 pair idtf="" parent=71050772 begin=95882936 end=91824728 dots=(0,0) points=[]
-95922072 pair idtf="" parent=71050772 begin=95882936 end=91418384 dots=(0,0) points=[]
-95947520 node idtf="" parent=71050772 pos=(2605,2226)
+95922072 pair idtf="" parent=71050772 begin=95882936 end=91418384 dots=(0,1.8529411764705883) points=[]
+95947520 node idtf="" parent=71050772 pos=(2882,994)
 96001184 pair idtf="" parent=71050772 begin=95947520 end=91861656 dots=(0,0) points=[]
-95942808 pair idtf="" parent=71050772 begin=95947520 end=91418384 dots=(0,0) points=[]
-96042152 node idtf="область определения*" parent=71050772 pos=(1905,2386)
+95942808 pair idtf="" parent=71050772 begin=95947520 end=91418384 dots=(0,1.9313725490196079) points=[]
+96042152 node idtf="область определения*" parent=71050772 pos=(324,2864)
 96092736 pair idtf="" parent=71050772 begin=96042152 end=92067136 dots=(0,0) points=[]
 96111352 pair idtf="" parent=71050772 begin=96042152 end=95182640 dots=(0,0) points=[]
 96038168 pair idtf="" parent=71050772 begin=96042152 end=95259752 dots=(0,0) points=[]

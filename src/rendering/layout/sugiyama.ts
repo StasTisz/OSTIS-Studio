@@ -96,6 +96,29 @@ function breakCyclesAndAssignLayers(comp: readonly string[], edges: readonly Pri
     }
   }
 
+  // Right-pull layer compaction: pull source/fan-out nodes toward their nearest child layer
+  // (`minChildLayer - 1`) to minimize edge span and avoid long overhead dummy noodles.
+  for (let pass = 0; pass < 2; pass++) {
+    let movedAny = false;
+    for (let qi = q.length - 1; qi >= 0; qi--) {
+      const u = q[qi]!;
+      const children = dagOut.get(u);
+      if (children === undefined || children.length === 0) continue;
+      let minChildLayer = Infinity;
+      for (const v of children) {
+        const vl = layerOf.get(v) ?? 0;
+        if (vl < minChildLayer) minChildLayer = vl;
+      }
+      const curLayer = layerOf.get(u) ?? 0;
+      const inDeg = dagInDeg.get(u) ?? 0;
+      if (Number.isFinite(minChildLayer) && curLayer < minChildLayer - 1 && (inDeg === 0 || children.length > inDeg)) {
+        layerOf.set(u, minChildLayer - 1);
+        movedAny = true;
+      }
+    }
+    if (!movedAny) break;
+  }
+
   const forwardEdges: PrimaryEdge[] = [];
   const perimeterBackEdges: PrimaryEdge[] = [];
   const sameLayerEdges: PrimaryEdge[] = [];
@@ -133,6 +156,7 @@ function alignLayersVertically(
   layerOf: ReadonlyMap<string, number>,
   extents: ReadonlyMap<string, ExtentBox>,
   rowGapY: number,
+  busOwnerIds?: ReadonlySet<string>,
 ): Map<string, number> {
   const yOf = new Map<string, number>();
   const prevAdj = new Map<string, string[]>();
@@ -192,7 +216,14 @@ function alignLayersVertically(
           }
         }
         if (vals.length > 0) {
-          yOf.set(id, isDummyId(id) ? vals.reduce((a, b) => a + b, 0) / vals.length : medianOf(vals));
+          if (!forward && busOwnerIds?.has(id)) {
+            // Anchor bus owners near the top of their main child comb (ignoring a lone far-above outlier).
+            vals.sort((a, b) => a - b);
+            const anchorY = vals.length >= 3 && vals[1]! - vals[0]! > 180 ? vals[1]! : vals[0]!;
+            yOf.set(id, anchorY - 28);
+          } else {
+            yOf.set(id, isDummyId(id) ? vals.reduce((a, b) => a + b, 0) / vals.length : medianOf(vals));
+          }
         }
       }
 
@@ -243,6 +274,7 @@ export function layoutComponentSugiyama(
   layerGapX: number,
   rowGapY: number,
   foldableIds?: ReadonlySet<string>,
+  busOwnerIds?: ReadonlySet<string>,
 ): SugiyamaResult {
   const centers = new Map<string, Point>();
   const resultLayerOf = new Map<string, number>();
@@ -266,11 +298,14 @@ export function layoutComponentSugiyama(
     layerGapX,
     rowGapY,
     foldableIds,
+    busOwnerIds,
   );
   const sub = subdivideLongEdges(folded.layers, folded.layerOf, folded.forwardEdges, folded.extents);
   const orderedLayers = minimizeCrossings(sub.layers, sub.stepEdges, sub.layerOf, 16);
 
   const colX = new Array<number>(orderedLayers.length).fill(0);
+  const colRightEdge = new Array<number>(orderedLayers.length).fill(0);
+  const colMaxRight = new Array<number>(orderedLayers.length).fill(24);
   let prevRightEdge = 0;
   for (let li = 0; li < orderedLayers.length; li++) {
     let maxLeft = 16;
@@ -284,15 +319,47 @@ export function layoutComponentSugiyama(
     }
     const cx = li === 0 ? maxLeft : prevRightEdge + layerGapX + maxLeft;
     colX[li] = cx;
+    colMaxRight[li] = maxRight;
     prevRightEdge = cx + maxRight;
+    colRightEdge[li] = prevRightEdge;
   }
 
-  const yOf = alignLayersVertically(orderedLayers, sub.stepEdges, sub.layerOf, sub.extentsWithDummies, rowGapY);
+  const hasIncomingStep = new Set<string>();
+  const hasOutgoingStep = new Set<string>();
+  for (const e of sub.stepEdges) {
+    hasOutgoingStep.add(e.from);
+    hasIncomingStep.add(e.to);
+  }
+
+  const yOf = alignLayersVertically(
+    orderedLayers,
+    sub.stepEdges,
+    sub.layerOf,
+    sub.extentsWithDummies,
+    rowGapY,
+    busOwnerIds,
+  );
   const allPositions = new Map<string, Point>();
   for (let li = 0; li < orderedLayers.length; li++) {
     const cx = colX[li] ?? 0;
+    const rightEdge = colRightEdge[li] ?? cx;
+    const maxR = colMaxRight[li] ?? 24;
     for (const id of orderedLayers[li]!) {
-      allPositions.set(id, { x: cx, y: yOf.get(id) ?? 0 });
+      const ext = sub.extentsWithDummies.get(id);
+      let x = cx;
+      // Right-align small source nodes that share a wide column with a giant contour/leaf grid.
+      if (
+        !isDummyId(id) &&
+        !isLeafGridId(id) &&
+        maxR > 200 &&
+        ext !== undefined &&
+        ext.right < maxR - 120 &&
+        hasOutgoingStep.has(id) &&
+        !hasIncomingStep.has(id)
+      ) {
+        x = rightEdge - ext.right;
+      }
+      allPositions.set(id, { x, y: yOf.get(id) ?? 0 });
     }
   }
 

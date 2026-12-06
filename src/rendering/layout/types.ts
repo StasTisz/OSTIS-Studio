@@ -99,6 +99,7 @@ export interface LaidOutComponent {
   readonly itemIds: readonly string[];
   readonly allNodeIds: readonly string[];
   readonly pairIds: readonly string[];
+  readonly busIds: readonly string[];
   readonly bbox: Box;
 }
 
