@@ -1,0 +1,311 @@
+/*
+ * Semantic editing commands: identifiers, OSTIS 0.10 ScType updates, sc-link content, and pair endpoints.
+ */
+
+import type { ScgCommand } from '../history.ts';
+import { GWF_LEGACY_TYPE_KEY, isValidSystemIdtf, type ScgContent, type ScgDocument } from '../model.ts';
+import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from '../types.ts';
+import { requireElement, requireNode, requirePair } from './shared.ts';
+
+export class SetSystemIdtfCommand implements ScgCommand {
+  readonly label = 'Edit system identifier';
+  private readonly id: string;
+  private readonly newSystemIdtf: string;
+  private readonly mergeKey?: string;
+  private prevSystemIdtf = '';
+
+  /** `mergeKey` chains consecutive edits of the same field into one undo step (see `mergeWith`). */
+  constructor(id: string, newSystemIdtf: string, mergeKey?: string) {
+    this.id = id;
+    this.newSystemIdtf = newSystemIdtf;
+    if (mergeKey !== undefined) this.mergeKey = mergeKey;
+  }
+
+  execute(doc: ScgDocument): void {
+    const element = requireElement(doc, this.id);
+    this.prevSystemIdtf = element.systemIdtf;
+    element.systemIdtf = this.newSystemIdtf;
+  }
+
+  undo(doc: ScgDocument): void {
+    requireElement(doc, this.id).systemIdtf = this.prevSystemIdtf;
+  }
+
+  mergeWith(next: ScgCommand): ScgCommand | null {
+    if (
+      next instanceof SetSystemIdtfCommand &&
+      next.id === this.id &&
+      this.mergeKey !== undefined &&
+      next.mergeKey === this.mergeKey
+    ) {
+      // The merged command undoes to the value before the *first* edit of the chain.
+      const merged = new SetSystemIdtfCommand(this.id, next.newSystemIdtf, this.mergeKey);
+      merged.prevSystemIdtf = this.prevSystemIdtf;
+      return merged;
+    }
+    return null;
+  }
+}
+
+export class SetMainIdtfCommand implements ScgCommand {
+  readonly label = 'Edit main identifier';
+  private readonly id: string;
+  private readonly lang: string;
+  private readonly newValue: string;
+  private readonly mergeKey?: string;
+  private prevValue: string | undefined;
+
+  /** `mergeKey` chains consecutive edits of the same language field into one undo step. */
+  constructor(id: string, lang: string, newValue: string, mergeKey?: string) {
+    if (!isValidSystemIdtf(lang)) {
+      throw new Error(`Invalid language system identifier "${lang}"`);
+    }
+    this.id = id;
+    this.lang = lang;
+    this.newValue = newValue;
+    if (mergeKey !== undefined) this.mergeKey = mergeKey;
+  }
+
+  execute(doc: ScgDocument): void {
+    const element = requireElement(doc, this.id);
+    this.prevValue = Object.hasOwn(element.mainIdtfs, this.lang) ? element.mainIdtfs[this.lang] : undefined;
+    if (this.newValue === '') {
+      delete element.mainIdtfs[this.lang];
+    } else {
+      element.mainIdtfs[this.lang] = this.newValue;
+    }
+  }
+
+  undo(doc: ScgDocument): void {
+    const element = requireElement(doc, this.id);
+    if (this.prevValue === undefined) {
+      delete element.mainIdtfs[this.lang];
+    } else {
+      element.mainIdtfs[this.lang] = this.prevValue;
+    }
+  }
+
+  mergeWith(next: ScgCommand): ScgCommand | null {
+    if (
+      next instanceof SetMainIdtfCommand &&
+      next.id === this.id &&
+      next.lang === this.lang &&
+      this.mergeKey !== undefined &&
+      next.mergeKey === this.mergeKey
+    ) {
+      const merged = new SetMainIdtfCommand(this.id, this.lang, next.newValue, this.mergeKey);
+      merged.prevValue = this.prevValue;
+      return merged;
+    }
+    return null;
+  }
+}
+
+export class SetNodeTypeCommand implements ScgCommand {
+  readonly label = 'Change node type';
+  private readonly id: string;
+  private readonly newType: number;
+  private prevType: number | undefined;
+  private prevInferredType: number | undefined;
+
+  constructor(id: string, newType: number) {
+    if (!isValidNodeScType(newType)) {
+      throw new Error(`Invalid node scType: 0x${newType.toString(16)}`);
+    }
+    this.id = id;
+    this.newType = newType;
+  }
+
+  execute(doc: ScgDocument): void {
+    const node = requireNode(doc, this.id);
+    if (this.prevType === undefined) {
+      this.prevType = node.scType;
+      this.prevInferredType = node.inferredScType;
+    }
+    node.scType = this.newType;
+    delete node.inferredScType;
+  }
+
+  undo(doc: ScgDocument): void {
+    if (this.prevType === undefined) {
+      throw new Error(`SetNodeTypeCommand for "${this.id}" cannot undo before execute`);
+    }
+    const node = requireNode(doc, this.id);
+    node.scType = this.prevType;
+    if (this.prevInferredType !== undefined) {
+      node.inferredScType = this.prevInferredType;
+    } else {
+      delete node.inferredScType;
+    }
+  }
+}
+
+export class SetPairTypeCommand implements ScgCommand {
+  readonly label = 'Change pair type';
+  private readonly id: string;
+  private readonly newType: number;
+  private prevType: number | undefined;
+  private prevLegacyType: string | undefined;
+
+  constructor(id: string, newType: number) {
+    if (!isValidPairScType(newType)) {
+      throw new Error(`Invalid pair scType: 0x${newType.toString(16)}`);
+    }
+    this.id = id;
+    this.newType = newType;
+  }
+
+  execute(doc: ScgDocument): void {
+    const pair = requirePair(doc, this.id);
+    if (this.prevType === undefined) {
+      this.prevType = pair.scType;
+      this.prevLegacyType = pair.extra?.[GWF_LEGACY_TYPE_KEY];
+    }
+    pair.scType = this.newType;
+    if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
+      delete pair.extra[GWF_LEGACY_TYPE_KEY];
+      if (Object.keys(pair.extra).length === 0) delete pair.extra;
+    }
+  }
+
+  undo(doc: ScgDocument): void {
+    if (this.prevType === undefined) {
+      throw new Error(`SetPairTypeCommand for "${this.id}" cannot undo before execute`);
+    }
+    const pair = requirePair(doc, this.id);
+    pair.scType = this.prevType;
+    if (this.prevLegacyType !== undefined) {
+      pair.extra ??= {};
+      pair.extra[GWF_LEGACY_TYPE_KEY] = this.prevLegacyType;
+    } else if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
+      delete pair.extra[GWF_LEGACY_TYPE_KEY];
+      if (Object.keys(pair.extra).length === 0) delete pair.extra;
+    }
+  }
+}
+
+export class SetContentCommand implements ScgCommand {
+  readonly label = 'Change node content';
+  private readonly id: string;
+  private readonly newContent: ScgContent;
+  private readonly mergeKey?: string;
+  private prevContent: ScgContent | undefined;
+  private prevScType: number | undefined;
+
+  /** `mergeKey` chains consecutive edits of the same node content into one undo step. */
+  constructor(id: string, newContent: ScgContent, mergeKey?: string) {
+    this.id = id;
+    this.newContent = { ...newContent };
+    if (mergeKey !== undefined) this.mergeKey = mergeKey;
+  }
+
+  execute(doc: ScgDocument): void {
+    const node = requireNode(doc, this.id);
+    if (this.prevContent === undefined) this.prevContent = { ...node.content };
+    if (this.prevScType === undefined) this.prevScType = node.scType;
+    node.content = { ...this.newContent };
+    node.scType = syncNodeLinkBit(this.prevScType, this.newContent.kind !== 'empty', true);
+  }
+
+  undo(doc: ScgDocument): void {
+    if (this.prevContent === undefined || this.prevScType === undefined) {
+      throw new Error(`SetContentCommand for "${this.id}" cannot undo before execute`);
+    }
+    const node = requireNode(doc, this.id);
+    node.content = { ...this.prevContent };
+    node.scType = this.prevScType;
+  }
+
+  mergeWith(next: ScgCommand): ScgCommand | null {
+    if (
+      next instanceof SetContentCommand &&
+      next.id === this.id &&
+      this.mergeKey !== undefined &&
+      next.mergeKey === this.mergeKey
+    ) {
+      const merged = new SetContentCommand(this.id, next.newContent, this.mergeKey);
+      if (this.prevContent !== undefined) merged.prevContent = { ...this.prevContent };
+      if (this.prevScType !== undefined) merged.prevScType = this.prevScType;
+      return merged;
+    }
+    return null;
+  }
+}
+
+export interface ReconnectPairPatch {
+  readonly beginId?: string;
+  readonly endId?: string;
+  readonly beginDot?: number;
+  readonly endDot?: number;
+}
+
+export class ReconnectPairCommand implements ScgCommand {
+  readonly label = 'Reconnect pair';
+  private readonly id: string;
+  private readonly patch: ReconnectPairPatch;
+  private prev: { beginId: string; endId: string; beginDot: number; endDot: number } | undefined;
+
+  constructor(id: string, patch: ReconnectPairPatch) {
+    this.id = id;
+    this.patch = { ...patch };
+  }
+
+  execute(doc: ScgDocument): void {
+    const pair = requirePair(doc, this.id);
+    if (this.patch.beginId !== undefined && !doc.elements.has(this.patch.beginId)) {
+      throw new Error(`Begin object "${this.patch.beginId}" does not exist`);
+    }
+    if (this.patch.endId !== undefined && !doc.elements.has(this.patch.endId)) {
+      throw new Error(`End object "${this.patch.endId}" does not exist`);
+    }
+    this.prev = {
+      beginId: pair.beginId,
+      endId: pair.endId,
+      beginDot: pair.beginDot,
+      endDot: pair.endDot,
+    };
+    if (this.patch.beginId !== undefined) pair.beginId = this.patch.beginId;
+    if (this.patch.endId !== undefined) pair.endId = this.patch.endId;
+    if (this.patch.beginDot !== undefined) pair.beginDot = this.patch.beginDot;
+    if (this.patch.endDot !== undefined) pair.endDot = this.patch.endDot;
+  }
+
+  undo(doc: ScgDocument): void {
+    if (this.prev === undefined) {
+      throw new Error(`ReconnectPairCommand for "${this.id}" cannot undo before execute`);
+    }
+    const pair = requirePair(doc, this.id);
+    pair.beginId = this.prev.beginId;
+    pair.endId = this.prev.endId;
+    pair.beginDot = this.prev.beginDot;
+    pair.endDot = this.prev.endDot;
+  }
+}
+
+export class ReversePairCommand implements ScgCommand {
+  readonly label = 'Reverse pair';
+  private readonly id: string;
+
+  constructor(id: string) {
+    this.id = id;
+  }
+
+  private flip(doc: ScgDocument): void {
+    const pair = requirePair(doc, this.id);
+    const oldBeginId = pair.beginId;
+    const oldBeginDot = pair.beginDot;
+    pair.beginId = pair.endId;
+    pair.endId = oldBeginId;
+    pair.beginDot = pair.endDot;
+    pair.endDot = oldBeginDot;
+    pair.points.reverse();
+  }
+
+  execute(doc: ScgDocument): void {
+    this.flip(doc);
+  }
+
+  undo(doc: ScgDocument): void {
+    this.flip(doc);
+  }
+}
