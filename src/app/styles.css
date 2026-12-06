@@ -1040,6 +1040,17 @@ select {
   border-radius: 0;
 }
 
+.spec-glyph-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  vertical-align: middle;
+}
+
 /* CAD HUD Readout (non-blocking corner telemetry) */
 .cad-hud {
   position: absolute;

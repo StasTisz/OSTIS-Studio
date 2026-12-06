@@ -1,19 +1,23 @@
 /*
  * Built-in "Стандарт 0.10" panel tab: renders `docs/ostis-0.10-spec.md` using the pure
- * `specMarkdown.ts` AST (no HTML injection), with section navigation, code copy, and one-click
- * loading of valid SCs 0.10 examples onto the canvas.
+ * `specMarkdown.ts` AST (no HTML injection), with live canvas SCg glyphs, section
+ * navigation, code copy, and one-click loading of valid SCs 0.10 examples onto the canvas.
  */
 
 import { Fragment, useMemo, useRef, useState } from 'react';
 import specSource from '../../docs/ostis-0.10-spec.md?raw';
+import type { RenderTheme } from '../rendering/alphabet.ts';
+import { ScgGlyph } from './ScgGlyph.tsx';
+import { SPEC_GLYPH_MAP } from './specGlyphs.ts';
 import { parseSpecMarkdown, type InlineNode, type MarkdownBlock } from './specMarkdown.ts';
 
 interface SpecTabProps {
+  readonly theme: RenderTheme;
   readonly onLoadScsExample?: (scsText: string, fileName: string) => void;
   readonly onToast: (msg: string) => void;
 }
 
-function renderInlines(nodes: readonly InlineNode[]) {
+function renderInlines(nodes: readonly InlineNode[], theme: RenderTheme) {
   return nodes.map((node, i) => {
     switch (node.kind) {
       case 'text':
@@ -32,11 +36,20 @@ function renderInlines(nodes: readonly InlineNode[]) {
             {node.label}
           </a>
         );
+      case 'glyph': {
+        const def = SPEC_GLYPH_MAP[node.glyphId];
+        if (def === undefined) return <Fragment key={i}>{node.alt}</Fragment>;
+        return (
+          <span key={i} className="spec-glyph-chip" title={node.alt} aria-label={node.alt}>
+            <ScgGlyph kind={def.kind} scType={def.scType} theme={theme} size={30} />
+          </span>
+        );
+      }
     }
   });
 }
 
-export function SpecTab({ onLoadScsExample, onToast }: SpecTabProps) {
+export function SpecTab({ theme, onLoadScsExample, onToast }: SpecTabProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const parsed = useMemo(() => parseSpecMarkdown(specSource), []);
@@ -64,33 +77,33 @@ export function SpecTab({ onLoadScsExample, onToast }: SpecTabProps) {
         if (block.level === 1) {
           return (
             <h1 key={idx} data-spec-heading={block.slug} className="spec-h1">
-              {renderInlines(block.inlines)}
+              {renderInlines(block.inlines, theme)}
             </h1>
           );
         }
         if (block.level === 2) {
           return (
             <h2 key={idx} data-spec-heading={block.slug} className="spec-h2">
-              {renderInlines(block.inlines)}
+              {renderInlines(block.inlines, theme)}
             </h2>
           );
         }
         return (
           <h3 key={idx} data-spec-heading={block.slug} className="spec-h3">
-            {renderInlines(block.inlines)}
+            {renderInlines(block.inlines, theme)}
           </h3>
         );
       }
       case 'paragraph':
         return (
           <p key={idx} className="spec-p">
-            {renderInlines(block.inlines)}
+            {renderInlines(block.inlines, theme)}
           </p>
         );
       case 'blockquote':
         return (
           <blockquote key={idx} className="spec-blockquote">
-            {renderInlines(block.inlines)}
+            {renderInlines(block.inlines, theme)}
           </blockquote>
         );
       case 'list': {
@@ -98,7 +111,7 @@ export function SpecTab({ onLoadScsExample, onToast }: SpecTabProps) {
         return (
           <Tag key={idx} className="spec-list">
             {block.items.map((item, liIdx) => (
-              <li key={liIdx}>{renderInlines(item)}</li>
+              <li key={liIdx}>{renderInlines(item, theme)}</li>
             ))}
           </Tag>
         );
@@ -110,7 +123,7 @@ export function SpecTab({ onLoadScsExample, onToast }: SpecTabProps) {
               <thead>
                 <tr>
                   {block.headers.map((cell, cIdx) => (
-                    <th key={cIdx}>{renderInlines(cell)}</th>
+                    <th key={cIdx}>{renderInlines(cell, theme)}</th>
                   ))}
                 </tr>
               </thead>
@@ -118,7 +131,7 @@ export function SpecTab({ onLoadScsExample, onToast }: SpecTabProps) {
                 {block.rows.map((row, rIdx) => (
                   <tr key={rIdx}>
                     {block.headers.map((_, cIdx) => (
-                      <td key={cIdx}>{renderInlines(row[cIdx] ?? [])}</td>
+                      <td key={cIdx}>{renderInlines(row[cIdx] ?? [], theme)}</td>
                     ))}
                   </tr>
                 ))}

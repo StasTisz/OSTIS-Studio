@@ -2,9 +2,10 @@ import { useEffect, useRef } from 'react';
 import type { ScgNode } from '../core/model.ts';
 import { drawNode, drawPairPolyline, type RenderTheme } from '../rendering/alphabet.ts';
 import type { Canvas2DContext } from '../rendering/canvas.ts';
+import type { LinkBox } from '../rendering/geometry.ts';
 
 interface ScgGlyphProps {
-  readonly kind: 'node' | 'pair';
+  readonly kind: 'node' | 'pair' | 'link';
   readonly scType: number;
   readonly theme: RenderTheme;
   readonly size?: number;
@@ -18,7 +19,7 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
     if (canvas === null) return;
     const dpr = window.devicePixelRatio || 1;
     const scale = 0.7;
-    const baseWidth = kind === 'pair' ? size + 12 : size;
+    const baseWidth = kind === 'pair' ? size + 20 : kind === 'link' ? Math.max(48, size + 18) : size;
     const baseHeight = size;
     const cssWidth = Math.round(baseWidth * scale);
     const cssHeight = Math.round(baseHeight * scale);
@@ -33,7 +34,22 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
     ctx.clearRect(0, 0, baseWidth, baseHeight);
 
-    if (kind === 'node') {
+    if (kind === 'link') {
+      const dummyLink: ScgNode = {
+        kind: 'node',
+        id: 'glyph-link',
+        systemIdtf: '',
+        mainIdtfs: {},
+        parentId: '0',
+        shapeColor: 0,
+        text: {},
+        scType,
+        pos: { x: baseWidth / 2, y: baseHeight / 2 },
+        content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'abc' },
+      };
+      const linkBox: LinkBox = { width: 40, height: 20, lines: ['abc'] };
+      drawNode(ctx, dummyLink, linkBox, theme);
+    } else if (kind === 'node') {
       const dummyNode: ScgNode = {
         kind: 'node',
         id: 'glyph',

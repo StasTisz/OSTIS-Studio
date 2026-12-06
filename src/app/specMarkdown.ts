@@ -10,7 +10,8 @@ export type InlineNode =
   | { readonly kind: 'text'; readonly value: string }
   | { readonly kind: 'code'; readonly value: string }
   | { readonly kind: 'strong'; readonly value: string }
-  | { readonly kind: 'link'; readonly label: string; readonly href: string };
+  | { readonly kind: 'link'; readonly label: string; readonly href: string }
+  | { readonly kind: 'glyph'; readonly glyphId: string; readonly alt: string };
 
 export interface SpecHeading {
   readonly level: 1 | 2 | 3;
@@ -66,7 +67,12 @@ function isSafeHttpsUrl(href: string): boolean {
   return /^https?:\/\//i.test(href.trim());
 }
 
-/** Parses inline `` `code` ``, `**strong**`, and `[label](https://...)` without HTML injection. */
+function parseGlyphPath(src: string): string | null {
+  const match = /^glyphs\/([a-z0-9_]+)\.svg$/i.exec(src.trim());
+  return match !== null ? match[1]! : null;
+}
+
+/** Parses inline `` `code` ``, `**strong**`, `![alt](glyphs/id.svg)`, and `[label](https://...)`. */
 export function parseInlineMarkdown(text: string): InlineNode[] {
   const nodes: InlineNode[] = [];
   let cursor = 0;
@@ -105,6 +111,25 @@ export function parseInlineMarkdown(text: string): InlineNode[] {
         nodes.push({ kind: 'strong', value: text.slice(cursor + 2, end) });
         cursor = end + 2;
         continue;
+      }
+    }
+
+    if (ch === '!' && text[cursor + 1] === '[') {
+      const closeBracket = text.indexOf(']', cursor + 2);
+      if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
+        const closeParen = text.indexOf(')', closeBracket + 2);
+        if (closeParen !== -1) {
+          const alt = text.slice(cursor + 2, closeBracket);
+          const src = text.slice(closeBracket + 2, closeParen).trim();
+          const glyphId = parseGlyphPath(src);
+          if (glyphId !== null) {
+            nodes.push({ kind: 'glyph', glyphId, alt });
+          } else {
+            pushText(alt);
+          }
+          cursor = closeParen + 1;
+          continue;
+        }
       }
     }
 
@@ -305,4 +330,26 @@ export function extractScsCodeBlocks(parsed: ParsedMarkdown): ScsCodeBlock[] {
     }
   }
   return out;
+}
+
+export function extractGlyphIds(parsed: ParsedMarkdown): string[] {
+  const ids: string[] = [];
+  const collectInlines = (inlines: readonly InlineNode[]): void => {
+    for (const node of inlines) {
+      if (node.kind === 'glyph') ids.push(node.glyphId);
+    }
+  };
+  for (const block of parsed.blocks) {
+    if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'blockquote') {
+      collectInlines(block.inlines);
+    } else if (block.kind === 'list') {
+      for (const item of block.items) collectInlines(item);
+    } else if (block.kind === 'table') {
+      for (const cell of block.headers) collectInlines(cell);
+      for (const row of block.rows) {
+        for (const cell of row) collectInlines(cell);
+      }
+    }
+  }
+  return ids;
 }
