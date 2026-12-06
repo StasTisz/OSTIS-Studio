@@ -19,6 +19,14 @@ import { TopBar, type ElementCounts } from './TopBar.tsx';
 import { TOOL_META } from './labels.ts';
 import { useDocumentIO } from './useDocumentIO.ts';
 
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
 export function App() {
   const controller = useMemo(() => new EditorController(createDocument()), []);
   const [, setTick] = useState(0);
@@ -169,7 +177,13 @@ export function App() {
     return { nodes, pairs, buses, contours };
   }, [doc, revision]);
 
-  const redundantDictIds = useMemo(() => findRedundantDictionaryNodeIds(doc), [doc, revision]);
+  const prevDictIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const redundantDictIds = useMemo(() => {
+    const next = findRedundantDictionaryNodeIds(doc);
+    if (setsEqual(prevDictIdsRef.current, next)) return prevDictIdsRef.current;
+    prevDictIdsRef.current = next;
+    return next;
+  }, [doc, revision]);
   const hiddenIds = hideDictionaryNodes && redundantDictIds.size > 0 ? redundantDictIds : undefined;
 
   const activeToolHint = TOOL_META.find((t) => t.id === tool)?.hint;
