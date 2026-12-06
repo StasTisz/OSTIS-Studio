@@ -11,8 +11,9 @@ import { isLegacyTemporalFuzzyPair, type ScgContentKind, type ScgElement } from 
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
-import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
+import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
+import { ScsPreviewTab } from './ScsPreviewTab.tsx';
 
 export type RightPanelTab = 'inspector' | 'scs';
 
@@ -81,7 +82,6 @@ export function InspectorPanel({
   onToggleMapStandardKeynodes,
   onToast,
 }: InspectorPanelProps) {
-  const [copied, setCopied] = useState(false);
   const [resizing, setResizing] = useState(false);
   const activeResizePointerRef = useRef<number | null>(null);
   // Focus sessions: typing inside one session coalesces into a single undo step.
@@ -121,12 +121,7 @@ export function InspectorPanel({
   const doc = controller.getDocument();
   const selectedIds = [...controller.getSelectedIds()];
   const selected = selectedIds.length === 1 ? doc.elements.get(selectedIds[0]!) : undefined;
-  // Regenerate only when the document actually changed (revision) or options toggle.
   const revision = controller.getRevision();
-  const scsResult = useMemo(
-    () => (activeTab === 'scs' ? writeScs(doc, { mapStandardKeynodes }) : null),
-    [doc, revision, activeTab, mapStandardKeynodes],
-  );
   const sysIdtfMergeKey = `sys-idtf-${idtfSession}`;
   const ruIdtfMergeKey = `main-ru-${idtfSession}`;
   const enIdtfMergeKey = `main-en-${idtfSession}`;
@@ -140,17 +135,6 @@ export function InspectorPanel({
       controller.executeCommand(new SetMainIdtfCommand(id, lang, value, mergeKey)),
     [controller],
   );
-
-  const handleCopyScs = async (text: string): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      onToast('SCs скопирован в буфер обмена');
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      onToast('Не удалось скопировать в буфер');
-    }
-  };
 
   const selectedBadge =
     selected === undefined
@@ -478,36 +462,14 @@ export function InspectorPanel({
           )}
         </div>
       ) : (
-        <div className="panel-body scs-tab">
-          <div className="scs-actions">
-            <button type="button" className="secondary-btn" onClick={() => void handleCopyScs(scsResult?.text ?? '')}>
-              {copied ? 'Скопировано' : 'Копировать'}
-            </button>
-            <button type="button" className="primary-btn" onClick={() => onDownloadScs(scsResult?.text ?? '')}>
-              Скачать .scs
-            </button>
-          </div>
-
-          {onToggleMapStandardKeynodes !== undefined && (
-            <label className="checkbox-row scs-option-row">
-              <input type="checkbox" checked={mapStandardKeynodes} onChange={onToggleMapStandardKeynodes} />
-              <span>Подставлять ключевые узлы OSTIS (nrel_*, rrel_*, lang_*)</span>
-            </label>
-          )}
-
-          {scsResult !== null && scsResult.warnings.length > 0 && (
-            <details className="warnings-box">
-              <summary>Предупреждения экспорта ({scsResult.warnings.length})</summary>
-              <ul>
-                {scsResult.warnings.slice(0, 12).map((w, idx) => (
-                  <li key={idx}>{w}</li>
-                ))}
-              </ul>
-            </details>
-          )}
-
-          <pre className="scs-code">{scsResult?.text || '// Документ пуст'}</pre>
-        </div>
+        <ScsPreviewTab
+          doc={doc}
+          revision={revision}
+          mapStandardKeynodes={mapStandardKeynodes}
+          onToggleMapStandardKeynodes={onToggleMapStandardKeynodes}
+          onDownloadScs={onDownloadScs}
+          onToast={onToast}
+        />
       )}
     </aside>
   );
