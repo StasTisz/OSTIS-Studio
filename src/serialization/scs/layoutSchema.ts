@@ -111,66 +111,28 @@ function sortRecordEntries<T>(record: Readonly<Record<string, T>>): [string, T][
   return Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export function formatScsLayoutComment(block: ScsLayoutBlockV1): string {
-  const lines: string[] = ['{', `  "version": ${block.version},`];
-  if (block.foldMainIdtf !== undefined) {
-    lines.push(`  "foldMainIdtf": ${JSON.stringify(block.foldMainIdtf)},`);
-  }
+function sortRecord<T>(record: Readonly<Record<string, T>>): Record<string, T> {
+  const sorted: Record<string, T> = {};
+  for (const [k, v] of sortRecordEntries(record)) sorted[k] = v;
+  return sorted;
+}
 
-  const optionalSections: { key: string; rows: string[] }[] = [];
-  if (block.contours !== undefined) {
-    const entries = sortRecordEntries(block.contours);
-    if (entries.length > 0) {
-      optionalSections.push({
-        key: 'contours',
-        rows: entries.map(([k, v]) => `    ${JSON.stringify(k)}: ${JSON.stringify(v)}`),
-      });
-    }
+export function formatScsLayoutComment(block: ScsLayoutBlockV1): string {
+  const ordered: Record<string, unknown> = {
+    version: block.version,
+    ...(block.foldMainIdtf !== undefined ? { foldMainIdtf: block.foldMainIdtf } : {}),
+    nodes: sortRecord(block.nodes),
+  };
+  if (block.contours !== undefined && Object.keys(block.contours).length > 0) {
+    ordered['contours'] = sortRecord(block.contours);
   }
   if (block.buses !== undefined && block.buses.length > 0) {
-    optionalSections.push({
-      key: 'buses',
-      rows: block.buses.map((b) => `    ${JSON.stringify(b)}`),
-    });
+    ordered['buses'] = block.buses;
   }
-  if (block.edges !== undefined) {
-    const entries = sortRecordEntries(block.edges);
-    if (entries.length > 0) {
-      optionalSections.push({
-        key: 'edges',
-        rows: entries.map(([k, v]) => `    ${JSON.stringify(k)}: ${JSON.stringify(v)}`),
-      });
-    }
+  if (block.edges !== undefined && Object.keys(block.edges).length > 0) {
+    ordered['edges'] = sortRecord(block.edges);
   }
-
-  const nodeEntries = sortRecordEntries(block.nodes);
-  const nodesSuffix = optionalSections.length > 0 ? ',' : '';
-  if (nodeEntries.length === 0) {
-    lines.push(`  "nodes": {}${nodesSuffix}`);
-  } else {
-    lines.push('  "nodes": {');
-    for (let i = 0; i < nodeEntries.length; i++) {
-      const [k, v] = nodeEntries[i]!;
-      const comma = i < nodeEntries.length - 1 ? ',' : '';
-      lines.push(`    ${JSON.stringify(k)}: ${JSON.stringify(v)}${comma}`);
-    }
-    lines.push(`  }${nodesSuffix}`);
-  }
-
-  for (let s = 0; s < optionalSections.length; s++) {
-    const sec = optionalSections[s]!;
-    const suffix = s < optionalSections.length - 1 ? ',' : '';
-    const isArray = sec.key === 'buses';
-    lines.push(`  "${sec.key}": ${isArray ? '[' : '{'}`);
-    for (let i = 0; i < sec.rows.length; i++) {
-      const comma = i < sec.rows.length - 1 ? ',' : '';
-      lines.push(`${sec.rows[i]!}${comma}`);
-    }
-    lines.push(`  ${isArray ? ']' : '}'}${suffix}`);
-  }
-
-  lines.push('}');
-  return `/* ${OSTIS_LAYOUT_MARKER}\n${escapeBlockCommentPayload(lines.join('\n'))}\n*/`;
+  return `/* ${OSTIS_LAYOUT_MARKER} ${escapeBlockCommentPayload(JSON.stringify(ordered))} */`;
 }
 
 /* ----------------------------------------------------- runtime extraction */
@@ -366,13 +328,11 @@ export function extractScsLayoutBlock(input: string): ScsLayoutBlockV1 | undefin
   for (let i = comments.length - 1; i >= 0; i--) {
     const trimmed = comments[i]!.trim();
     if (!trimmed.startsWith('@ostis-studio-layout:')) continue;
-    const nlIdx = trimmed.indexOf('\n');
-    if (nlIdx === -1) return undefined;
-    const header = trimmed.slice(0, nlIdx).trim();
-    if (header !== OSTIS_LAYOUT_MARKER) return undefined;
-    const jsonText = trimmed.slice(nlIdx + 1).trim();
+    if (!trimmed.startsWith(OSTIS_LAYOUT_MARKER)) return undefined;
+    const rest = trimmed.slice(OSTIS_LAYOUT_MARKER.length);
+    if (rest.length === 0 || !/\s/.test(rest[0]!)) return undefined;
     try {
-      const parsed: unknown = JSON.parse(jsonText);
+      const parsed: unknown = JSON.parse(rest.trim());
       return validateLayoutPayload(parsed);
     } catch {
       return undefined;

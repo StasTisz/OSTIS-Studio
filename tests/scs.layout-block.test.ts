@@ -142,10 +142,11 @@ test('writeScs({ includeLayout: true }) + readScs lossless round-trips nodes, al
   assert.ok(exported.text.includes(`/* ${OSTIS_LAYOUT_MARKER}`));
   assertValidScs(exported.text);
 
-  // Check raw `*/` inside the link JSON payload was safely escaped as `*\/`.
+  // Check raw `*/` inside the link JSON payload was safely escaped as `*\/` and comment is single-line.
   const markerIdx = exported.text.indexOf(`/* ${OSTIS_LAYOUT_MARKER}`);
   const commentInner = exported.text.slice(markerIdx + 3, exported.text.lastIndexOf('*/'));
   assert.ok(!commentInner.includes('*/'), 'JSON payload inside block comment must not contain raw "*/"');
+  assert.ok(!commentInner.includes('\n'), 'Layout block comment must be formatted on a single line');
 
   const reimported = readScs(exported.text);
   assert.equal(reimported.hasLayout, true);
