@@ -1,30 +1,32 @@
 /*
- * Per-component placement: Sugiyama centres, edge routing (self-loops and parallel-edge fans),
- * satellite positions, overlap relief and the component's local bounding box.
+ * Per-component placement: Sugiyama centres, routed edge polylines (dummy corridors, back-edge
+ * perimeter arcs, parallel-edge fans, self-loops), 2D satellite placement, and component bounds.
  */
 
-import type { Point, ScgNode } from '../../core/model.ts';
+import type { Point } from '../../core/model.ts';
 import { estimateLinkBox } from '../geometry.ts';
+import { computeGroupBounds, placeAndResolveSatellites, type SatelliteTarget } from './bounds.ts';
 import { addToList, nodeExtent, translateSubtree } from './context.ts';
-import type { LayoutContext } from './types.ts';
 import { layoutComponentSugiyama } from './sugiyama.ts';
-import { computeGroupBounds, resolveSatelliteOverlaps } from './bounds.ts';
-import type { EdgeSatellite, ExtentBox, LaidOutComponent, LinkTag, PrimaryEdge } from './types.ts';
+import type {
+  EdgeSatellite,
+  ExtentBox,
+  LaidOutComponent,
+  LayoutContext,
+  LinkTag,
+  PrimaryEdge,
+  SugiyamaResult,
+} from './types.ts';
 
 const FALLBACK_EXTENT: ExtentBox = { left: 16, right: 16, top: 20, bottom: 16 };
 const SELF_LOOP_MIN_HEIGHT = 48;
 const SELF_LOOP_HALF_WIDTH = 28;
 const PARALLEL_FAN_STEP = 34;
-const SATELLITE_DISTANCE = 42;
-const SATELLITE_TIER_STEP = 34;
-const SATELLITE_SIDE_STEP = 48;
+const PARALLEL_ROUTED_STEP = 18;
 
-/** Midpoint, unit direction and end dot of a routed pair, used to place its attribute satellites. */
-interface PairMidInfo {
-  readonly mid: Point;
-  readonly ux: number;
-  readonly uy: number;
-  readonly endDot: number;
+interface PairRouteInfo {
+  readonly polyline: readonly Point[];
+  readonly segIndex: number;
 }
 
 function itemAnchorOf(ctx: LayoutContext, id: string): Point {
@@ -36,20 +38,43 @@ function itemAnchorOf(ctx: LayoutContext, id: string): Point {
   return { x: 0, y: 0 };
 }
 
-/** Routes self-loops as arcs above their item and parallel pairs as perpendicular fans. */
+function offsetBendPolyline(start: Point, baseBends: readonly Point[], end: Point, offset: number): Point[] {
+  if (Math.abs(offset) < 1e-6) return baseBends.map((p) => ({ x: p.x, y: p.y }));
+  const full = [start, ...baseBends, end];
+  const result: Point[] = [];
+  for (let i = 1; i < full.length - 1; i++) {
+    const prev = full[i - 1]!;
+    const curr = full[i]!;
+    const next = full[i + 1]!;
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const len = Math.hypot(tx, ty) || 1;
+    const nx = -ty / len;
+    const ny = tx / len;
+    result.push({ x: curr.x + nx * offset, y: curr.y + ny * offset });
+  }
+  return result;
+}
+
+/** Routes self-loops, dummy/perimeter-routed edges, and parallel-edge fans. */
 function routeEdges(
   ctx: LayoutContext,
   compEdges: readonly PrimaryEdge[],
   extents: ReadonlyMap<string, ExtentBox>,
-): Map<string, PairMidInfo> {
+  sugiyama: SugiyamaResult,
+): Map<string, PairRouteInfo> {
   const { pairShapes } = ctx.positions;
   const edgeGroups = new Map<string, PrimaryEdge[]>();
   for (const e of compEdges) {
-    const key = e.from < e.to ? `${e.from}\0${e.to}` : `${e.to}\0${e.from}`;
+    const key = sugiyama.backEdgeIds.has(e.pairId)
+      ? `back:${e.from}\0${e.to}`
+      : e.from < e.to
+        ? `${e.from}\0${e.to}`
+        : `${e.to}\0${e.from}`;
     addToList(edgeGroups, key, e);
   }
 
-  const pairMidInfo = new Map<string, PairMidInfo>();
+  const pairRoutes = new Map<string, PairRouteInfo>();
 
   for (const group of edgeGroups.values()) {
     const first = group[0]!;
@@ -64,38 +89,55 @@ function routeEdges(
         const bendStart = { x: center.x - SELF_LOOP_HALF_WIDTH - i * 8, y: loopY };
         const bendEnd = { x: center.x + SELF_LOOP_HALF_WIDTH + i * 8, y: loopY };
         pairShapes.set(e.pairId, { points: [bendStart, bendEnd], beginDot: 0, endDot: 0 });
-        pairMidInfo.set(e.pairId, { mid: { x: center.x, y: loopY }, ux: 1, uy: 0, endDot: 1.5 });
+        pairRoutes.set(e.pairId, { polyline: [center, bendStart, bendEnd, center], segIndex: 1 });
       }
       continue;
     }
 
-    // A single pair between two items: straight, its midpoint is the anchors' midpoint.
+    // A single pair between two items: apply Sugiyama dummy/perimeter bend points if any.
     if (group.length === 1) {
       const a = itemAnchorOf(ctx, first.from);
       const b = itemAnchorOf(ctx, first.to);
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy) || 1;
-      pairShapes.set(first.pairId, { points: [], beginDot: 0, endDot: 0 });
-      pairMidInfo.set(first.pairId, {
-        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
-        ux: dx / len,
-        uy: dy / len,
-        endDot: 0.5,
+      const bends = (sugiyama.routedEdgePoints.get(first.pairId) ?? []).map((p) => ({ x: p.x, y: p.y }));
+      pairShapes.set(first.pairId, { points: bends, beginDot: 0, endDot: 0 });
+      const polyline = [a, ...bends, b];
+      pairRoutes.set(first.pairId, {
+        polyline,
+        segIndex: Math.floor((polyline.length - 1) / 2),
       });
       continue;
     }
 
-    // Parallel pairs: canonical orientation from min-id to max-id so opposite pairs fan apart cleanly.
+    // Parallel pairs: check if base route already uses non-empty Sugiyama bends.
+    const baseBends = sugiyama.routedEdgePoints.get(first.pairId);
+    if (baseBends !== undefined && baseBends.length > 0) {
+      const baseStart = itemAnchorOf(ctx, first.from);
+      const baseEnd = itemAnchorOf(ctx, first.to);
+      for (let i = 0; i < group.length; i++) {
+        const e = group[i]!;
+        const a = itemAnchorOf(ctx, e.from);
+        const b = itemAnchorOf(ctx, e.to);
+        const offset = (i - (group.length - 1) / 2) * PARALLEL_ROUTED_STEP;
+        const bends = offsetBendPolyline(baseStart, baseBends, baseEnd, offset);
+        if (e.from !== first.from) bends.reverse();
+        pairShapes.set(e.pairId, { points: bends, beginDot: 0, endDot: 0 });
+        const polyline = [a, ...bends, b];
+        pairRoutes.set(e.pairId, {
+          polyline,
+          segIndex: Math.floor((polyline.length - 1) / 2),
+        });
+      }
+      continue;
+    }
+
+    // Adjacent-layer parallel pairs: canonical midpoint perpendicular fan.
     const canonicalA = first.from < first.to ? itemAnchorOf(ctx, first.from) : itemAnchorOf(ctx, first.to);
     const canonicalB = first.from < first.to ? itemAnchorOf(ctx, first.to) : itemAnchorOf(ctx, first.from);
     const cdx = canonicalB.x - canonicalA.x;
     const cdy = canonicalB.y - canonicalA.y;
     const clen = Math.hypot(cdx, cdy) || 1;
-    const cux = cdx / clen;
-    const cuy = cdy / clen;
-    const nx = -cuy;
-    const ny = cux;
+    const nx = -cdy / clen;
+    const ny = cdx / clen;
     const mx = (canonicalA.x + canonicalB.x) / 2;
     const my = (canonicalA.y + canonicalB.y) / 2;
 
@@ -106,14 +148,11 @@ function routeEdges(
       pairShapes.set(e.pairId, { points: [bend], beginDot: 0, endDot: 0 });
       const a = itemAnchorOf(ctx, e.from);
       const b = itemAnchorOf(ctx, e.to);
-      const edx = b.x - a.x;
-      const edy = b.y - a.y;
-      const elen = Math.hypot(edx, edy) || 1;
-      pairMidInfo.set(e.pairId, { mid: bend, ux: edx / elen, uy: edy / elen, endDot: 1.0 });
+      pairRoutes.set(e.pairId, { polyline: [a, bend, b], segIndex: 0 });
     }
   }
 
-  return pairMidInfo;
+  return pairRoutes;
 }
 
 /** Language tags stack vertically to the right of their link card. */
@@ -141,43 +180,40 @@ function placeLinkTags(
   }
 }
 
-/** Edge attributes sit beside the arc's midpoint, on its upper (or left) normal, in tiers of two. */
-function placeEdgeSatellites(
+/** Collects edge-attribute satellites paired with their routed edge polyline info. */
+function collectSatelliteTargets(
   ctx: LayoutContext,
   compEdges: readonly PrimaryEdge[],
   edgeSatellitesByPair: ReadonlyMap<string, readonly EdgeSatellite[]>,
-  pairMidInfo: ReadonlyMap<string, PairMidInfo>,
+  pairRoutes: ReadonlyMap<string, PairRouteInfo>,
   allNodeIds: string[],
   pairIds: string[],
-): ScgNode[] {
-  const placed: ScgNode[] = [];
+): SatelliteTarget[] {
+  const targets: SatelliteTarget[] = [];
   for (const e of compEdges) {
     const satellites = edgeSatellitesByPair.get(e.pairId);
     if (satellites === undefined || satellites.length === 0) continue;
-    const info = pairMidInfo.get(e.pairId);
-    if (info === undefined) continue;
-    let nx = -info.uy;
-    let ny = info.ux;
-    if (ny > 0 || (Math.abs(ny) < 1e-6 && nx > 0)) {
-      nx = -nx;
-      ny = -ny;
-    }
+    const route = pairRoutes.get(e.pairId);
+    if (route === undefined) continue;
     for (let i = 0; i < satellites.length; i++) {
       const satellite = satellites[i]!;
-      const tier = Math.floor(i / 2);
-      const sideOffset = (i % 2 === 0 ? 0 : 1) * SATELLITE_SIDE_STEP;
-      const distance = SATELLITE_DISTANCE + tier * SATELLITE_TIER_STEP;
-      ctx.positions.nodePositions.set(satellite.node.id, {
-        x: info.mid.x + nx * distance + info.ux * sideOffset,
-        y: info.mid.y + ny * distance + info.uy * sideOffset,
-      });
-      ctx.positions.pairShapes.set(satellite.attrPair.id, { points: [], beginDot: 0, endDot: info.endDot });
       allNodeIds.push(satellite.node.id);
       pairIds.push(satellite.attrPair.id);
-      placed.push(satellite.node);
+      ctx.positions.pairShapes.set(satellite.attrPair.id, {
+        points: [],
+        beginDot: 0,
+        endDot: route.segIndex + 0.5,
+      });
+      targets.push({
+        node: satellite.node,
+        attrPairId: satellite.attrPair.id,
+        polyline: route.polyline,
+        segIndex: route.segIndex,
+        siblingIndex: i,
+      });
     }
   }
-  return placed;
+  return targets;
 }
 
 /** Places one connected component (plus its satellites) in local coordinates around (0, 0). */
@@ -193,11 +229,25 @@ export function layoutComponent(
   const compEdges = primaryEdges.filter((e) => compSet.has(e.from) && compSet.has(e.to));
   const { nodePositions } = ctx.positions;
 
-  const localCenters = layoutComponentSugiyama(comp, compEdges, extents, ctx.options.layerGapX, ctx.options.rowGapY);
+  const foldableIds = new Set<string>();
+  for (const id of comp) {
+    if (ctx.doc.elements.get(id)?.kind === 'node' && !linkTagsByLinkId.has(id)) {
+      foldableIds.add(id);
+    }
+  }
+
+  const sugiyama = layoutComponentSugiyama(
+    comp,
+    compEdges,
+    extents,
+    ctx.options.layerGapX,
+    ctx.options.rowGapY,
+    foldableIds,
+  );
 
   // Apply centre shifts for contours/nodes inside this component (before packing).
   for (const id of comp) {
-    const target = localCenters.get(id) ?? { x: 0, y: 0 };
+    const target = sugiyama.centers.get(id) ?? { x: 0, y: 0 };
     const el = ctx.doc.elements.get(id);
     if (el?.kind === 'node') {
       nodePositions.set(id, target);
@@ -214,7 +264,7 @@ export function layoutComponent(
     }
   }
 
-  const pairMidInfo = routeEdges(ctx, compEdges, extents);
+  const pairRoutes = routeEdges(ctx, compEdges, extents, sugiyama);
 
   const allNodeIds: string[] = [];
   for (const id of comp) {
@@ -223,11 +273,27 @@ export function layoutComponent(
   const pairIds = compEdges.map((e) => e.pairId);
 
   placeLinkTags(ctx, comp, linkTagsByLinkId, allNodeIds, pairIds);
-  const placedSatellites = placeEdgeSatellites(ctx, compEdges, edgeSatellitesByPair, pairMidInfo, allNodeIds, pairIds);
+  const fixedNodeIds = [...allNodeIds];
+  const satelliteTargets = collectSatelliteTargets(
+    ctx,
+    compEdges,
+    edgeSatellitesByPair,
+    pairRoutes,
+    allNodeIds,
+    pairIds,
+  );
 
-  // Fast anti-overlap pass so stacked edge-attribute labels never collide with each other or nodes.
-  if (placedSatellites.length > 0) {
-    resolveSatelliteOverlaps(placedSatellites, comp, nodePositions, ctx.contourBoxes, nodeExtent);
+  if (satelliteTargets.length > 0) {
+    placeAndResolveSatellites(
+      satelliteTargets,
+      comp,
+      fixedNodeIds,
+      ctx.doc,
+      nodePositions,
+      ctx.positions.pairShapes,
+      ctx.contourBoxes,
+      nodeExtent,
+    );
   }
 
   const bbox = computeGroupBounds(

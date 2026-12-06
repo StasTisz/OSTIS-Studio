@@ -1,12 +1,36 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { ApplyLayoutCommand } from '../src/core/commands.ts';
 import { createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import { ScType } from '../src/core/types.ts';
 import { CommandHistory } from '../src/core/history.ts';
-import { buildSceneGeometry, pointInPolygon } from '../src/rendering/geometry.ts';
+import type { Point, ScgNode } from '../src/core/model.ts';
+import { ScType } from '../src/core/types.ts';
+import { buildSceneGeometry, NODE_RADIUS, pointInPolygon } from '../src/rendering/geometry.ts';
+import { nodeExtent } from '../src/rendering/layout/context.ts';
+import { countTotalCrossings, minimizeCrossings } from '../src/rendering/layout/crossing.ts';
 import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
+
+function pointToSegmentDist(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+
+function boxesOverlap(a: ScgNode, b: ScgNode): boolean {
+  const ea = nodeExtent(a);
+  const eb = nodeExtent(b);
+  return !(
+    a.pos.x + ea.right <= b.pos.x - eb.left ||
+    b.pos.x + eb.right <= a.pos.x - ea.left ||
+    a.pos.y + ea.bottom <= b.pos.y - eb.top ||
+    b.pos.y + eb.bottom <= a.pos.y - ea.top
+  );
+}
 
 test('layoutScgDocument places nested contours, non-overlapping nodes, parallel bends, and self-loops with finite bounds', () => {
   const src = `
@@ -115,4 +139,145 @@ test('ApplyLayoutCommand executes, updates coordinates, undoes to exact original
   history.redo();
   assert.notDeepEqual(n1.pos, n2.pos);
   assert.equal(pointInPolygon(c.points, n1.pos), true);
+});
+
+test('long-edge dummy routing avoids intermediate nodes b and c', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c' });
+  const d = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'd' });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: b.id, endId: c.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: c.id, endId: d.id });
+  const longEdge = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: d.id });
+
+  layoutScgDocument(doc);
+  assert.ok(longEdge.points.length >= 1, 'long edge a -> d must receive dummy-routed bend points');
+
+  const polyline = [a.pos, ...longEdge.points, d.pos];
+  for (const midNode of [b, c]) {
+    let minDist = Infinity;
+    for (let i = 0; i < polyline.length - 1; i++) {
+      minDist = Math.min(minDist, pointToSegmentDist(midNode.pos, polyline[i]!, polyline[i + 1]!));
+    }
+    assert.ok(minDist > NODE_RADIUS, `long edge must stay clear of ${midNode.systemIdtf} (dist=${minDist})`);
+  }
+});
+
+test('crossing minimization untangles bipartite layer crossings to zero', () => {
+  const layers = [
+    ['a1', 'a2', 'a3', 'a4'],
+    ['b1', 'b2', 'b3', 'b4'],
+  ];
+  const layerOf = new Map<string, number>([
+    ['a1', 0],
+    ['a2', 0],
+    ['a3', 0],
+    ['a4', 0],
+    ['b1', 1],
+    ['b2', 1],
+    ['b3', 1],
+    ['b4', 1],
+  ]);
+  const stepEdges = [
+    { from: 'a1', to: 'b2' },
+    { from: 'a2', to: 'b1' },
+    { from: 'a3', to: 'b4' },
+    { from: 'a4', to: 'b3' },
+  ];
+  const nextAdj = new Map<string, string[]>([
+    ['a1', ['b2']],
+    ['a2', ['b1']],
+    ['a3', ['b4']],
+    ['a4', ['b3']],
+  ]);
+  assert.ok(countTotalCrossings(layers, nextAdj) > 0);
+
+  const ordered = minimizeCrossings(layers, stepEdges, layerOf, 16);
+  assert.equal(countTotalCrossings(ordered, nextAdj), 0);
+});
+
+test('large leaf fan-out (> 6 leaves) folds into compact multi-column grid without overlaps', () => {
+  const doc = createDocument();
+  const root = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_root' });
+  const leaves: ScgNode[] = [];
+  for (let i = 1; i <= 14; i++) {
+    const leaf = createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: `leaf_${String(i).padStart(2, '0')}`,
+    });
+    leaves.push(leaf);
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: root.id, endId: leaf.id });
+  }
+
+  layoutScgDocument(doc);
+  const geom = buildSceneGeometry(doc);
+  assert.ok(geom.bounds !== null);
+  const distinctX = new Set(leaves.map((l) => Math.round(l.pos.x)));
+  assert.ok(distinctX.size >= 2, `expected multi-column leaf grid, got ${distinctX.size} X columns`);
+  assert.ok(geom.bounds.maxY - geom.bounds.minY < 14 * 60, 'multi-column height must be much smaller than 14 rows');
+
+  for (let i = 0; i < leaves.length; i++) {
+    for (let j = i + 1; j < leaves.length; j++) {
+      assert.equal(boxesOverlap(leaves[i]!, leaves[j]!), false, `leaves ${i} and ${j} must not overlap`);
+    }
+  }
+});
+
+test('back-edge in a 4-cycle routes along component perimeter away from intermediate nodes', () => {
+  const doc = createDocument();
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1' });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2' });
+  const n3 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n3' });
+  const n4 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n4' });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: n1.id, endId: n2.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: n2.id, endId: n3.id });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: n3.id, endId: n4.id });
+  const back = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: n4.id, endId: n1.id });
+
+  layoutScgDocument(doc);
+  assert.ok(back.points.length >= 2, 'back-edge must receive >= 2 perimeter bend points');
+
+  const midMinY = Math.min(n2.pos.y, n3.pos.y);
+  const midMaxY = Math.max(n2.pos.y, n3.pos.y);
+  const allAbove = back.points.every((p) => p.y < midMinY - NODE_RADIUS);
+  const allBelow = back.points.every((p) => p.y > midMaxY + NODE_RADIUS);
+  assert.ok(allAbove || allBelow, 'back-edge bends must route cleanly above or below intermediate nodes');
+});
+
+test('2D satellite placement avoids overlaps with long Cyrillic labels and sibling satellites', () => {
+  const src = `
+    concept_very_long_cyrillic_subject_a => nrel_main_idtf: [Очень длинный русскоязычный системный термин альфа] (* <- lang_ru;; *);;
+    concept_very_long_cyrillic_subject_b => nrel_main_idtf: [Очень длинный русскоязычный системный термин бета] (* <- lang_ru;; *);;
+    concept_very_long_cyrillic_subject_a => nrel_inclusion: concept_very_long_cyrillic_subject_b;;
+    concept_very_long_cyrillic_subject_a _=> nrel_semantic_equivalence:: concept_very_long_cyrillic_subject_b;;
+    concept_very_long_cyrillic_subject_a -> rrel_key_sc_element: concept_very_long_cyrillic_subject_b;;
+  `;
+  const { document } = readScs(src);
+  layoutScgDocument(document);
+
+  const nodes = [...document.elements.values()].filter((e): e is ScgNode => e.kind === 'node');
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      assert.equal(
+        boxesOverlap(nodes[i]!, nodes[j]!),
+        false,
+        `nodes ${nodes[i]!.systemIdtf} and ${nodes[j]!.systemIdtf} must not overlap`,
+      );
+    }
+  }
+  for (const el of document.elements.values()) {
+    if (el.kind === 'pair') {
+      assert.ok(Number.isFinite(el.beginDot) && Number.isFinite(el.endDot));
+    }
+  }
+});
+
+test('computeScgLayout is bit-exact deterministic across repeated runs on infosec_kb.scs', () => {
+  const src = fs.readFileSync(new URL('../src/app/samples/infosec_kb.scs', import.meta.url), 'utf8');
+  const { document: doc } = readScs(src);
+  const run1 = computeScgLayout(doc);
+  const run2 = computeScgLayout(doc);
+  assert.deepEqual(run1, run2);
 });
