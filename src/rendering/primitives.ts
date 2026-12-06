@@ -36,8 +36,34 @@ export interface LinkBox {
   readonly lines: readonly string[];
 }
 
+export const IMAGE_CARD_WIDTH = 132;
+export const IMAGE_CARD_HEIGHT = 92;
+
 export function isVisibleLink(node: ScgNode): boolean {
   return node.content.kind !== 'empty' && node.content.visible;
+}
+
+export function isImageMimeType(mimeType: string): boolean {
+  return mimeType.trim().toLowerCase().startsWith('image/');
+}
+
+export function buildContentDataUrl(node: ScgNode): string | undefined {
+  if (node.content.kind !== 'data' || node.content.data.length === 0) return undefined;
+  const mime = node.content.mimeType.trim() || 'application/octet-stream';
+  return `data:${mime};base64,${node.content.data}`;
+}
+
+export function isRenderableImageNode(node: ScgNode): boolean {
+  return node.content.kind === 'data' && isImageMimeType(node.content.mimeType) && node.content.data.length > 0;
+}
+
+function binaryFallbackLabel(node: ScgNode): string {
+  const name = node.content.fileName.trim();
+  const mime = node.content.mimeType.trim().toLowerCase();
+  if (name.length > 0) return mime.startsWith('audio/') ? `[audio] ${name}` : name;
+  if (mime.startsWith('image/')) return '[image]';
+  if (mime.startsWith('audio/')) return '[audio]';
+  return '[binary]';
 }
 
 /**
@@ -45,7 +71,14 @@ export function isVisibleLink(node: ScgNode): boolean {
  * (without Canvas `measureText` so layout and hit-testing remain headless).
  */
 export function estimateLinkBox(node: ScgNode): LinkBox {
-  const raw = node.content.kind === 'data' ? node.content.fileName.trim() || '[binary]' : node.content.data.trim();
+  if (isRenderableImageNode(node)) {
+    return {
+      width: IMAGE_CARD_WIDTH,
+      height: IMAGE_CARD_HEIGHT,
+      lines: [node.content.fileName.trim() || '[image]'],
+    };
+  }
+  const raw = node.content.kind === 'data' ? binaryFallbackLabel(node) : node.content.data.trim();
   const text = raw.length > 0 ? raw : ' ';
   const rawLines = text.replace(/\r\n?/g, '\n').split('\n');
   const lines: string[] = [];

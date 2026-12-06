@@ -45,4 +45,6 @@ export interface Canvas2DContext {
 
   fillText(text: string, x: number, y: number, maxWidth?: number): void;
   measureText(text: string): CanvasTextMetricsLike;
+  /** Optional: draws an inline data URL image inside `(x, y, w, h)`; returns true when drawn synchronously. */
+  drawDataImage?(dataUrl: string, x: number, y: number, w: number, h: number): boolean;
 }

@@ -1,19 +1,19 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ReversePairCommand,
-  SetContentCommand,
   SetMainIdtfCommand,
   SetNodeTypeCommand,
   SetPairTypeCommand,
   SetSystemIdtfCommand,
 } from '../core/commands.ts';
-import { isLegacyTemporalFuzzyPair, type ScgContentKind, type ScgElement } from '../core/model.ts';
+import { isLegacyTemporalFuzzyPair, type ScgElement } from '../core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { ELEMENT_KIND_LABELS, getNodeTypeLabel, getPairTypeLabel } from './labels.ts';
+import { MediaContentEditor } from './MediaContentEditor.tsx';
 import { ScsPreviewTab } from './ScsPreviewTab.tsx';
 import { SpecTab } from './SpecTab.tsx';
 
@@ -33,14 +33,6 @@ interface InspectorPanelProps {
   readonly onToggleMapStandardKeynodes?: () => void;
   readonly onToast: (msg: string) => void;
 }
-
-const CONTENT_KINDS: readonly { readonly value: ScgContentKind; readonly label: string }[] = [
-  { value: 'empty', label: 'Нет содержимого' },
-  { value: 'string', label: 'Строка ([...])' },
-  { value: 'url', label: 'Ссылка URL ("...")' },
-  { value: 'int', label: 'Целое число' },
-  { value: 'real', label: 'Вещественное число' },
-];
 
 const LINK_TYPE_OPTIONS: readonly number[] = [
   ScType.ConstNodeLink.value,
@@ -92,7 +84,6 @@ export function InspectorPanel({
   const activeResizePointerRef = useRef<number | null>(null);
   // Focus sessions: typing inside one session coalesces into a single undo step.
   const [idtfSession, setIdtfSession] = useState(0);
-  const [contentSession, setContentSession] = useState(0);
 
   const clampPanelWidth = (raw: number): number => {
     const maxW = Math.max(300, window.innerWidth - 52);
@@ -131,7 +122,6 @@ export function InspectorPanel({
   const sysIdtfMergeKey = `sys-idtf-${idtfSession}`;
   const ruIdtfMergeKey = `main-ru-${idtfSession}`;
   const enIdtfMergeKey = `main-en-${idtfSession}`;
-  const contentMergeKey = `content-${contentSession}`;
   const setSystemIdtf = useCallback(
     (id: string, value: string) => controller.executeCommand(new SetSystemIdtfCommand(id, value, sysIdtfMergeKey)),
     [controller, sysIdtfMergeKey],
@@ -361,79 +351,7 @@ export function InspectorPanel({
                     </select>
                   </label>
 
-                  <label className="field">
-                    <span>Содержимое (sc-ссылка)</span>
-                    <select
-                      value={selected.content.kind}
-                      onChange={(e) => {
-                        const kind = e.target.value as ScgContentKind;
-                        const mimeType =
-                          kind === 'empty'
-                            ? ''
-                            : kind === 'url'
-                              ? 'text/uri-list'
-                              : selected.content.mimeType || 'content/term';
-                        controller.executeCommand(
-                          new SetContentCommand(selected.id, {
-                            ...selected.content,
-                            kind,
-                            mimeType,
-                            visible: kind !== 'empty',
-                          }),
-                        );
-                      }}
-                    >
-                      {selected.content.kind === 'data' && <option value="data">Бинарные данные (base64)</option>}
-                      {CONTENT_KINDS.map((item) => (
-                        <option key={item.value} value={item.value}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  {selected.content.kind !== 'empty' && (
-                    <>
-                      {selected.content.kind === 'data' ? (
-                        <div className="info-banner muted-banner">
-                          Бинарный контент (base64, {selected.content.mimeType || 'application/octet-stream'})
-                        </div>
-                      ) : (
-                        <label className="field">
-                          <span>{selected.content.kind === 'url' ? 'Адрес ссылки (URL)' : 'Текст или значение'}</span>
-                          <textarea
-                            rows={selected.content.kind === 'url' ? 2 : 3}
-                            value={selected.content.data}
-                            placeholder={
-                              selected.content.kind === 'url' ? 'https://ostis.net' : 'Содержимое sc-ссылки...'
-                            }
-                            onFocus={() => setContentSession((s) => s + 1)}
-                            onChange={(e) =>
-                              controller.executeCommand(
-                                new SetContentCommand(
-                                  selected.id,
-                                  { ...selected.content, data: e.target.value },
-                                  contentMergeKey,
-                                ),
-                              )
-                            }
-                          />
-                        </label>
-                      )}
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={selected.content.visible}
-                          onChange={(e) =>
-                            controller.executeCommand(
-                              new SetContentCommand(selected.id, { ...selected.content, visible: e.target.checked }),
-                            )
-                          }
-                        />
-                        <span>Показывать карточку на холсте</span>
-                      </label>
-                    </>
-                  )}
+                  <MediaContentEditor controller={controller} node={selected} onToast={onToast} />
                 </>
               )}
 

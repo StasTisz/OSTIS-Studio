@@ -8,17 +8,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createDocument } from '../core/document.ts';
 import type { ByteEncodingName } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
+import type { RenderTheme } from '../rendering/alphabet.ts';
+import { LIGHT_THEME } from '../rendering/alphabet.ts';
 import { readGwf } from '../serialization/gwf/read.ts';
 import { writeGwfWithWarnings } from '../serialization/gwf/write.ts';
 import { readScs, type ScsReadOptions } from '../serialization/scs/read.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
 import { layoutScgDocument } from '../rendering/layout/index.ts';
 import { UTF_8 } from '../serialization/text/encoding.ts';
+import { exportSceneToPngBlob, exportSceneToSvgText } from './imageExport.ts';
 import { BUILTIN_SAMPLES, fetchSampleBytes, type BuiltinSample } from './samples.ts';
 
-function triggerDownload(bytes: Uint8Array | string, fileName: string, mimeType: string): void {
-  const payload = typeof bytes === 'string' ? bytes : new Uint8Array(bytes);
-  const blob = new Blob([payload], { type: mimeType });
+function triggerDownload(bytes: Uint8Array | string | Blob, fileName: string, mimeType: string): void {
+  const blob =
+    bytes instanceof Blob
+      ? bytes
+      : new Blob([typeof bytes === 'string' ? bytes : new Uint8Array(bytes)], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -39,6 +44,8 @@ export interface DocumentIO {
   saveGwf(): void;
   saveScsFile(): void;
   downloadScs(text: string): void;
+  exportSvg(): void;
+  exportPng(): Promise<void>;
   /** Hidden file input ref; its `onChange` routes to `openFile`. */
   readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
@@ -64,6 +71,8 @@ export function useDocumentIO(
   mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
   compactScsImport = true,
   saveScsWithLayout = true,
+  theme: RenderTheme = LIGHT_THEME,
+  hiddenIds?: ReadonlySet<string>,
 ): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
   const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
@@ -218,6 +227,35 @@ export function useDocumentIO(
     }
   }, [controller, downloadScs, mapStandardKeynodes, saveScsWithLayout, showToast]);
 
+  const exportSvg = useCallback((): void => {
+    try {
+      const { svg, width, height } = exportSceneToSvgText(controller.getDocument(), controller.getGeometry(), {
+        theme,
+        ...(hiddenIds !== undefined ? { hiddenIds } : {}),
+      });
+      const outName = `${baseName()}.svg`;
+      triggerDownload(svg, outName, 'image/svg+xml;charset=utf-8');
+      showToast(`Экспортирован ${outName} (${width}×${height} вектор)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка экспорта SVG');
+    }
+  }, [baseName, controller, hiddenIds, showToast, theme]);
+
+  const exportPng = useCallback(async (): Promise<void> => {
+    try {
+      const { blob, width, height, scale } = await exportSceneToPngBlob(
+        controller.getDocument(),
+        controller.getGeometry(),
+        { theme, ...(hiddenIds !== undefined ? { hiddenIds } : {}) },
+      );
+      const outName = `${baseName()}.png`;
+      triggerDownload(blob, outName, 'image/png');
+      showToast(`Экспортирован ${outName} (${width}×${height} px, ${scale.toFixed(1)}×)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
+    }
+  }, [baseName, controller, hiddenIds, showToast, theme]);
+
   return {
     docName,
     saveEncoding,
@@ -230,6 +268,8 @@ export function useDocumentIO(
     saveGwf,
     saveScsFile,
     downloadScs,
+    exportSvg,
+    exportPng,
     fileInputRef,
   };
 }
