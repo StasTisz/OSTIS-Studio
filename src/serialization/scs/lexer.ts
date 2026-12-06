@@ -85,10 +85,13 @@ export function tokenizeScs(input: string): Token[] {
     while (pos < input.length) {
       const ch = input[pos]!;
       if (isBang) {
-        if (ch === ']' && input[pos + 1] === '!') {
-          const raw = `[${input.slice(startIdx, pos)}]`;
-          advance(2);
-          return { kind: 'CONTENT', value: unescapeScsContent(raw), isVar, line: startLine, column: startCol };
+        if (ch === ']') {
+          if (input[pos + 1] === '!') {
+            const raw = `[${input.slice(startIdx, pos)}]`;
+            advance(2);
+            return { kind: 'CONTENT', value: unescapeScsContent(raw), isVar, line: startLine, column: startCol };
+          }
+          throw new ScsParseError('Unescaped "]" inside sc-link content ![...]!', line, col);
         }
       } else if (ch === ']') {
         const raw = `[${input.slice(startIdx, pos)}]`;

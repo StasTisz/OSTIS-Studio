@@ -57,7 +57,7 @@ basic_semantic_neighborhood_of_nrel_threatens
     => nrel_main_idtf: [Basic semantic neighborhood of relation threatens*] (* <- lang_en;; *);;
 
 basic_semantic_neighborhood_of_nrel_threatens = [*
-    sc_node_norole_relation -> nrel_threatens;;
+    sc_node_non_role_relation -> nrel_threatens;;
     nrel_threatens => nrel_main_idtf: [угрожает*] (* <- lang_ru;; *);;
     nrel_threatens => nrel_main_idtf: [threatens*] (* <- lang_en;; *);;
 
@@ -152,59 +152,59 @@ concept_vulnerability => nrel_main_idtf: [Vulnerability] (* <- lang_en;; *);;
 // ------------------------------------------------------------------------------
 // Неролевые отношения (13 отношений + частная предметная область + обратное отношение)
 // ------------------------------------------------------------------------------
-sc_node_norole_relation -> nrel_exploits;;
+sc_node_non_role_relation -> nrel_exploits;;
 nrel_exploits => nrel_main_idtf: [эксплуатирует*] (* <- lang_ru;; *);;
 nrel_exploits => nrel_main_idtf: [exploits*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_is_exploited_by;;
+sc_node_non_role_relation -> nrel_is_exploited_by;;
 nrel_is_exploited_by => nrel_main_idtf: [эксплуатируется*] (* <- lang_ru;; *);;
 nrel_is_exploited_by => nrel_main_idtf: [is exploited by*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_has_vulnerability;;
+sc_node_non_role_relation -> nrel_has_vulnerability;;
 nrel_has_vulnerability => nrel_main_idtf: [имеет уязвимость*] (* <- lang_ru;; *);;
 nrel_has_vulnerability => nrel_main_idtf: [has vulnerability*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_protects;;
+sc_node_non_role_relation -> nrel_protects;;
 nrel_protects => nrel_main_idtf: [защищает*] (* <- lang_ru;; *);;
 nrel_protects => nrel_main_idtf: [protects*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_is_protected_by;;
+sc_node_non_role_relation -> nrel_is_protected_by;;
 nrel_is_protected_by => nrel_main_idtf: [защищается*] (* <- lang_ru;; *);;
 nrel_is_protected_by => nrel_main_idtf: [is protected by*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_mitigates;;
+sc_node_non_role_relation -> nrel_mitigates;;
 nrel_mitigates => nrel_main_idtf: [нейтрализует*] (* <- lang_ru;; *);;
 nrel_mitigates => nrel_main_idtf: [mitigates*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_part_of;;
+sc_node_non_role_relation -> nrel_part_of;;
 nrel_part_of => nrel_main_idtf: [часть*] (* <- lang_ru;; *);;
 nrel_part_of => nrel_main_idtf: [part of*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_runs_on;;
+sc_node_non_role_relation -> nrel_runs_on;;
 nrel_runs_on => nrel_main_idtf: [выполняется на*] (* <- lang_ru;; *);;
 nrel_runs_on => nrel_main_idtf: [runs on*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_cve_id;;
+sc_node_non_role_relation -> nrel_cve_id;;
 nrel_cve_id => nrel_main_idtf: [идентификатор CVE*] (* <- lang_ru;; *);;
 nrel_cve_id => nrel_main_idtf: [CVE ID*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_has_severity_level;;
+sc_node_non_role_relation -> nrel_has_severity_level;;
 nrel_has_severity_level => nrel_main_idtf: [уровень критичности*] (* <- lang_ru;; *);;
 nrel_has_severity_level => nrel_main_idtf: [severity level*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_ip_address;;
+sc_node_non_role_relation -> nrel_ip_address;;
 nrel_ip_address => nrel_main_idtf: [IP-адрес*] (* <- lang_ru;; *);;
 nrel_ip_address => nrel_main_idtf: [IP address*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_is_compromised;;
+sc_node_non_role_relation -> nrel_is_compromised;;
 nrel_is_compromised => nrel_main_idtf: [скомпрометирован*] (* <- lang_ru;; *);;
 nrel_is_compromised => nrel_main_idtf: [is compromised*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_private_subject_domain;;
+sc_node_non_role_relation -> nrel_private_subject_domain;;
 nrel_private_subject_domain => nrel_main_idtf: [частная предметная область*] (* <- lang_ru;; *);;
 nrel_private_subject_domain => nrel_main_idtf: [private subject domain*] (* <- lang_en;; *);;
 
-sc_node_norole_relation -> nrel_reverse_relation;;
+sc_node_non_role_relation -> nrel_reverse_relation;;
 nrel_reverse_relation => nrel_main_idtf: [обратное отношение*] (* <- lang_ru;; *);;
 nrel_reverse_relation => nrel_main_idtf: [reverse relation*] (* <- lang_en;; *);;
 
@@ -271,6 +271,11 @@ rrel_explored_relation => nrel_main_idtf: [explored relation'] (* <- lang_en;; *
 // ------------------------------------------------------------------------------
 // Структуры предметных областей и онтологий
 // ------------------------------------------------------------------------------
+sc_node_class ->
+    subject_domain;
+    structural_specification;
+    theoretic_set_ontology;;
+
 sc_node_structure -> subject_domain_of_information_security;;
 sc_node_structure -> structural_specification_of_subject_domain_of_information_security;;
 sc_node_structure -> set_theoretic_ontology_of_subject_domain_of_information_security;;
@@ -293,7 +298,7 @@ subject_domain_of_information_security
     => nrel_main_idtf: 
         [Subject domain of information security] (* <- lang_en;; *);
 
-    <- concept_subject_domain;
+    <- subject_domain;
     
     => nrel_ontology: 
         structural_specification_of_subject_domain_of_information_security;
@@ -304,7 +309,7 @@ subject_domain_of_information_security
 // 2. СТРУКТУРНАЯ СПЕЦИФИКАЦИЯ (ОНТОЛОГИЯ) ПРЕДМЕТНОЙ ОБЛАСТИ
 // ==============================================================================
 structural_specification_of_subject_domain_of_information_security
-    <- concept_structural_specification_of_subject_domain;;
+    <- structural_specification;;
 
 structural_specification_of_subject_domain_of_information_security = [*
     subject_domain_of_information_security
@@ -350,7 +355,7 @@ structural_specification_of_subject_domain_of_information_security = [*
 // 3. ТЕОРЕТИКО-МНОЖЕСТВЕННАЯ ОНТОЛОГИЯ (ТАКСОНОМИЯ И СВОЙСТВА ОТНОШЕНИЙ)
 // ==============================================================================
 set_theoretic_ontology_of_subject_domain_of_information_security
-    <- concept_set_theoretic_ontology_of_subject_domain;;
+    <- theoretic_set_ontology;;
 
 set_theoretic_ontology_of_subject_domain_of_information_security = [*
     // Таксономия активов

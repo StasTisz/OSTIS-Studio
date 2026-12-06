@@ -23,8 +23,6 @@ const STANDARD_KEYNODE_ENTRIES: ReadonlyMap<string, StandardKeynodeEntry> = new 
   ['russian language', { scsId: 'lang_ru', semantic: 'class' }],
   ['английский язык', { scsId: 'lang_en', semantic: 'class' }],
   ['english language', { scsId: 'lang_en', semantic: 'class' }],
-  ['белорусский язык', { scsId: 'lang_by', semantic: 'class' }],
-  ['belarusian language', { scsId: 'lang_by', semantic: 'class' }],
 
   // Identifiers & explanations
   ['основной sc-идентификатор*', { scsId: 'nrel_main_idtf', semantic: 'non_role' }],
@@ -33,7 +31,6 @@ const STANDARD_KEYNODE_ENTRIES: ReadonlyMap<string, StandardKeynodeEntry> = new 
   ['идентификатор*', { scsId: 'nrel_idtf', semantic: 'non_role' }],
   ['системный sc-идентификатор*', { scsId: 'nrel_system_identifier', semantic: 'non_role' }],
   ['системный идентификатор*', { scsId: 'nrel_system_identifier', semantic: 'non_role' }],
-  ['идентификация*', { scsId: 'nrel_identification', semantic: 'non_role' }],
   ["ключевой sc-элемент'", { scsId: 'rrel_key_sc_element', semantic: 'role' }],
   ['трансляция sc-текста*', { scsId: 'nrel_sc_text_translation', semantic: 'non_role' }],
   ['используемые константы*', { scsId: 'nrel_using_constants', semantic: 'non_role' }],
@@ -50,7 +47,7 @@ const STANDARD_KEYNODE_ENTRIES: ReadonlyMap<string, StandardKeynodeEntry> = new 
   ['первый домен*', { scsId: 'nrel_first_domain', semantic: 'non_role' }],
   ['второй домен*', { scsId: 'nrel_second_domain', semantic: 'non_role' }],
   ['область определения*', { scsId: 'nrel_definitional_domain', semantic: 'non_role' }],
-  ['обратное отношение*', { scsId: 'nrel_reverse_relation', semantic: 'non_role' }],
+  ['однозначное соответствие*', { scsId: 'nrel_functional_mapping', semantic: 'non_role' }],
   ['отношение', { scsId: 'relation', semantic: 'class' }],
   ['бинарное отношение', { scsId: 'binary_relation', semantic: 'class' }],
   ['ориентированное отношение', { scsId: 'oriented_relation', semantic: 'class' }],
@@ -66,24 +63,24 @@ const STANDARD_KEYNODE_ENTRIES: ReadonlyMap<string, StandardKeynodeEntry> = new 
   ['рефлексивное отношение', { scsId: 'reflexive_relation', semantic: 'class' }],
   ['антирефлексивное бинарное отношение', { scsId: 'antireflexive_relation', semantic: 'class' }],
   ['антирефлексивное отношение', { scsId: 'antireflexive_relation', semantic: 'class' }],
-  ['однозначное соответствие', { scsId: 'unambiguous_correspondence', semantic: 'class' }],
 
-  // Subject domains & ontologies
-  ['предметная область', { scsId: 'concept_subject_domain', semantic: 'class' }],
+  // Subject domains & ontologies (verified in ostis-ai/ostis-standard)
+  ['предметная область', { scsId: 'subject_domain', semantic: 'class' }],
   ['онтология*', { scsId: 'nrel_ontology', semantic: 'non_role' }],
   ['частная предметная область*', { scsId: 'nrel_private_subject_domain', semantic: 'non_role' }],
-  [
-    'структурная спецификация предметной области',
-    { scsId: 'concept_structural_specification_of_subject_domain', semantic: 'class' },
-  ],
-  [
-    'теоретико-множественная онтология предметной области',
-    { scsId: 'concept_set_theoretic_ontology_of_subject_domain', semantic: 'class' },
-  ],
+  ['структурная спецификация', { scsId: 'structural_specification', semantic: 'class' }],
+  ['теоретико-множественная онтология', { scsId: 'theoretic_set_ontology', semantic: 'class' }],
+  ["максимальный класс объектов исследования'", { scsId: 'rrel_maximum_studied_object_class', semantic: 'role' }],
   ["максимальный класс исследуемых объектов'", { scsId: 'rrel_maximum_studied_object_class', semantic: 'role' }],
+  ["немаксимальный класс объектов исследования'", { scsId: 'rrel_not_maximum_studied_object_class', semantic: 'role' }],
   ["немаксимальный класс исследуемых объектов'", { scsId: 'rrel_not_maximum_studied_object_class', semantic: 'role' }],
   ["исследуемое отношение'", { scsId: 'rrel_explored_relation', semantic: 'role' }],
 ]);
+
+/** Unique sorted system identifiers backed by `ostis-ai/ostis-standard`. */
+export const STANDARD_KEYNODE_SYSTEM_IDS: readonly string[] = [
+  ...new Set([...STANDARD_KEYNODE_ENTRIES.values()].map((entry) => entry.scsId)),
+].sort((a, b) => a.localeCompare(b));
 
 export function lookupStandardKeynode(
   node: Pick<ScgNode, 'scType' | 'systemIdtf' | 'mainIdtfs' | 'content'>,

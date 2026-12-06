@@ -19,21 +19,37 @@ import { ScsParseError } from './error.ts';
 import type { IrAttr, IrContour, IrRef, IrTriple, ScsIr } from './ir.ts';
 import type { Token, TokenKind } from './lexer.ts';
 import { tokenizeScs } from './lexer.ts';
-import { mapScsConnectorToPair, mapScsKeynodeToScType, SCS_NODE_TYPE_KEYNODES } from './mapping.ts';
+import {
+  isScsIdtfConst,
+  mapScsConnectorToPair,
+  mapScsKeynodeToScType,
+  SCS_DEPRECATED_KEYNODES,
+  SCS_NODE_TYPE_KEYNODES,
+  SCS_RESERVED_KEYNODES,
+} from './mapping.ts';
 
-/** Level-1 triples (`a | sc_main_arc | b`) name the connector by keynode; everything else is an arc. */
-function scsLevel1ConnectorToScType(prefix: string): number {
+/** Level-1 triples (`a | sc_main_arc | b`) name the connector by keynode + constancy of its id. */
+function scsLevel1ConnectorToScType(prefix: string, name: string | undefined, tok: Token): number {
+  const isVar = name !== undefined && !isScsIdtfConst(name);
   switch (prefix) {
     case 'sc_common_edge':
     case 'sc_edge':
     case 'sc_edge_ucommon':
-      return ScType.ConstCommonEdge.value;
+      return isVar ? ScType.VarCommonEdge.value : ScType.ConstCommonEdge.value;
     case 'sc_common_arc':
     case 'sc_arc_common':
     case 'sc_edge_dcommon':
-      return ScType.ConstCommonArc.value;
+      return isVar ? ScType.VarCommonArc.value : ScType.ConstCommonArc.value;
+    case 'sc_membership_arc':
+    case 'sc_arc_access':
+    case 'sc_edge_access':
+      return isVar ? ScType.VarMembershipArc.value : ScType.ConstMembershipArc.value;
+    case 'sc_main_arc':
+    case 'sc_arc_main':
+    case 'sc_edge_main':
+      return isVar ? ScType.VarPermPosArc.value : ScType.ConstPermPosArc.value;
     default:
-      return ScType.ConstPermPosArc.value;
+      throw new ScsParseError(`Expected level-1 connector type prefix, got "${prefix}"`, tok.line, tok.column);
   }
 }
 
@@ -68,10 +84,6 @@ export class ScsParser {
 
   parse(): ScsIr {
     while (this.peek().kind !== 'EOF') {
-      if (this.peek().kind === 'DOUBLE_SEMI') {
-        this.advance();
-        continue;
-      }
       this.parseSentence(NO_PARENT);
       this.expect('DOUBLE_SEMI', 'Expected ";;" at end of SCs sentence');
     }
@@ -176,6 +188,11 @@ export class ScsParser {
     const effectiveSrc = reversed ? rawDst : rawSrc;
     const effectiveDst = reversed ? rawSrc : rawDst;
 
+    if (effectiveSrc.kind === 'symbol' && Object.hasOwn(SCS_DEPRECATED_KEYNODES, effectiveSrc.name)) {
+      const replacement = SCS_DEPRECATED_KEYNODES[effectiveSrc.name]!;
+      this.warnings.push(`Deprecated keynode "${effectiveSrc.name}"; use "${replacement}" in OSTIS 0.10`);
+    }
+
     // Collapse pure node/link type declarations (`sc_node_class -> x;;`, `sc_link -> x;;`, `sc_link_class -> [...]`)
     if (
       attrs.length === 0 &&
@@ -258,6 +275,13 @@ export class ScsParser {
     }
     if (t.kind === 'ID_SYSTEM') {
       const prefix = this.advance();
+      if (!SCS_RESERVED_KEYNODES.has(prefix.value)) {
+        throw new ScsParseError(`Unknown level-1 type prefix "${prefix.value}"`, prefix.line, prefix.column);
+      }
+      if (Object.hasOwn(SCS_DEPRECATED_KEYNODES, prefix.value)) {
+        const replacement = SCS_DEPRECATED_KEYNODES[prefix.value]!;
+        this.warnings.push(`Deprecated keynode "${prefix.value}"; use "${replacement}" in OSTIS 0.10`);
+      }
       this.expect('HASH', `Expected '#' after level-1 type prefix "${prefix.value}"`);
       const nameTok = this.expect('ID_SYSTEM', 'Expected system identifier after "#"');
       const scTypeBits = mapScsKeynodeToScType(prefix.value);
@@ -289,18 +313,7 @@ export class ScsParser {
 
   private parseIdtfCommon(scopeIrId: string): IrRef {
     const t = this.peek();
-    if (t.kind === 'ALIAS') return this.parseAtomic(scopeIrId);
-    if (t.kind === 'ID_SYSTEM') {
-      if (this.peek(1).kind === 'HASH') {
-        const prefix = this.advance();
-        this.advance(); // '#'
-        const nameTok = this.expect('ID_SYSTEM', 'Expected identifier after "#"');
-        const scTypeBits = mapScsKeynodeToScType(prefix.value);
-        if (scTypeBits !== undefined) this.recordDeclaredType(scopeIrId, nameTok.value, scTypeBits);
-        return { kind: 'symbol', name: nameTok.value };
-      }
-      return this.parseAtomic(scopeIrId);
-    }
+    if (t.kind === 'ALIAS' || t.kind === 'ID_SYSTEM') return this.parseAtomic(scopeIrId);
     if (t.kind === 'CONTENT') {
       this.advance();
       return { kind: 'link', key: this.nextIrId('link'), data: t.value, isVar: Boolean(t.isVar) };
@@ -338,7 +351,16 @@ export class ScsParser {
     let prevArcRef: IrRef | undefined;
     let idx = 0;
     const closeKind: TokenKind = isVector ? 'GT' : 'RBRACE';
-    while (this.peek().kind !== closeKind) {
+    const closeChar = isVector ? '>' : '}';
+    if (this.peek().kind === closeKind) {
+      const bad = this.peek();
+      throw new ScsParseError(
+        `Empty "${isVector ? '<>' : '{}'}" expression is not allowed in SCs 0.10`,
+        bad.line,
+        bad.column,
+      );
+    }
+    while (true) {
       const itemAttrs = this.parseAttrList();
       const itemRef = this.parseIdtfCommon(scopeIrId);
       const arcRef = this.emitTriple(scopeIrId, setRef, '->', itemRef, itemAttrs);
@@ -354,10 +376,10 @@ export class ScsParser {
         prevArcRef = arcRef;
       }
       idx++;
-      if (this.peek().kind === 'SEMI') this.advance();
-      else break;
+      if (this.peek().kind !== 'SEMI') break;
+      this.advance();
     }
-    this.expect(closeKind, `Expected closing "${isVector ? '>' : '}'}" in set expression`);
+    this.expect(closeKind, `Expected closing "${closeChar}" in set expression`);
     return setRef;
   }
 
@@ -396,16 +418,16 @@ export class ScsParser {
 
   private parseInternalSentenceList(scopeIrId: string, source: IrRef): void {
     this.expect('INTERNAL_BEGIN', 'Expected "(*"');
+    if (this.peek().kind === 'INTERNAL_END') {
+      const endTok = this.peek();
+      throw new ScsParseError(
+        'Empty internal sentence block "(* *)" is not allowed in SCs 0.10',
+        endTok.line,
+        endTok.column,
+      );
+    }
     while (this.peek().kind !== 'INTERNAL_END' && this.peek().kind !== 'EOF') {
       this.parseInternalSentence(scopeIrId, source);
-      while (this.peek().kind === 'SEMI') {
-        this.advance();
-        if (isConnectorToken(this.peek()) || this.peek().kind === 'INTERNAL_BEGIN') {
-          this.parseInternalSentence(scopeIrId, source);
-        } else {
-          break;
-        }
-      }
       this.expect('DOUBLE_SEMI', 'Expected ";;" inside "(* ... *)" block');
     }
     this.expect('INTERNAL_END', 'Expected closing "*)"');
@@ -420,6 +442,35 @@ export class ScsParser {
     }
   }
 
+  private isContourPredicateStart(): boolean {
+    const t = this.peek();
+    if (t.kind === 'CONNECTOR' || t.kind === 'GT') return true;
+    if (t.kind !== 'LT') return false;
+    // Disambiguate vector subject `< a; b > -> c;;` from deprecated `< target;;` contour predicate.
+    let nested = 0;
+    for (let i = 1; ; i++) {
+      const cur = this.peek(i);
+      if (cur.kind === 'EOF' || (nested === 0 && (cur.kind === 'CONTOUR_END' || cur.kind === 'DOUBLE_SEMI'))) {
+        return true;
+      }
+      if (
+        cur.kind === 'LPAREN' ||
+        cur.kind === 'LBRACE' ||
+        cur.kind === 'CONTOUR_BEGIN' ||
+        cur.kind === 'INTERNAL_BEGIN'
+      ) {
+        nested++;
+      } else if (
+        nested > 0 &&
+        (cur.kind === 'RPAREN' || cur.kind === 'RBRACE' || cur.kind === 'CONTOUR_END' || cur.kind === 'INTERNAL_END')
+      ) {
+        nested--;
+      } else if (nested === 0 && cur.kind === 'GT') {
+        return false;
+      }
+    }
+  }
+
   private parseContour(parentScopeIrId: string, name?: string): IrRef {
     this.expect('CONTOUR_BEGIN', 'Expected "[*"');
     const irId = this.nextIrId('contour');
@@ -431,7 +482,7 @@ export class ScsParser {
     const contourRef: IrRef = { kind: 'contour', irId };
 
     while (this.peek().kind !== 'CONTOUR_END' && this.peek().kind !== 'EOF') {
-      if (this.peek().kind === 'CONNECTOR') {
+      if (this.isContourPredicateStart()) {
         this.parseSentenceItem(irId, contourRef);
         while (this.peek().kind === 'SEMI') {
           this.advance();
@@ -490,11 +541,14 @@ export class ScsParser {
     if (this.isLvl1TripleStart()) {
       const src = this.parseIdtfLvl1(scopeIrId);
       this.expect('PIPE');
-      const connPrefix = this.peek().kind === 'ID_SYSTEM' ? this.peek().value : 'sc_main_arc';
-      this.parseIdtfLvl1(scopeIrId);
+      const connTok = this.peek();
+      const connRef = this.parseIdtfLvl1(scopeIrId);
+      const connPrefix = connTok.kind === 'ID_SYSTEM' ? connTok.value : '';
+      const connName = connRef.kind === 'symbol' ? connRef.name : undefined;
+      const connScType = scsLevel1ConnectorToScType(connPrefix, connName, connTok);
       this.expect('PIPE');
       const dst = this.parseIdtfLvl1(scopeIrId);
-      this.emitTriple(scopeIrId, src, '->', dst, [], scsLevel1ConnectorToScType(connPrefix));
+      this.emitTriple(scopeIrId, src, '->', dst, [], connScType);
       return;
     }
 

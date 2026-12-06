@@ -12,6 +12,7 @@ sc_node ->
   time_17_00;
   date_2025_10_15;
   boeing_737_800;
+  ..airplane_ba100;
   ivan_petrov;
   point_A;
   point_B;;

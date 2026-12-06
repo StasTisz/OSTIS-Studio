@@ -136,6 +136,22 @@ export const SCS_RESERVED_KEYNODES: ReadonlySet<string> = new Set([
   'sc_node_norole_relation',
 ]);
 
+/** Deprecated 0.6 level-1 prefixes mapped to their canonical OSTIS 0.10 keynodes. */
+export const SCS_DEPRECATED_KEYNODES: Readonly<Record<string, string>> = {
+  sc_edge: 'sc_common_edge',
+  sc_edge_ucommon: 'sc_common_edge',
+  sc_arc_common: 'sc_common_arc',
+  sc_edge_dcommon: 'sc_common_arc',
+  sc_arc_main: 'sc_main_arc',
+  sc_edge_main: 'sc_main_arc',
+  sc_arc_access: 'sc_membership_arc',
+  sc_edge_access: 'sc_membership_arc',
+  sc_node_not_binary_tuple: 'sc_node_tuple',
+  sc_node_struct: 'sc_node_structure',
+  sc_node_not_relation: 'sc_node_non_role_relation',
+  sc_node_norole_relation: 'sc_node_non_role_relation',
+};
+
 /* --------------------------------------------------- lexical rules */
 
 /**
@@ -183,7 +199,7 @@ export function formatScsContent(
 ): { literal: string; warning?: string } {
   if (content.kind === 'empty') throw new Error('Cannot format empty content as sc-link');
   if (content.kind === 'url') {
-    const literal = `"${content.data.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const literal = `"${content.data.replace(/"/g, '\\"')}"`;
     return constancy === 'var'
       ? { literal, warning: 'URL sc-link literals ("...") in SCs are constant; constancy downgraded to const' }
       : { literal };
