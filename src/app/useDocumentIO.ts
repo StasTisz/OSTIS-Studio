@@ -9,9 +9,9 @@ import { createDocument } from '../core/document.ts';
 import type { ByteEncodingName } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 import { readGwf } from '../serialization/gwf/read.ts';
-import { writeGwf } from '../serialization/gwf/write.ts';
+import { writeGwfWithWarnings } from '../serialization/gwf/write.ts';
 import { readScs } from '../serialization/scs/read.ts';
-import { writeScs } from '../serialization/scs/write.ts';
+import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
 import { layoutScgDocument } from '../rendering/layout/index.ts';
 import { UTF_8 } from '../serialization/text/encoding.ts';
 import { BUILTIN_SAMPLES, fetchSampleBytes, type BuiltinSample } from './samples.ts';
@@ -49,13 +49,13 @@ function parseSample(sample: BuiltinSample, bytes: Uint8Array) {
     return { document: result.document, warnings: result.warnings, encoding: 'utf-8' as ByteEncodingName };
   }
   const result = readGwf(bytes);
-  return { document: result.document, warnings: result.warnings, encoding: result.document.encoding };
+  return { document: result.document, warnings: result.warnings, encoding: result.document.gwf?.encoding ?? 'utf-8' };
 }
 
 export function useDocumentIO(
   controller: EditorController,
   showToast: (message: string) => void,
-  mapStandardKeynodes = false,
+  mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
 ): DocumentIO {
   const initialSample = BUILTIN_SAMPLES[0];
   const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
@@ -89,7 +89,7 @@ export function useDocumentIO(
       const { document: loaded, warnings } = readGwf(bytes);
       controller.loadDocument(loaded, true);
       setDocName(fileName);
-      setSaveEncoding(loaded.encoding);
+      setSaveEncoding(loaded.gwf?.encoding ?? 'utf-8');
       showToast(warnings.length > 0 ? `Открыт ${fileName} (предупреждений: ${warnings.length})` : `Открыт ${fileName}`);
     },
     [controller, showToast],
@@ -153,8 +153,8 @@ export function useDocumentIO(
   );
 
   const newDocument = useCallback((): void => {
-    controller.loadDocument(createDocument({ version: '2.0', encoding: 'utf-8' }), false);
-    setDocName('untitled.gwf');
+    controller.loadDocument(createDocument(), false);
+    setDocName('untitled.scs');
     setSaveEncoding('utf-8');
     showToast('Создан новый документ');
   }, [controller, showToast]);
@@ -163,10 +163,14 @@ export function useDocumentIO(
 
   const saveGwf = useCallback((): void => {
     try {
-      const bytes = writeGwf(controller.getDocument(), { encoding: saveEncoding });
+      const { bytes, warnings } = writeGwfWithWarnings(controller.getDocument(), { encoding: saveEncoding });
       const outName = `${baseName()}.gwf`;
       triggerDownload(bytes, outName, 'application/xml');
-      showToast(`Сохранён ${outName} (${saveEncoding})`);
+      showToast(
+        warnings.length > 0
+          ? `Сохранён ${outName} (${saveEncoding}) · предупреждений 0.10→GWF: ${warnings.length} (без потерь используйте .scs)`
+          : `Сохранён ${outName} (${saveEncoding})`,
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка сохранения GWF');
     }

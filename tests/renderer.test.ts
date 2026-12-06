@@ -21,6 +21,8 @@ class MockCanvas2DContext implements Canvas2DContext {
   globalAlpha = 1;
 
   readonly ops: string[] = [];
+  readonly strokeAlphas: number[] = [];
+  private readonly alphaStack: number[] = [];
 
   private checkFinite(label: string, ...nums: number[]): void {
     for (const n of nums) {
@@ -29,9 +31,12 @@ class MockCanvas2DContext implements Canvas2DContext {
   }
 
   save(): void {
+    this.alphaStack.push(this.globalAlpha);
     this.ops.push('save');
   }
   restore(): void {
+    const prev = this.alphaStack.pop();
+    if (prev !== undefined) this.globalAlpha = prev;
     this.ops.push('restore');
   }
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void {
@@ -80,6 +85,7 @@ class MockCanvas2DContext implements Canvas2DContext {
     this.ops.push('clip');
   }
   stroke(): void {
+    this.strokeAlphas.push(this.globalAlpha);
     this.ops.push('stroke');
   }
   fill(): void {
@@ -263,4 +269,23 @@ test('renderScene renders url and sc_link_class cards cleanly in light & dark th
     assert.ok(ctx.ops.includes('fillText:https://ostis.net'));
     assert.ok(ctx.ops.includes('fillText:Link class'));
   }
+});
+
+test('renderScene dims inner mark opacity for prefix-inferred inferredScType nodes vs explicit scType', () => {
+  const renderAlphas = (inferredScType?: number): number[] => {
+    const doc = createDocument();
+    createNode(doc, {
+      scType: inferredScType !== undefined ? ScType.ConstNode.value : ScType.ConstNodeNonRole.value,
+      ...(inferredScType !== undefined ? { inferredScType } : {}),
+      pos: { x: 100, y: 100 },
+    });
+    const ctx = new MockCanvas2DContext();
+    renderScene(ctx, doc, buildSceneGeometry(doc), createViewport(), { width: 300, height: 200, pixelRatio: 1 });
+    return ctx.strokeAlphas;
+  };
+
+  const explicitAlphas = renderAlphas(undefined);
+  const inferredAlphas = renderAlphas(ScType.ConstNodeNonRole.value);
+  assert.ok(explicitAlphas.every((alpha) => alpha === 1));
+  assert.ok(inferredAlphas.some((alpha) => alpha < 0.5));
 });

@@ -6,7 +6,7 @@
  */
 
 import { ScType, decomposeNodeScType, type ScNodeSemantic } from '../../core/types.ts';
-import type { ScgDocument, ScgNode } from '../../core/model.ts';
+import { isLegacyTemporalFuzzyPair, type ScgDocument, type ScgNode } from '../../core/model.ts';
 
 interface StandardKeynodeEntry {
   readonly scsId: string;
@@ -133,7 +133,7 @@ export function collectDrawnMainIdtfs(
   const langByLinkId = new Map<string, string>();
 
   for (const el of doc.elements.values()) {
-    if (el.kind !== 'pair' || el.scType !== ScType.ConstPermPosArc.value || el.legacyTemporalFuzzy) continue;
+    if (el.kind !== 'pair' || el.scType !== ScType.ConstPermPosArc.value || isLegacyTemporalFuzzyPair(el)) continue;
     const srcNode = resolveEndpointNode(doc, el.beginId);
     if (srcNode === undefined) continue;
     const srcKey = srcNode.systemIdtf !== '' ? srcNode.systemIdtf : mappedKeynodes.get(srcNode.id);

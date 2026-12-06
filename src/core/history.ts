@@ -39,14 +39,12 @@ export function cloneElement<T extends ScgElement>(element: T): T {
         ...(element.visualAliasOfId !== undefined ? { visualAliasOfId: element.visualAliasOfId } : {}),
         pos: { ...element.pos },
         content: { ...element.content },
-        idtfPos: element.idtfPos,
       } as T;
     case 'pair':
       return {
         ...base,
         kind: 'pair',
         scType: element.scType,
-        ...(element.legacyTemporalFuzzy ? { legacyTemporalFuzzy: true } : {}),
         beginId: element.beginId,
         endId: element.endId,
         beginDot: element.beginDot,

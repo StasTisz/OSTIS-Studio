@@ -67,3 +67,9 @@ export const CONTENT_ATTRS: ReadonlySet<string> = new Set(['type', 'mime_type', 
 
 /** Key prefix under which unknown `<content>` attributes are kept in `ScgObject.extra`. */
 export const CONTENT_EXTRA_PREFIX = 'content/';
+
+/** Key prefix for non-core GWF metadata preserved in `extra` for lossless GWF round-trips. */
+export const GWF_EXTRA_PREFIX = 'gwf:';
+
+/** Key in `ScgNode.extra` storing non-zero KBE `idtf_pos` enum values. */
+export const GWF_IDTF_POS_KEY = 'gwf:idtf_pos';

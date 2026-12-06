@@ -6,7 +6,14 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import { topoSort } from '../../core/graph.ts';
-import type { ScgContour, ScgDocument, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
+import {
+  isLegacyTemporalFuzzyPair,
+  type ScgContour,
+  type ScgDocument,
+  type ScgElement,
+  type ScgNode,
+  type ScgPair,
+} from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, mapNodeToScs, mapPairToScs, SCS_RESERVED_KEYNODES } from './mapping.ts';
 import { collectDrawnMainIdtfs, collectMappedStandardKeynodes } from './standardKeynodes.ts';
@@ -540,7 +547,7 @@ function resolvePairs(
       warnings.push(`Pair "${element.id}": unresolved begin/end "${missing}", skipped`);
       continue;
     }
-    const mapped = mapPairToScs(element.scType, element.legacyTemporalFuzzy);
+    const mapped = mapPairToScs(element.scType, isLegacyTemporalFuzzyPair(element));
     if (mapped.warning !== undefined) warnings.push(`Pair "${element.id}": ${mapped.warning}`);
     const mainIdtfs = collectElementMainIdtfs(element, `Pair "${element.id}"`, warnings);
     if (element.systemIdtf !== '' && !mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
@@ -604,7 +611,7 @@ function resolvePairs(
     const isAttrArc =
       (attrPair.element.scType === ScType.ConstPermPosArc.value ||
         attrPair.element.scType === ScType.VarPermPosArc.value) &&
-      !attrPair.element.legacyTemporalFuzzy;
+      !isLegacyTemporalFuzzyPair(attrPair.element);
     if (!isAttrArc) continue;
     if ((incomingRefCount.get(attrPair.element.id) ?? 0) !== 0) continue;
     if (attrPair.mainIdtfs.length > 0) continue;

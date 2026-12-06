@@ -30,7 +30,7 @@ import {
   validateDocument,
 } from '../src/core/document.ts';
 import { CommandHistory, cloneElement } from '../src/core/history.ts';
-import type { ScgDocument, ScgElement } from '../src/core/model.ts';
+import { GWF_LEGACY_TYPE_KEY, type GwfDocumentMeta, type ScgDocument, type ScgElement } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 
 const SQUARE = [
@@ -40,10 +40,9 @@ const SQUARE = [
   { x: 0, y: 100 },
 ];
 
-function snapshotDoc(doc: ScgDocument): { version: string; encoding: string; elements: [string, ScgElement][] } {
+function snapshotDoc(doc: ScgDocument): { gwf: GwfDocumentMeta | undefined; elements: [string, ScgElement][] } {
   return {
-    version: doc.version,
-    encoding: doc.encoding,
+    gwf: doc.gwf !== undefined ? { ...doc.gwf } : undefined,
     elements: [...doc.elements.entries()]
       .sort(([idA], [idB]) => idA.localeCompare(idB))
       .map(([id, el]) => [id, cloneElement(el)]),
@@ -405,4 +404,46 @@ test('SetSystemIdtfCommand, SetMainIdtfCommand, and SetContentCommand coalesce t
   assert.equal(history.undoCount, 4);
   history.undo();
   assert.equal(n.content.kind, 'empty');
+});
+
+test('SetNodeTypeCommand clears inferredScType and SetPairTypeCommand clears legacy GWF metadata with clean undo/redo', () => {
+  const doc = createDocument();
+  const n1 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    inferredScType: ScType.ConstNodeNonRole.value,
+    systemIdtf: 'nrel_custom',
+  });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'target' });
+  const pair = createPair(doc, {
+    scType: ScType.ConstFuzArc.value,
+    beginId: n1.id,
+    endId: n2.id,
+    extra: { [GWF_LEGACY_TYPE_KEY]: 'arc/const/fuz/temp' },
+  });
+
+  const history = new CommandHistory(doc);
+
+  history.execute(new SetNodeTypeCommand(n1.id, ScType.ConstNodeNonRole.value));
+  assert.equal(n1.scType, ScType.ConstNodeNonRole.value);
+  assert.equal(n1.inferredScType, undefined);
+
+  history.undo();
+  assert.equal(n1.scType, ScType.ConstNode.value);
+  assert.equal(n1.inferredScType, ScType.ConstNodeNonRole.value);
+
+  history.redo();
+  assert.equal(n1.scType, ScType.ConstNodeNonRole.value);
+  assert.equal(n1.inferredScType, undefined);
+
+  history.execute(new SetPairTypeCommand(pair.id, ScType.ConstPermPosArc.value));
+  assert.equal(pair.scType, ScType.ConstPermPosArc.value);
+  assert.equal(pair.extra, undefined);
+
+  history.undo();
+  assert.equal(pair.scType, ScType.ConstFuzArc.value);
+  assert.equal(pair.extra?.[GWF_LEGACY_TYPE_KEY], 'arc/const/fuz/temp');
+
+  history.redo();
+  assert.equal(pair.scType, ScType.ConstPermPosArc.value);
+  assert.equal(pair.extra, undefined);
 });

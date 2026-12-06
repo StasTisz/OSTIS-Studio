@@ -10,6 +10,7 @@ import { getDisplayIdtf } from '../core/model.ts';
 import { EditorController } from '../input/controller.ts';
 import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
+import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { InspectorPanel, type RightPanelTab } from './InspectorPanel.tsx';
 import { QuickIdtf, type QuickIdtfState } from './QuickIdtf.tsx';
 import { ScgCanvas } from './ScgCanvas.tsx';
@@ -28,7 +29,7 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState<number>(340);
   const [toast, setToast] = useState<string | null>(null);
   const [quickIdtf, setQuickIdtf] = useState<QuickIdtfState | null>(null);
-  const [mapStandardKeynodes, setMapStandardKeynodes] = useState(true);
+  const [mapStandardKeynodes, setMapStandardKeynodes] = useState(DEFAULT_MAP_STANDARD_KEYNODES);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );

@@ -17,6 +17,9 @@ import {
   type ResolvedPairAttr,
 } from './resolve.ts';
 
+/** Default setting for substituting standard OSTIS keynodes on SCs export (false keeps exact systemIds). */
+export const DEFAULT_MAP_STANDARD_KEYNODES = false;
+
 export interface ScsWriteOptions {
   /** Emit `=> nrel_main_idtf: [...];;` for elements carrying `mainIdtfs` or fallback identifiers. Default: true. */
   emitMainIdtf?: boolean;
@@ -38,7 +41,7 @@ interface PredicateEntry {
 
 export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWriteResult {
   const emitMainIdtf = options.emitMainIdtf ?? true;
-  const mapStandardKeynodes = options.mapStandardKeynodes ?? false;
+  const mapStandardKeynodes = options.mapStandardKeynodes ?? DEFAULT_MAP_STANDARD_KEYNODES;
   const indent = options.indent ?? '  ';
   const resolved = resolveDocumentForScs(doc, { mapStandardKeynodes });
   const warnings = [...resolved.warnings];

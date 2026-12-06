@@ -87,6 +87,9 @@ export function isMembershipArcScType(bits: number): boolean {
   return ScType.from(bits).isMembershipArc();
 }
 
+/** Canonical OSTIS 0.10 type of a semantic contour (`sc_node_structure`). */
+export const CONTOUR_SC_TYPE = ScType.ConstNodeStructure.value;
+
 /**
  * Synchronizes the `SC_TYPE_NODE_LINK` bit (`0x2`) with content presence.
  * In `sc-machine` 0.10, `sc-link` is only compatible with `general` or `class` (`sc_link_class`).

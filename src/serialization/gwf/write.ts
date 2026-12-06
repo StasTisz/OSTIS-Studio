@@ -1,5 +1,6 @@
 import {
   getDisplayIdtf,
+  isLegacyTemporalFuzzyPair,
   type ScgDocument,
   type ScgElement,
   type Point,
@@ -14,7 +15,7 @@ import {
 import { isGwfArcScType, scTypeToGwfNodeType, scTypeToGwfPairType } from './types.ts';
 import { byteEncoding, type ByteEncoding } from '../text/encoding.ts';
 import { XmlWriter } from '../xml/xml.ts';
-import { CONTENT_EXTRA_PREFIX, CONTENT_GWF_BY_KIND } from './format.ts';
+import { CONTENT_EXTRA_PREFIX, CONTENT_GWF_BY_KIND, GWF_EXTRA_PREFIX, GWF_IDTF_POS_KEY } from './format.ts';
 import { GwfError } from './read.ts';
 
 export interface GwfWriteOptions {
@@ -45,9 +46,10 @@ export function writeGwf(document: ScgDocument, options: GwfWriteOptions = {}): 
  * OSTIS 0.10 types that legacy GWF 1.6/2.0 cannot represent directly.
  */
 export function writeGwfWithWarnings(document: ScgDocument, options: GwfWriteOptions = {}): GwfWriteResult {
-  const encoding = byteEncoding(options.encoding ?? document.encoding);
+  const encoding = byteEncoding(options.encoding ?? document.gwf?.encoding ?? 'utf-8');
   const warnings: string[] = [];
-  const bytes = encoding.encode(gwfToXml(document, options.version ?? document.version, encoding, warnings));
+  const version = options.version ?? document.gwf?.version ?? '2.0';
+  const bytes = encoding.encode(gwfToXml(document, version, encoding, warnings));
   return { bytes, warnings };
 }
 
@@ -117,7 +119,7 @@ function extraAttrs(extra: Record<string, string> | undefined, prefix = ''): Att
   const attrs: Attrs = [];
   for (const [name, value] of Object.entries(extra)) {
     if (prefix === '') {
-      if (!name.startsWith(CONTENT_EXTRA_PREFIX)) attrs.push([name, value]);
+      if (!name.startsWith(CONTENT_EXTRA_PREFIX) && !name.startsWith(GWF_EXTRA_PREFIX)) attrs.push([name, value]);
     } else if (name.startsWith(prefix)) {
       attrs.push([name.slice(prefix.length), value]);
     }
@@ -194,7 +196,7 @@ function writeNode(
     ['x', num(node.pos.x, node)],
     ['y', num(node.pos.y, node)],
     ['haveBus', busOwners.has(node.id) ? 'true' : 'false'],
-    ['idtf_pos', String(node.idtfPos)],
+    ['idtf_pos', node.extra?.[GWF_IDTF_POS_KEY] ?? '0'],
   ];
   if (version === '1.6') attrs.push(['show_content', node.content.visible ? 'true' : 'false']);
   attrs.push(...extraAttrs(node.extra));
@@ -234,7 +236,7 @@ function writePair(writer: XmlWriter, document: ScgDocument, pair: ScgPair, warn
   const begin = anchorOf(document, pair.beginId);
   const end = anchorOf(document, pair.endId);
   const tag = isGwfArcScType(pair.scType) ? 'arc' : 'pair';
-  const mapped = scTypeToGwfPairType(pair.scType, pair.legacyTemporalFuzzy);
+  const mapped = scTypeToGwfPairType(pair.scType, isLegacyTemporalFuzzyPair(pair));
   if (mapped.warning !== undefined && warnings !== undefined) {
     warnings.push(`Pair "${pair.id}": ${mapped.warning}`);
   }

@@ -45,7 +45,6 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
         scType,
         pos: { x: baseWidth / 2, y: baseHeight / 2 },
         content: { kind: 'empty', mimeType: '', fileName: '', visible: false, data: '' },
-        idtfPos: 0,
       };
       drawNode(ctx, dummyNode, undefined, theme);
     } else {
