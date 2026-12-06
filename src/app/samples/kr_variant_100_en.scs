@@ -88,6 +88,7 @@ concept_airplane -> ..airplane_ba100;;
 concept_man -> ivan_petrov;;
 
 minsk_2_airport => nrel_main_idtf: [Minsk-2] (* <- lang_en;; *);;
+moscow_airport => nrel_main_idtf: [Moscow airport] (* <- lang_en;; *);;
 minsk_city => nrel_main_idtf: [Minsk] (* <- lang_en;; *);;
 moscow_city => nrel_main_idtf: [Moscow] (* <- lang_en;; *);;
 time_14_30 => nrel_main_idtf: [14:30];;

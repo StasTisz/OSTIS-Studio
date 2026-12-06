@@ -63,6 +63,7 @@ export function computeScgLayout(doc: ScgDocument, options: LayoutOptions = {}):
       scopeNodes,
       satellites.satelliteNodeIds,
       satellites.linkTagsByLinkId,
+      satellites.edgeSatellitesByPair,
     );
     const components = splitIntoComponents(ctx, graph);
 

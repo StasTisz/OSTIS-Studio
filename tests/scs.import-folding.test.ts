@@ -55,13 +55,22 @@ test('attachHubBuses creates ScgBus trunks for high fan-out hubs and round-trips
   assert.equal(byKind(kbNoBus.document, 'bus').length, 0, 'hubBusThreshold: 0 disables hub buses');
 
   assert.ok(
-    buses.some((b) => kbDefault.document.elements.get(b.ownerId)?.systemIdtf === 'concept_threat'),
-    'concept_threat hub must receive an ScgBus',
+    buses.some(
+      (b) => kbDefault.document.elements.get(b.ownerId)?.systemIdtf === 'subject_domain_of_information_security',
+    ),
+    'subject_domain_of_information_security hub in structural_specification must receive an ScgBus',
   );
 
   const krDoc = readScs(readSampleText('kr_variant_100.scs')).document;
-  const flightNode = byKind(krDoc, 'node').find((n) => n.systemIdtf === 'nrel_flight');
-  assert.ok(flightNode !== undefined && byKind(krDoc, 'bus').some((b) => b.ownerId === flightNode.id));
+  const krBuses = byKind(krDoc, 'bus');
+  const flightNode = byKind(krDoc, 'node').find(
+    (n) => n.systemIdtf === 'nrel_flight' && n.visualAliasOfId === undefined,
+  );
+  const airplaneNode = byKind(krDoc, 'node').find(
+    (n) => n.systemIdtf === 'concept_airplane' && n.visualAliasOfId === undefined,
+  );
+  assert.ok(flightNode !== undefined && krBuses.some((b) => b.ownerId === flightNode.id));
+  assert.ok(airplaneNode !== undefined && krBuses.some((b) => b.ownerId === airplaneNode.id));
 
   const exported = writeScs(kbDefault.document);
   assert.deepEqual(exported.warnings, []);

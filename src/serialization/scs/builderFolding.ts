@@ -1,15 +1,15 @@
 /*
  * Semantic import optimizations for `IrDocumentBuilder`:
  * 1. `analyzeFoldableMainIdtfs` folds clean single-tagged `X => nrel_main_idtf: [Text] (* <- lang_*;; *);;`
- *    sentences directly into `element.mainIdtfs[lang]`, removing 4-5 helper elements per label
- *    without losing any non-trivial statements (untagged links, collisions, meta-arcs on links/pairs).
- * 2. `attachHubBuses` creates vertical `ScgBus` trunks for high fan-out nodes (`outDegree >= threshold`)
- *    so radial edges spread along a bus instead of piling up on a single node border.
+ *    sentences directly into `element.mainIdtfs[lang]`, removing 4-5 helper elements per label.
+ * 2. `attachHubBuses` creates vertical `ScgBus` trunks for high fan-out hubs and structured definition
+ *    hubs so radial branches comb cleanly off a vertical bus.
  */
 
 import { createBus } from '../../core/document.ts';
 import type { ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
+import { isClassifierNode } from './builderAliasing.ts';
 import type { IrTriple, ScsIr } from './ir.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf } from './mapping.ts';
 
@@ -135,31 +135,41 @@ export function analyzeFoldableMainIdtfs(ir: ScsIr): MainIdtfFoldPlan {
   return { foldedMainTriples, foldedTagTripleIds, foldedServiceNames };
 }
 
-/** Attaches an `ScgBus` to non-link nodes with at least `threshold` outgoing same-scope primary pairs. */
+/**
+ * Attaches an `ScgBus` to non-link hubs with >= `threshold` outgoing same-scope pairs, or to
+ * named classifier definition hubs (`>= 4` attributed outgoing + `>= 5` total incident pairs).
+ */
 export function attachHubBuses(doc: ScgDocument, threshold: number): number {
   if (threshold <= 0) return 0;
 
   const existingBusOwners = new Set<string>();
   const outgoingByNode = new Map<string, ScgPair[]>();
+  const incomingCountByNode = new Map<string, number>();
+  const attributedPairIds = new Set<string>();
   const nodes: ScgNode[] = [];
 
   for (const el of doc.elements.values()) {
     if (el.kind === 'bus') existingBusOwners.add(el.ownerId);
     else if (el.kind === 'node') nodes.push(el);
+    else if (el.kind === 'pair' && doc.elements.get(el.endId)?.kind === 'pair') {
+      attributedPairIds.add(el.endId);
+    }
   }
 
   for (const el of doc.elements.values()) {
     if (el.kind !== 'pair') continue;
     if (el.endId === el.beginId) continue;
     const beginEl = doc.elements.get(el.beginId);
-    if (beginEl?.kind !== 'node' || beginEl.parentId !== el.parentId) continue;
-    if (doc.elements.get(el.endId)?.kind === 'pair') continue;
+    const endEl = doc.elements.get(el.endId);
+    if (beginEl?.kind !== 'node' || endEl?.kind !== 'node') continue;
+    if (beginEl.parentId !== el.parentId || endEl.parentId !== el.parentId) continue;
     let list = outgoingByNode.get(beginEl.id);
     if (list === undefined) {
       list = [];
       outgoingByNode.set(beginEl.id, list);
     }
     list.push(el);
+    incomingCountByNode.set(endEl.id, (incomingCountByNode.get(endEl.id) ?? 0) + 1);
   }
 
   let created = 0;
@@ -167,7 +177,17 @@ export function attachHubBuses(doc: ScgDocument, threshold: number): number {
     if (node.content.kind !== 'empty' || node.visualAliasOfId !== undefined) continue;
     if (existingBusOwners.has(node.id)) continue;
     const outgoing = outgoingByNode.get(node.id);
-    if (outgoing === undefined || outgoing.length < threshold) continue;
+    if (outgoing === undefined) continue;
+
+    const incoming = incomingCountByNode.get(node.id) ?? 0;
+    const attributedOut = outgoing.filter((p) => attributedPairIds.has(p.id)).length;
+    const isDefinitionHub =
+      threshold <= DEFAULT_HUB_BUS_THRESHOLD &&
+      isClassifierNode(node) &&
+      outgoing.length >= 4 &&
+      outgoing.length + incoming >= 5 &&
+      attributedOut >= 4;
+    if (outgoing.length < threshold && !isDefinitionHub) continue;
 
     const busLength = Math.max(120, outgoing.length * 28);
     const bus = createBus(doc, {

@@ -6,7 +6,6 @@
  */
 
 import { NO_PARENT } from '../../core/document.ts';
-import { getDisplayIdtf } from '../../core/model.ts';
 import { nodeExtent, translateSubtree } from './context.ts';
 import type { LaidOutComponent, LayoutContext } from './types.ts';
 
@@ -157,7 +156,7 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
     const el = ctx.doc.elements.get(id);
     if (el?.kind === 'node') {
       const p = ctx.positions.nodePositions.get(id) ?? el.pos;
-      const ext = nodeExtent(el);
+      const ext = nodeExtent(el, ctx.resolveLabel);
       minX = Math.min(minX, p.x - ext.left);
       maxX = Math.max(maxX, p.x + ext.right);
       minY = Math.min(minY, p.y - ext.top);
@@ -200,7 +199,7 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
     maxY = DEFAULT_CONTOUR_BOX.height;
   } else {
     // Extra headroom for the contour's own identifier label.
-    const topPad = getDisplayIdtf(contour).length > 0 ? ctx.options.contourPadding + 16 : ctx.options.contourPadding;
+    const topPad = ctx.resolveLabel(contour).length > 0 ? ctx.options.contourPadding + 16 : ctx.options.contourPadding;
     minX -= ctx.options.contourPadding;
     maxX += ctx.options.contourPadding;
     minY -= topPad;

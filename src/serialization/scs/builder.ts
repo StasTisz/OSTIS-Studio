@@ -8,6 +8,7 @@
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
 import { SC_TYPE_NODE, ScType, isMembershipArcScType } from '../../core/types.ts';
+import { splitSemanticHubAliases } from './builderAliasing.ts';
 import {
   DEFAULT_HUB_BUS_THRESHOLD,
   EMPTY_MAIN_IDTF_FOLD_PLAN,
@@ -119,6 +120,9 @@ class IrDocumentBuilder {
 
     this.ensureDeclaredNodes();
     this.ensureStandaloneLinks();
+    if (this.cloneHighDegreeAttrs) {
+      splitSemanticHubAliases(this.doc);
+    }
     attachHubBuses(this.doc, this.hubBusThreshold);
 
     if (pending.length > 0) {

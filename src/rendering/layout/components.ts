@@ -3,7 +3,7 @@
  * perimeter arcs, parallel-edge fans, self-loops), 2D satellite placement, and component bounds.
  */
 
-import type { Point } from '../../core/model.ts';
+import type { Point, ScgNode } from '../../core/model.ts';
 import { estimateLinkBox } from '../geometry.ts';
 import { computeGroupBounds, placeAndResolveSatellites, type SatelliteTarget } from './bounds.ts';
 import { routeComponentBuses, type BusAttachment } from './buses.ts';
@@ -295,6 +295,8 @@ export function layoutComponent(
     pairIds,
   );
 
+  const extentOf = (n: ScgNode): ExtentBox => nodeExtent(n, ctx.resolveLabel);
+
   if (satelliteTargets.length > 0) {
     placeAndResolveSatellites(
       satelliteTargets,
@@ -304,7 +306,7 @@ export function layoutComponent(
       nodePositions,
       ctx.positions.pairShapes,
       ctx.contourBoxes,
-      nodeExtent,
+      extentOf,
     );
   }
 
@@ -318,7 +320,7 @@ export function layoutComponent(
     ctx.positions.pairShapes,
     ctx.positions.busPoints,
     ctx.contourBoxes,
-    nodeExtent,
+    extentOf,
   );
   return { itemIds: comp, allNodeIds, pairIds, busIds: routedBuses.busIds, bbox };
 }
