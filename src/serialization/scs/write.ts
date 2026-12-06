@@ -7,15 +7,21 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgDocument } from '../../core/model.ts';
-import { humanizeResolvedScs, type InlineTarget, type VirtualEdge } from './humanize.ts';
-import { escapeScsContent, formatScsContent } from './mapping.ts';
+import { humanizeResolvedScs, type VirtualEdge } from './humanize.ts';
+import { resolveDocumentForScs, type ResolvedPair } from './resolve.ts';
 import {
-  resolveDocumentForScs,
-  type ResolvedMainIdtf,
-  type ResolvedNode,
-  type ResolvedPair,
-  type ResolvedPairAttr,
-} from './resolve.ts';
+  buildMainIdtfPredicates,
+  collectParticipatingNodes,
+  collectPreEmittedMainIdtfs,
+  edgeDependsOnPairAlias,
+  edgeToPredicate,
+  emitSubjectStatement,
+  formatAttrSuffix,
+  formatLinkContent,
+  mainIdtfKey,
+  type PredicateEntry,
+  type ScsFormatContext,
+} from './writeFormat.ts';
 
 /** Default setting for substituting standard OSTIS keynodes on SCs export (false keeps exact systemIds). */
 export const DEFAULT_MAP_STANDARD_KEYNODES = false;
@@ -34,11 +40,6 @@ export interface ScsWriteResult {
   warnings: string[];
 }
 
-interface PredicateEntry {
-  readonly header: string;
-  readonly renderTarget: (targetPad: string) => string;
-}
-
 export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWriteResult {
   const emitMainIdtf = options.emitMainIdtf ?? true;
   const mapStandardKeynodes = options.mapStandardKeynodes ?? DEFAULT_MAP_STANDARD_KEYNODES;
@@ -47,55 +48,7 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
   const warnings = [...resolved.warnings];
   const humanized = humanizeResolvedScs(resolved);
 
-  // Collect all node ids actively mentioned anywhere in non-consumed pairs or inlined trees.
-  const participatingNodesGlobal = new Set<string>();
-  const participatingNodesInScope = new Map<string, Set<string>>();
-  const markScopeNode = (scopeId: string, nodeId: string): void => {
-    if (!resolved.nodes.has(nodeId)) return;
-    participatingNodesGlobal.add(nodeId);
-    let set = participatingNodesInScope.get(scopeId);
-    if (set === undefined) {
-      set = new Set();
-      participatingNodesInScope.set(scopeId, set);
-    }
-    set.add(nodeId);
-  };
-
-  const collectInlineParticipants = (scopeId: string, inline: InlineTarget | undefined): void => {
-    if (inline === undefined) return;
-    if (inline.kind === 'link') {
-      for (const tagId of inline.tagNodeIds) markScopeNode(scopeId, tagId);
-    } else if (inline.kind === 'set') {
-      for (const m of inline.members) {
-        for (const attr of m.attrs) markScopeNode(scopeId, attr.attrNodeId);
-        markScopeNode(scopeId, m.targetId);
-        collectInlineParticipants(scopeId, m.inlineTarget);
-      }
-    } else {
-      if (inline.named) markScopeNode(scopeId, inline.nodeId);
-      for (const p of inline.predicates) {
-        for (const attr of p.attrs) markScopeNode(scopeId, attr.attrNodeId);
-        markScopeNode(scopeId, p.endId);
-        collectInlineParticipants(scopeId, p.inlineTarget);
-      }
-    }
-  };
-
-  for (const pair of resolved.pairs.values()) {
-    if (pair.alias !== undefined) {
-      markScopeNode(pair.scopeId, pair.beginTargetId);
-      markScopeNode(pair.scopeId, pair.endTargetId);
-      for (const attr of pair.attrs) markScopeNode(pair.scopeId, attr.attrNodeId);
-      continue;
-    }
-    if (humanized.consumedPairIds.has(pair.element.id)) continue;
-    const vEdge = humanized.edgesByPairId.get(pair.element.id);
-    if (vEdge === undefined) continue;
-    markScopeNode(vEdge.scopeId, vEdge.beginId);
-    markScopeNode(vEdge.scopeId, vEdge.endId);
-    for (const attr of vEdge.attrs) markScopeNode(vEdge.scopeId, attr.attrNodeId);
-    collectInlineParticipants(vEdge.scopeId, vEdge.inlineTarget);
-  }
+  const { participatingNodesGlobal, participatingNodesInScope } = collectParticipatingNodes(resolved, humanized);
 
   const refOf = (targetId: string): string => {
     const node = resolved.nodes.get(targetId);
@@ -107,217 +60,23 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
     throw new Error(`SCs writer: element "${targetId}" cannot be referenced`);
   };
 
-  // Global type deduplication + explicit `nrel_main_idtf` pre-scan (before consumed tag arcs disappear).
   const emittedTypeDecl = new Set<string>();
-  const emittedMainIdtf = new Set<string>();
-  const emittedLinkIds = new Set<string>();
-  const mainIdtfKey = (scopeId: string, scsId: string, text: string, lang = ''): string =>
-    `${scopeId}\0${scsId}\0${text}\0${lang}`;
-
-  const hasConstMainIdtfAttr = (pair: ResolvedPair): boolean => {
-    if (pair.attrs.some((a) => !a.isVar && resolved.nodes.get(a.attrNodeId)?.scsId === 'nrel_main_idtf')) {
-      return true;
-    }
-    for (const other of resolved.pairs.values()) {
-      if (
-        other.endTargetId === pair.element.id &&
-        other.connector === '->' &&
-        resolved.nodes.get(other.beginTargetId)?.scsId === 'nrel_main_idtf'
-      ) {
-        return true;
-      }
-    }
-    return false;
+  const ctx: ScsFormatContext = {
+    resolved,
+    indent,
+    warnings,
+    emittedMainIdtf: collectPreEmittedMainIdtfs(resolved, refOf),
+    emittedLinkIds: new Set<string>(),
+    refOf,
   };
-
-  for (const p of resolved.pairs.values()) {
-    if (p.connector !== '=>' || !hasConstMainIdtfAttr(p)) continue;
-    const endNode = resolved.nodes.get(p.endTargetId);
-    if (endNode === undefined || !endNode.isLink) continue;
-    const targetScsId = refOf(p.beginTargetId);
-    const text = endNode.element.content.data;
-    emittedMainIdtf.add(mainIdtfKey(p.scopeId, targetScsId, text));
-    for (const langArc of resolved.pairs.values()) {
-      if (
-        langArc.scopeId === p.scopeId &&
-        langArc.endTargetId === endNode.element.id &&
-        langArc.connector === '->' &&
-        langArc.attrs.length === 0
-      ) {
-        const langNode = resolved.nodes.get(langArc.beginTargetId);
-        if (langNode !== undefined) {
-          emittedMainIdtf.add(mainIdtfKey(p.scopeId, targetScsId, text, langNode.scsId));
-        }
-      }
-    }
-  }
-
-  const formatAttrSuffix = (attrs: readonly ResolvedPairAttr[]): string => {
-    if (attrs.length === 0) return '';
-    return ' ' + attrs.map((a) => `${refOf(a.attrNodeId)}${a.isVar ? '::' : ':'}`).join(' ');
-  };
-
-  const formatLinkContent = (node: ResolvedNode): string => {
-    const { literal, warning } = formatScsContent(node.element.content, node.constancy);
-    if (warning !== undefined && !emittedLinkIds.has(node.element.id)) {
-      emittedLinkIds.add(node.element.id);
-      warnings.push(warning);
-    }
-    return literal;
-  };
-
-  const renderInline = (inline: InlineTarget, targetPad: string): string => {
-    if (inline.kind === 'link') {
-      const linkNode = resolved.nodes.get(inline.nodeId)!;
-      const literal = formatLinkContent(linkNode);
-      if (inline.tagNodeIds.length === 0) return literal;
-      const tags = inline.tagNodeIds.map((id) => `<- ${refOf(id)};;`).join(' ');
-      return `${literal} (* ${tags} *)`;
-    }
-    if (inline.kind === 'set') {
-      const memberLines = inline.members.map((m, idx) => {
-        const attrPart =
-          m.attrs.length > 0 ? m.attrs.map((a) => `${refOf(a.attrNodeId)}${a.isVar ? '::' : ':'} `).join('') : '';
-        const val =
-          m.inlineTarget !== undefined ? renderInline(m.inlineTarget, `${targetPad}${indent}`) : refOf(m.targetId);
-        const sep = idx < inline.members.length - 1 ? ';' : '';
-        return `${targetPad}${indent}${attrPart}${val}${sep}`;
-      });
-      return `{\n${memberLines.join('\n')}\n${targetPad}}`;
-    }
-    const innerPad = `${targetPad}${indent}`;
-    const preds = inline.predicates.map(edgeToPredicate);
-    const bodyLines = formatPredicatesBody(preds, innerPad);
-    const prefix = inline.named ? refOf(inline.nodeId) : '...';
-    return `${prefix}\n${targetPad}(*\n${bodyLines.join('\n')}\n${targetPad}*)`;
-  };
-
-  const edgeToPredicate = (edge: VirtualEdge): PredicateEntry => ({
-    header: `${edge.connector}${formatAttrSuffix(edge.attrs)}`,
-    renderTarget: (targetPad: string) =>
-      edge.inlineTarget !== undefined ? renderInline(edge.inlineTarget, targetPad) : refOf(edge.endId),
-  });
-
-  /** Canonical header priority: node keynode (`<- sc_*`), then `=> nrel_main_idtf:`, `=> nrel_idtf:`, then others. */
-  const headerPriority = (header: string): number => {
-    if (header === '<-') return 0;
-    if (header === '=> nrel_main_idtf:') return 1;
-    if (header === '=> nrel_idtf:') return 2;
-    return 3;
-  };
-
-  /** Groups predicates with the same header into `;`-separated target lists, prioritizing keynode & idtfs. */
-  const groupPredicatesByHeader = (
-    predicates: readonly PredicateEntry[],
-  ): { header: string; renderers: ((targetPad: string) => string)[] }[] => {
-    const groups: { header: string; renderers: ((targetPad: string) => string)[] }[] = [];
-    const indexByHeader = new Map<string, number>();
-    for (const pred of predicates) {
-      let idx = indexByHeader.get(pred.header);
-      if (idx === undefined) {
-        idx = groups.length;
-        indexByHeader.set(pred.header, idx);
-        groups.push({ header: pred.header, renderers: [] });
-      }
-      groups[idx]!.renderers.push(pred.renderTarget);
-    }
-    return groups.sort((a, b) => headerPriority(a.header) - headerPriority(b.header));
-  };
-
-  /** Formats predicates inside `(* ... *)` (ending in `;;` at `pad`). */
-  const formatPredicatesBody = (predicates: readonly PredicateEntry[], pad: string): string[] => {
-    const groups = groupPredicatesByHeader(predicates);
-    const out: string[] = [];
-    for (const group of groups) {
-      if (group.renderers.length === 1) {
-        out.push(`${pad}${group.header} ${group.renderers[0]!(pad)};;`);
-      } else {
-        out.push(`${pad}${group.header}`);
-        for (let i = 0; i < group.renderers.length; i++) {
-          const term = i === group.renderers.length - 1 ? ';;' : ';';
-          out.push(`${pad}${indent}${group.renderers[i]!(`${pad}${indent}`)}${term}`);
-        }
-      }
-    }
-    return out;
-  };
-
-  const emitSubjectStatement = (
-    subject: string,
-    predicates: readonly PredicateEntry[],
-    pad: string,
-    lines: string[],
-  ): void => {
-    if (predicates.length === 0) return;
-    const groups = groupPredicatesByHeader(predicates);
-
-    if (groups.length === 1) {
-      const only = groups[0]!;
-      if (only.renderers.length === 1) {
-        lines.push(`${pad}${subject} ${only.header} ${only.renderers[0]!(pad)};;`);
-        return;
-      }
-      lines.push(`${pad}${subject} ${only.header}`);
-      for (let i = 0; i < only.renderers.length; i++) {
-        const term = i === only.renderers.length - 1 ? ';;' : ';';
-        lines.push(`${pad}${indent}${only.renderers[i]!(`${pad}${indent}`)}${term}`);
-      }
-      return;
-    }
-
-    lines.push(`${pad}${subject}`);
-    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
-      const group = groups[gIdx]!;
-      const isLastGroup = gIdx === groups.length - 1;
-      const groupTerm = isLastGroup ? ';;' : ';';
-      if (group.renderers.length === 1) {
-        lines.push(`${pad}${indent}${group.header} ${group.renderers[0]!(`${pad}${indent}`)}${groupTerm}`);
-      } else {
-        lines.push(`${pad}${indent}${group.header}`);
-        for (let tIdx = 0; tIdx < group.renderers.length; tIdx++) {
-          const term = tIdx === group.renderers.length - 1 ? groupTerm : ';';
-          lines.push(`${pad}${indent}${indent}${group.renderers[tIdx]!(`${pad}${indent}${indent}`)}${term}`);
-        }
-      }
-    }
-  };
-
-  const buildMainIdtfPredicates = (
-    scopeId: string,
-    scsId: string,
-    entries: readonly ResolvedMainIdtf[],
-  ): PredicateEntry[] => {
-    const result: PredicateEntry[] = [];
-    for (const entry of entries) {
-      const key = mainIdtfKey(scopeId, scsId, entry.text, entry.lang);
-      if (emittedMainIdtf.has(key)) continue;
-      emittedMainIdtf.add(key);
-      const body = `[${escapeScsContent(entry.text)}]`;
-      const target = entry.lang !== undefined ? `${body} (* <- ${entry.lang};; *)` : body;
-      result.push({ header: '=> nrel_main_idtf:', renderTarget: () => target });
-    }
-    return result;
-  };
-
-  const inlineContainsPairAlias = (inline: InlineTarget | undefined): boolean => {
-    if (inline === undefined) return false;
-    if (inline.kind === 'link') return false;
-    if (inline.kind === 'set') {
-      return inline.members.some((m) => resolved.pairs.has(m.targetId) || inlineContainsPairAlias(m.inlineTarget));
-    }
-    return inline.predicates.some((p) => resolved.pairs.has(p.endId) || inlineContainsPairAlias(p.inlineTarget));
-  };
-
-  const edgeDependsOnPairAlias = (edge: VirtualEdge): boolean =>
-    resolved.pairs.has(edge.beginId) || resolved.pairs.has(edge.endId) || inlineContainsPairAlias(edge.inlineTarget);
 
   const emitAliasedPair = (pair: ResolvedPair, pad: string, lines: string[]): void => {
     const begin = refOf(pair.beginTargetId);
     const end = refOf(pair.endTargetId);
-    lines.push(`${pad}${pair.alias} = (${begin} ${pair.connector}${formatAttrSuffix(pair.attrs)} ${end});;`);
+    lines.push(`${pad}${pair.alias} = (${begin} ${pair.connector}${formatAttrSuffix(pair.attrs, refOf)} ${end});;`);
     if (emitMainIdtf && pair.mainIdtfs.length > 0) {
-      const preds = buildMainIdtfPredicates(pair.scopeId, pair.alias!, pair.mainIdtfs);
-      emitSubjectStatement(pair.alias!, preds, pad, lines);
+      const preds = buildMainIdtfPredicates(ctx, pair.scopeId, pair.alias!, pair.mainIdtfs);
+      emitSubjectStatement(pair.alias!, preds, pad, indent, lines);
     }
   };
 
@@ -335,7 +94,13 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       list.push(edge);
     }
     for (const subj of subjectOrder) {
-      emitSubjectStatement(subj, bySubject.get(subj)!.map(edgeToPredicate), pad, lines);
+      emitSubjectStatement(
+        subj,
+        bySubject.get(subj)!.map((edge) => edgeToPredicate(ctx, edge)),
+        pad,
+        indent,
+        lines,
+      );
     }
   };
 
@@ -372,7 +137,7 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       } else if (!humanized.consumedPairIds.has(pid)) {
         const edge = humanized.edgesByPairId.get(pid);
         if (edge === undefined) continue;
-        if (!edgeDependsOnPairAlias(edge)) {
+        if (!edgeDependsOnPairAlias(resolved, edge)) {
           if (childContourSet.has(edge.beginId) && !childContourSet.has(edge.endId)) {
             let list = safeEdgesByContourId.get(edge.beginId);
             if (list === undefined) {
@@ -419,10 +184,12 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       }
       const hasEmittedMain =
         emitMainIdtf &&
-        node.mainIdtfs.some((entry) => !emittedMainIdtf.has(mainIdtfKey(scopeId, node.scsId, entry.text, entry.lang)));
+        node.mainIdtfs.some(
+          (entry) => !ctx.emittedMainIdtf.has(mainIdtfKey(scopeId, node.scsId, entry.text, entry.lang)),
+        );
 
       if (node.isLink) {
-        targetLines.push(`${pad}${node.scsId} = ${formatLinkContent(node)};;`);
+        targetLines.push(`${pad}${node.scsId} = ${formatLinkContent(ctx, node)};;`);
         if (node.keynode === 'sc_link_class' || node.keynode === 'sc_node_class') {
           const typeKey = `${node.scsId}\0sc_link_class`;
           if (!emittedTypeDecl.has(typeKey)) {
@@ -452,11 +219,11 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       }
 
       if (emitMainIdtf && node.mainIdtfs.length > 0) {
-        predicates.push(...buildMainIdtfPredicates(scopeId, node.scsId, node.mainIdtfs));
+        predicates.push(...buildMainIdtfPredicates(ctx, scopeId, node.scsId, node.mainIdtfs));
       }
-      for (const edge of outgoingSafe) predicates.push(edgeToPredicate(edge));
+      for (const edge of outgoingSafe) predicates.push(edgeToPredicate(ctx, edge));
 
-      emitSubjectStatement(node.scsId, predicates, pad, targetLines);
+      emitSubjectStatement(node.scsId, predicates, pad, indent, targetLines);
     };
 
     if (scopeId === NO_PARENT) {
@@ -504,12 +271,12 @@ export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWr
       }
       const contourPredicates: PredicateEntry[] = [];
       if (emitMainIdtf && contour.mainIdtfs.length > 0) {
-        contourPredicates.push(...buildMainIdtfPredicates(scopeId, contour.scsId, contour.mainIdtfs));
+        contourPredicates.push(...buildMainIdtfPredicates(ctx, scopeId, contour.scsId, contour.mainIdtfs));
       }
       for (const edge of safeEdgesByContourId.get(contourId) ?? []) {
-        contourPredicates.push(edgeToPredicate(edge));
+        contourPredicates.push(edgeToPredicate(ctx, edge));
       }
-      emitSubjectStatement(contour.scsId, contourPredicates, pad, lines);
+      emitSubjectStatement(contour.scsId, contourPredicates, pad, indent, lines);
       if (inner.length === 0) lines.push(`${pad}${contour.scsId} = [* *];;`);
       else {
         lines.push(`${pad}${contour.scsId} = [*`);
