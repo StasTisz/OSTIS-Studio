@@ -40,13 +40,65 @@ function isIsolatedSingleNode(ctx: LayoutContext, c: LaidOutComponent): boolean 
   return ctx.doc.elements.get(c.itemIds[0]!)?.kind === 'node';
 }
 
-/** Packs laid-out components into balanced 2D shelves (~1.55:1 aspect) plus a tidy isolated-node strip. */
+interface StructuralItem {
+  readonly comp: LaidOutComponent;
+  readonly w: number;
+  readonly h: number;
+  readonly idx: number;
+}
+
+interface ShelfResult {
+  readonly placements: { readonly comp: LaidOutComponent; readonly x: number; readonly y: number }[];
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly aspectPenalty: number;
+}
+
+function simulateShelves(items: readonly StructuralItem[], targetRowWidth: number, componentGap: number): ShelfResult {
+  const shelves: Shelf[] = [];
+  const placements: { readonly comp: LaidOutComponent; readonly x: number; readonly y: number }[] = [];
+  let usedMaxX = 0;
+  let usedMaxY = 0;
+
+  for (const item of items) {
+    let chosen: Shelf | undefined;
+    let bestSlack = Infinity;
+    for (const shelf of shelves) {
+      const nextX = shelf.usedX === 0 ? item.w : shelf.usedX + componentGap + item.w;
+      if (nextX <= targetRowWidth && item.h <= shelf.height) {
+        const slack = shelf.height - item.h;
+        if (slack < bestSlack) {
+          bestSlack = slack;
+          chosen = shelf;
+        }
+      }
+    }
+
+    if (chosen === undefined) {
+      const y = shelves.length === 0 ? 0 : usedMaxY + componentGap;
+      chosen = { y, height: item.h, usedX: 0 };
+      shelves.push(chosen);
+    }
+
+    const placeX = chosen.usedX === 0 ? 0 : chosen.usedX + componentGap;
+    const placeY = chosen.y;
+    placements.push({ comp: item.comp, x: placeX, y: placeY });
+    chosen.usedX = placeX + item.w;
+    if (chosen.usedX > usedMaxX) usedMaxX = chosen.usedX;
+    if (placeY + item.h > usedMaxY) usedMaxY = placeY + item.h;
+  }
+
+  const ratio = usedMaxX > 0 && usedMaxY > 0 ? Math.max(usedMaxX / usedMaxY, usedMaxY / usedMaxX) : 1;
+  return { placements, maxX: usedMaxX, maxY: usedMaxY, aspectPenalty: ratio };
+}
+
+/** Packs laid-out components into balanced 2D shelves plus a tidy isolated-node strip. */
 export function packComponents(ctx: LayoutContext, laidComponents: readonly LaidOutComponent[]): void {
   if (laidComponents.length === 0) return;
   const componentGap = ctx.options.componentGap;
 
-  const structural: { comp: LaidOutComponent; w: number; h: number; idx: number }[] = [];
-  const isolated: { comp: LaidOutComponent; w: number; h: number; idx: number }[] = [];
+  const structural: StructuralItem[] = [];
+  const isolated: StructuralItem[] = [];
 
   for (let idx = 0; idx < laidComponents.length; idx++) {
     const comp = laidComponents[idx]!;
@@ -69,39 +121,31 @@ export function packComponents(ctx: LayoutContext, laidComponents: readonly Laid
       totalArea += (s.w + componentGap) * (s.h + componentGap);
       if (s.w > maxW) maxW = s.w;
     }
-    const targetRowWidth = Math.max(MIN_ROW_WIDTH, maxW, Math.sqrt(totalArea * ROW_ASPECT));
-
-    // Sort tallest first so similarly sized contours/graphs align into compact horizontal shelves.
     structural.sort((a, b) => (b.h !== a.h ? b.h - a.h : b.w !== a.w ? b.w - a.w : a.idx - b.idx));
 
-    const shelves: Shelf[] = [];
-    for (const item of structural) {
-      let chosen: Shelf | undefined;
-      let bestSlack = Infinity;
-      for (const shelf of shelves) {
-        const nextX = shelf.usedX === 0 ? item.w : shelf.usedX + componentGap + item.w;
-        if (nextX <= targetRowWidth && item.h <= shelf.height) {
-          const slack = shelf.height - item.h;
-          if (slack < bestSlack) {
-            bestSlack = slack;
-            chosen = shelf;
-          }
-        }
-      }
-
-      if (chosen === undefined) {
-        const y = shelves.length === 0 ? 0 : usedMaxY + componentGap;
-        chosen = { y, height: item.h, usedX: 0 };
-        shelves.push(chosen);
-      }
-
-      const placeX = chosen.usedX === 0 ? 0 : chosen.usedX + componentGap;
-      const placeY = chosen.y;
-      translateComponent(ctx, item.comp, placeX - item.comp.bbox.minX, placeY - item.comp.bbox.minY);
-      chosen.usedX = placeX + item.w;
-      if (chosen.usedX > usedMaxX) usedMaxX = chosen.usedX;
-      if (placeY + item.h > usedMaxY) usedMaxY = placeY + item.h;
+    const candidates = [
+      Math.max(MIN_ROW_WIDTH, maxW, Math.sqrt(totalArea * ROW_ASPECT)),
+      Math.max(MIN_ROW_WIDTH, maxW, Math.sqrt(totalArea * 1.9)),
+    ];
+    if (structural.length >= 2) {
+      const sortedWidths = [...structural].sort((a, b) => a.w - b.w);
+      const twoSmallest = sortedWidths[0]!.w + sortedWidths[1]!.w + componentGap;
+      candidates.push(Math.max(MIN_ROW_WIDTH, maxW, twoSmallest));
     }
+
+    let bestResult = simulateShelves(structural, candidates[0]!, componentGap);
+    for (let i = 1; i < candidates.length; i++) {
+      const next = simulateShelves(structural, candidates[i]!, componentGap);
+      if (next.aspectPenalty < bestResult.aspectPenalty - 0.05) {
+        bestResult = next;
+      }
+    }
+
+    for (const pl of bestResult.placements) {
+      translateComponent(ctx, pl.comp, pl.x - pl.comp.bbox.minX, pl.y - pl.comp.bbox.minY);
+    }
+    usedMaxX = bestResult.maxX;
+    usedMaxY = bestResult.maxY;
   }
 
   if (isolated.length > 0) {

@@ -44,6 +44,9 @@ interface TopBarProps {
   readonly onToggleTheme: () => void;
   readonly compactScsImport: boolean;
   readonly onToggleCompactScsImport: () => void;
+  readonly hideDictionaryNodes: boolean;
+  readonly redundantDictCount: number;
+  readonly onToggleHideDictionaryNodes: () => void;
   readonly gridStyle: GridStyle;
   readonly onSetGridStyle: (style: GridStyle) => void;
   readonly zoomPercent: number;
@@ -318,6 +321,24 @@ export function TopBar(props: TopBarProps) {
               >
                 <span>Импорт SCs</span>
                 <span className="menu-badge">{props.compactScsImport ? 'Компактный' : 'Подробный'}</span>
+              </button>
+              <button
+                type="button"
+                className="menu-item"
+                title="Скрыть на холсте изолированные корневые декларации узлов, уже отображённых внутри контуров (не меняет документ и SCs)."
+                onClick={() => {
+                  const next = !props.hideDictionaryNodes;
+                  props.onToggleHideDictionaryNodes();
+                  props.showToast(
+                    next ? 'Словарные корневые узлы скрыты на холсте' : 'Словарные корневые узлы показаны на холсте',
+                  );
+                }}
+              >
+                <span>Словарные узлы</span>
+                <span className="menu-badge">
+                  {props.hideDictionaryNodes ? 'Скрыты' : 'Показаны'}
+                  {props.redundantDictCount > 0 ? ` (${props.redundantDictCount})` : ''}
+                </span>
               </button>
               <div className="divider" />
               <div className="menu-stats">

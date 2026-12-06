@@ -4,9 +4,16 @@ import { test } from 'node:test';
 import { ApplyLayoutCommand } from '../src/core/commands.ts';
 import { createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
 import { CommandHistory } from '../src/core/history.ts';
-import type { Point, ScgNode } from '../src/core/model.ts';
+import {
+  buildDisplayLabelResolver,
+  findRedundantDictionaryNodeIds,
+  isSyntheticSetIdtf,
+  type Point,
+  type ScgNode,
+} from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 import { buildSceneGeometry, NODE_RADIUS, pointInPolygon } from '../src/rendering/geometry.ts';
+import { placeAndResolveSatellites, segmentsStrictlyIntersect } from '../src/rendering/layout/bounds.ts';
 import { nodeExtent } from '../src/rendering/layout/context.ts';
 import { countTotalCrossings, minimizeCrossings } from '../src/rendering/layout/crossing.ts';
 import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
@@ -280,4 +287,84 @@ test('computeScgLayout is bit-exact deterministic across repeated runs on infose
   const run1 = computeScgLayout(doc);
   const run2 = computeScgLayout(doc);
   assert.deepEqual(run1, run2);
+});
+
+test('isSyntheticSetIdtf and hideSyntheticSets hide ..set_N canvas labels without mutating systemIdtf', () => {
+  assert.equal(isSyntheticSetIdtf('..set_12'), true);
+  assert.equal(isSyntheticSetIdtf('.._set_4'), true);
+  assert.equal(isSyntheticSetIdtf('concept_asset'), false);
+
+  const doc = createDocument();
+  const synSet = createNode(doc, { scType: ScType.ConstNodeTuple.value, systemIdtf: '..set_1' });
+  const named = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_airplane' });
+
+  const resolver = buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true });
+  assert.equal(resolver(synSet), '');
+  assert.equal(resolver(named), 'concept_airplane');
+  assert.equal(synSet.systemIdtf, '..set_1');
+});
+
+test('findRedundantDictionaryNodeIds finds isolated root dictionary nodes in infosec_kb.scs and 0 in kr_variant_100.scs', () => {
+  const kbDoc = readScs(
+    fs.readFileSync(new URL('../src/app/samples/infosec_kb.scs', import.meta.url), 'utf8'),
+  ).document;
+  const redundant = findRedundantDictionaryNodeIds(kbDoc);
+  assert.ok(redundant.size > 0, 'expected isolated dictionary root declarations in infosec_kb.scs');
+
+  const krDoc = readScs(
+    fs.readFileSync(new URL('../src/app/samples/kr_variant_100.scs', import.meta.url), 'utf8'),
+  ).document;
+  assert.equal(findRedundantDictionaryNodeIds(krDoc).size, 0);
+});
+
+test('edge-aware satellite placement avoids crossing a neighboring primary edge when lower side is free', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a', pos: { x: 0, y: 0 } });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b', pos: { x: 200, y: 0 } });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c', pos: { x: 200, y: -42 } });
+  const hostPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+  const blockerPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: c.id });
+  const sat = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_test', pos: { x: 0, y: 0 } });
+  const satPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: sat.id, endId: hostPair.id });
+
+  const nodePositions = new Map<string, Point>([
+    [a.id, a.pos],
+    [b.id, b.pos],
+    [c.id, c.pos],
+  ]);
+  const pairShapes = new Map([
+    [hostPair.id, { points: [], beginDot: 0, endDot: 0 }],
+    [blockerPair.id, { points: [], beginDot: 0, endDot: 0 }],
+    [satPair.id, { points: [], beginDot: 0, endDot: 0.5 }],
+  ]);
+  const primaryPolylines = new Map<string, readonly Point[]>([
+    [hostPair.id, [a.pos, b.pos]],
+    [blockerPair.id, [a.pos, c.pos]],
+  ]);
+
+  placeAndResolveSatellites(
+    [
+      {
+        node: sat,
+        attrPairId: satPair.id,
+        hostPairId: hostPair.id,
+        polyline: [a.pos, b.pos],
+        segIndex: 0,
+        siblingIndex: 0,
+      },
+    ],
+    [a.id, b.id, c.id],
+    [a.id, b.id, c.id],
+    primaryPolylines,
+    doc,
+    nodePositions,
+    pairShapes,
+    new Map(),
+    nodeExtent,
+  );
+
+  const satPos = nodePositions.get(sat.id)!;
+  assert.ok(satPos.y > 0, `expected satellite to prefer clear bottom side below y=0, got y=${satPos.y}`);
+  const attachPt = { x: 200 * pairShapes.get(satPair.id)!.endDot, y: 0 };
+  assert.equal(segmentsStrictlyIntersect(satPos, attachPt, a.pos, c.pos), false);
 });

@@ -166,7 +166,7 @@ export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): L
     contourBoxes: new Map(),
     orderRank,
     origNodePos,
-    resolveLabel: buildDisplayLabelResolver(doc),
+    resolveLabel: buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true }),
   };
 }
 

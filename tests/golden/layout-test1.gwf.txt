@@ -1,9 +1,9 @@
 88638200 node idtf="геометрическая фигура" parent=71050772 pos=(653,1900)
 88669136 node idtf="Геометрия Евклида" parent=71050772 pos=(996,1958)
 88705824 node idtf="" parent=71050772 pos=(996,2182)
-88742560 node idtf="константы, входящие в определение*" parent=71050772 pos=(1191,2078)
+88742560 node idtf="константы, входящие в определение*" parent=71050772 pos=(1093.5,2078)
 88779208 node idtf="синонимы*" parent=71050772 pos=(16,1867)
-88815872 node idtf="основной_" parent=71050772 pos=(451.5,2032)
+88815872 node idtf="основной_" parent=71050772 pos=(391.04999999999995,2112)
 88852536 node idtf="" parent=71050772 pos=(653,1974)
 88889120 node idtf="Английский язык" parent=71050772 pos=(765,1974)
 88925656 pair idtf="" parent=71050772 begin=88889120 end=88852536 dots=(0,0) points=[]
@@ -28,21 +28,21 @@
 89382584 node idtf="Геометрическая фигура (A,,B,,C)" parent=71050772 pos=(1642,182)
 89413632 node idtf="иллюстрация*" parent=71050772 pos=(1950.25,142)
 89450208 node idtf="текст" parent=71050772 pos=(2727,182)
-89486840 node idtf="комментарий*" parent=71050772 pos=(2313,110)
+89486840 node idtf="комментарий*" parent=71050772 pos=(2313,142)
 89523256 node idtf="" parent=71050772 pos=(2573,182)
 89559800 pair idtf="" parent=71050772 begin=89450208 end=89523256 dots=(0,0) points=[]
 89571640 pair idtf="" parent=71050772 begin=89382584 end=89983568 dots=(0,0) points=[]
 89577568 pair idtf="" parent=71050772 begin=89413632 end=89571640 dots=(0,0.75) points=[]
-89583160 node idtf="определение*" parent=71050772 pos=(1600,2120.517578125)
+89583160 node idtf="определение*" parent=71050772 pos=(1707,1912.517578125)
 89614136 node idtf="высказывание" parent=71050772 pos=(1556,1860)
 89650504 node idtf="трансляция*" parent=71050772 pos=(1571.3438545312497,2240.3513469211316)
 89686848 node idtf="" parent=71050772 pos=(1386,2402)
-89723400 node idtf="текст" parent=71050772 pos=(1540,2386)
+89723400 node idtf="текст" parent=71050772 pos=(1165,2386)
 89760048 pair idtf="" parent=71050772 begin=89723400 end=89686848 dots=(0,0) points=[]
 89772024 node idtf="Геометрия Евклида" parent=71050772 pos=(1518,2056)
 89803064 pair idtf="" parent=71050772 begin=89772024 end=89862336 dots=(0,0) points=[]
-89814432 node idtf="определение_" parent=71050772 pos=(1664.180532662925,1980.281782049084)
-89846064 pair idtf="" parent=71050772 begin=89814432 end=89803064 dots=(0,0.5) points=[]
+89814432 node idtf="определение_" parent=71050772 pos=(1593.819467337075,2126.106401544666)
+89846064 pair idtf="" parent=71050772 begin=89814432 end=89803064 dots=(0,0.25) points=[]
 89856696 pair idtf="" parent=71050772 begin=89614136 end=89862336 dots=(0,0) points=[]
 89862336 node idtf="Опр.(геометрическая фигура)" parent=71050772 pos=(1814,2048.517578125)
 89893384 node idtf="Русский язык" parent=71050772 pos=(1540,2418)
@@ -88,7 +88,7 @@
 90405568 pair idtf="" parent=71050772 begin=88669136 end=90366456 dots=(0,0.09243697478991597) points=[]
 90416736 pair idtf="" parent=71050772 begin=89078288 end=90405568 dots=(0,0.65) points=[]
 90422464 pair idtf="" parent=71050772 begin=90366456 end=89862336 dots=(0.38032595850840334,0) points=[]
-90428352 pair idtf="" parent=71050772 begin=89583160 end=90422464 dots=(0,0.5) points=[]
+90428352 pair idtf="" parent=71050772 begin=89583160 end=90422464 dots=(0,0.75) points=[]
 90433912 node idtf="" parent=71050772 pos=(996,2445)
 90464960 pair idtf="" parent=71050772 begin=90433912 end=89686848 dots=(0,0) points=[]
 90476216 node idtf="включение*" parent=71050772 pos=(1386,2224)
@@ -96,7 +96,7 @@
 90518864 node idtf="принадлежность*" parent=71050772 pos=(1386,2308)
 90550432 pair idtf="" parent=71050772 begin=88705824 end=90518864 dots=(0,0) points=[]
 90561080 pair idtf="" parent=71050772 begin=88705824 end=90366456 dots=(0,0.9411764705882353) points=[]
-90566976 pair idtf="" parent=71050772 begin=88742560 end=90561080 dots=(0,0.5) points=[]
+90566976 pair idtf="" parent=71050772 begin=88742560 end=90561080 dots=(0,0.25) points=[]
 90572480 bus idtf="" parent=71050772 owner=90580648 points=[(1317,154) (1317,14) (1317,1456)]
 90580648 node idtf="геометрическая фигура" parent=71050772 pos=(1317,154)
 90612272 pair idtf="" parent=71050772 begin=89011128 end=90572480 dots=(0,1.01) points=[]
@@ -239,9 +239,9 @@
 94529552 pair idtf="" parent=71050772 begin=94352040 end=94498488 dots=(0.7407407407407407,0) points=[]
 94540792 node idtf="Множество задается с помощью геометрических отношений" parent=71050772 pos=(2570,2264)
 94571848 pair idtf="" parent=71050772 begin=94352040 end=94540792 dots=(0.9629629629629629,0) points=[]
-94583096 node idtf="геометрический чертеж" parent=71050772 pos=(2136,182)
+94583096 node idtf="геометрический чертеж" parent=71050772 pos=(2053,230)
 94614136 pair idtf="" parent=71050772 begin=94583096 end=89983568 dots=(0,0) points=[]
-94625304 pair idtf="" parent=71050772 begin=88815872 end=90265144 dots=(0,0.5) points=[]
+94625304 pair idtf="" parent=71050772 begin=88815872 end=90265144 dots=(0,0.35) points=[]
 94630928 pair idtf="" parent=71050772 begin=90572480 end=89382584 dots=(1.116504854368932,0) points=[]
 94636544 pair idtf="" parent=71050772 begin=89041560 end=94630928 dots=(0,0.65) points=[]
 94642240 node idtf="объект исследования Геометрии Евклида" parent=71050772 pos=(872,112)

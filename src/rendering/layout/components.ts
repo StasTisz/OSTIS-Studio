@@ -4,8 +4,7 @@
  */
 
 import type { Point, ScgNode } from '../../core/model.ts';
-import { estimateLinkBox } from '../geometry.ts';
-import { computeGroupBounds, placeAndResolveSatellites, type SatelliteTarget } from './bounds.ts';
+import { computeGroupBounds, placeAndResolveSatellites, placeLinkTags2D, type SatelliteTarget } from './bounds.ts';
 import { routeComponentBuses, type BusAttachment } from './buses.ts';
 import { addToList, nodeExtent, translateSubtree } from './context.ts';
 import { layoutComponentSugiyama } from './sugiyama.ts';
@@ -165,31 +164,6 @@ function routeEdges(
   return pairRoutes;
 }
 
-/** Language tags stack vertically to the right of their link card. */
-function placeLinkTags(
-  ctx: LayoutContext,
-  comp: readonly string[],
-  linkTagsByLinkId: ReadonlyMap<string, readonly LinkTag[]>,
-  allNodeIds: string[],
-  pairIds: string[],
-): void {
-  for (const id of comp) {
-    const tags = linkTagsByLinkId.get(id);
-    const hostEl = ctx.doc.elements.get(id);
-    if (tags === undefined || tags.length === 0 || hostEl?.kind !== 'node') continue;
-    const hostPos = ctx.positions.nodePositions.get(id) ?? { x: 0, y: 0 };
-    const linkBox = estimateLinkBox(hostEl);
-    const startY = hostPos.y - ((tags.length - 1) * 32) / 2;
-    for (let i = 0; i < tags.length; i++) {
-      const tag = tags[i]!;
-      ctx.positions.nodePositions.set(tag.node.id, { x: hostPos.x + linkBox.width / 2 + 44, y: startY + i * 32 });
-      allNodeIds.push(tag.node.id);
-      pairIds.push(tag.pair.id);
-      ctx.positions.pairShapes.set(tag.pair.id, { points: [], beginDot: 0, endDot: 0 });
-    }
-  }
-}
-
 /** Collects edge-attribute satellites paired with their routed edge polyline info. */
 function collectSatelliteTargets(
   ctx: LayoutContext,
@@ -217,6 +191,7 @@ function collectSatelliteTargets(
       targets.push({
         node: satellite.node,
         attrPairId: satellite.attrPair.id,
+        hostPairId: e.pairId,
         polyline: route.polyline,
         segIndex: route.segIndex,
         siblingIndex: i,
@@ -284,7 +259,24 @@ export function layoutComponent(
   }
   const pairIds = compEdges.map((e) => e.pairId);
 
-  placeLinkTags(ctx, comp, linkTagsByLinkId, allNodeIds, pairIds);
+  const primaryPolylines = new Map<string, readonly Point[]>();
+  for (const [pairId, info] of pairRoutes) primaryPolylines.set(pairId, info.polyline);
+
+  const extentOf = (n: ScgNode): ExtentBox => nodeExtent(n, ctx.resolveLabel);
+  placeLinkTags2D(
+    comp,
+    linkTagsByLinkId,
+    comp,
+    [...allNodeIds],
+    primaryPolylines,
+    ctx.doc,
+    nodePositions,
+    ctx.positions.pairShapes,
+    ctx.contourBoxes,
+    extentOf,
+    allNodeIds,
+    pairIds,
+  );
   const fixedNodeIds = [...allNodeIds];
   const satelliteTargets = collectSatelliteTargets(
     ctx,
@@ -295,13 +287,12 @@ export function layoutComponent(
     pairIds,
   );
 
-  const extentOf = (n: ScgNode): ExtentBox => nodeExtent(n, ctx.resolveLabel);
-
   if (satelliteTargets.length > 0) {
     placeAndResolveSatellites(
       satelliteTargets,
       comp,
       fixedNodeIds,
+      primaryPolylines,
       ctx.doc,
       nodePositions,
       ctx.positions.pairShapes,
