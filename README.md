@@ -141,28 +141,30 @@ flowchart LR
 
 #### Визуальное сравнение на одной схеме («КР МОИС · Вариант 100»)
 
-**Было — экспорт из KBE** _(Qt5/C++, мыльный курсив, нет тем и кастомизации)_:
+**Было — KBE** _(Qt5/C++, legacy `.gwf`, без тем, кастомизации и SCs)_:
 
-![KBE legacy export](assets/screenshots/kbe-export.png)
+![KBE legacy editor UI](assets/screenshots/kbe-ui.png)
 
-**Стало — OSTIS Studio `v0.1.3`** _(тёмная тема, чёткие глифы 0.10, инспектор `system_idtf` / `lang_ru`)_:
+**Стало — OSTIS Studio `v0.1.3`** _(быстрое редактирование на холсте, раздельные `system_idtf` и `lang_en`, светлая/тёмная темы)_:
 
-![OSTIS Studio dark theme](assets/screenshots/ostis-studio-dark.png)
+![OSTIS Studio UI with inline idtf and inspector](assets/screenshots/ostis-studio-ui.png)
 
 <details>
-<summary>Ещё 3 примера: эталонная раскладка поверх SCs, автоукладка неразмеченного SCs и векторный SVG 1:1</summary>
+<summary>Ещё примеры: живой SCs 0.10, 1:1 экспорт в тёмной/светлой темах и автоукладка неразмеченного SCs</summary>
 
 1. **Эталонная раскладка поверх чистого SCs (`kr_variant_100_en.scs`):** файл открывается с точной композицией как в `.gwf`, при этом в правой панели остаётся чистый изоморфный **SCs 0.10** (`lang_en`, `nrel_flight`, `{ ... }`):
 
 ![OSTIS Studio light theme with isomorphic SCs 0.10](assets/screenshots/ostis-studio-light.png)
 
-2. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scs`):** чистый текстовый `.scs` (без `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` и экспортируется в векторный SVG:
+2. **1:1 экспорт эталонной схемы (`kr_variant_100_en.scs`) в тёмной и светлой темах** (также доступен векторный [SVG 1:1](assets/screenshots/ostis-studio-export.svg)):
 
-![OSTIS Studio automatic Sugiyama and bus layout from plain SCs](assets/screenshots/ostis-studio-auto-layout.svg)
+![OSTIS Studio 1:1 dark theme export](assets/screenshots/ostis-studio-export-dark.jpg)
 
-3. **Векторный 1:1 SVG-экспорт полной эталонной схемы (`kr_variant_100.gwf`):**
+![OSTIS Studio 1:1 light theme export](assets/screenshots/ostis-studio-export-light.jpg)
 
-![OSTIS Studio 1:1 vector SVG export](assets/screenshots/ostis-studio-export.svg)
+3. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scs`):** чистый текстовый `.scs` (без `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` (доступен и [векторный SVG](assets/screenshots/ostis-studio-auto-layout.svg)):
+
+![OSTIS Studio automatic Sugiyama and bus layout in dark theme](assets/screenshots/ostis-studio-auto-layout-dark.jpg)
 
 </details>
 
