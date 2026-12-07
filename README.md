@@ -154,7 +154,7 @@ flowchart LR
 
 1. **Эталонная раскладка поверх чистого SCs (`kr_variant_100_en.scs`):** файл открывается с точной композицией как в `.gwf`, при этом в правой панели остаётся чистый изоморфный **SCs 0.10** (`lang_en`, `nrel_flight`, `{ ... }`):
 
-![OSTIS Studio light theme with isomorphic SCs 0.10](assets/screenshots/ostis-studio-light.png)
+![OSTIS Studio dark theme with isomorphic SCs 0.10](assets/screenshots/ostis-studio-scs-dark.png)
 
 2. **1:1 экспорт эталонной схемы (`kr_variant_100_en.scs`) в тёмной и светлой темах** (также доступен векторный [SVG 1:1](assets/screenshots/ostis-studio-export.svg)):
 
@@ -164,7 +164,9 @@ flowchart LR
 
 3. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scs`):** чистый текстовый `.scs` (без `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` (доступен и [векторный SVG](assets/screenshots/ostis-studio-auto-layout.svg)):
 
-![OSTIS Studio automatic Sugiyama and bus layout in dark theme](assets/screenshots/ostis-studio-auto-layout-dark.png)
+![OSTIS Studio automatic Sugiyama and bus layout in UI](assets/screenshots/ostis-studio-auto-layout-ui.png)
+
+![OSTIS Studio automatic Sugiyama and bus layout export in dark theme](assets/screenshots/ostis-studio-auto-layout-dark.png)
 
 </details>
 
