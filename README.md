@@ -141,20 +141,28 @@ flowchart LR
 
 #### Визуальное сравнение на одной схеме («КР МОИС · Вариант 100»)
 
-|          KBE (Qt5/C++, без кастомизации и тем)          |      OSTIS Studio `v0.1.3` (тёмная тема + инспектор OSTIS 0.10)      |
-| :-----------------------------------------------------: | :------------------------------------------------------------------: |
-| ![KBE legacy export](assets/screenshots/kbe-export.png) | ![OSTIS Studio dark theme](assets/screenshots/ostis-studio-dark.png) |
+**Было — экспорт из KBE** _(Qt5/C++, мыльный курсив, нет тем и кастомизации)_:
+
+![KBE legacy export](assets/screenshots/kbe-export.png)
+
+**Стало — OSTIS Studio `v0.1.3`** _(тёмная тема, чёткие глифы 0.10, инспектор `system_idtf` / `lang_ru`)_:
+
+![OSTIS Studio dark theme](assets/screenshots/ostis-studio-dark.png)
 
 <details>
-<summary>Светлая тема: импорт SCs с эталонной раскладкой (<code>@ostis-studio-layout:v1</code>) и автоукладка неразмеченного SCs</summary>
+<summary>Ещё 3 примера: эталонная раскладка поверх SCs, автоукладка неразмеченного SCs и векторный SVG 1:1</summary>
 
 1. **Эталонная раскладка поверх чистого SCs (`kr_variant_100_en.scs`):** файл открывается с точной композицией как в `.gwf`, при этом в правой панели остаётся чистый изоморфный **SCs 0.10** (`lang_en`, `nrel_flight`, `{ ... }`):
 
 ![OSTIS Studio light theme with isomorphic SCs 0.10](assets/screenshots/ostis-studio-light.png)
 
-2. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scss`):** чистый текстовый `.scs` (без блока `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` в читаемую иерархию:
+2. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scs`):** чистый текстовый `.scs` (без `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` и экспортируется в векторный SVG:
 
-![OSTIS Studio automatic Sugiyama and bus layout from plain SCs](assets/screenshots/ostis-studio-auto-layout.png)
+![OSTIS Studio automatic Sugiyama and bus layout from plain SCs](assets/screenshots/ostis-studio-auto-layout.svg)
+
+3. **Векторный 1:1 SVG-экспорт полной эталонной схемы (`kr_variant_100.gwf`):**
+
+![OSTIS Studio 1:1 vector SVG export](assets/screenshots/ostis-studio-export.svg)
 
 </details>
 
