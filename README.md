@@ -158,13 +158,13 @@ flowchart LR
 
 2. **1:1 экспорт эталонной схемы (`kr_variant_100_en.scs`) в тёмной и светлой темах** (также доступен векторный [SVG 1:1](assets/screenshots/ostis-studio-export.svg)):
 
-![OSTIS Studio 1:1 dark theme export](assets/screenshots/ostis-studio-export-dark.jpg)
+![OSTIS Studio 1:1 dark theme export](assets/screenshots/ostis-studio-export-dark.png)
 
-![OSTIS Studio 1:1 light theme export](assets/screenshots/ostis-studio-export-light.jpg)
+![OSTIS Studio 1:1 light theme export](assets/screenshots/ostis-studio-export-light.png)
 
 3. **Импорт неразмеченного `.scs` без координат (`kr_variant_100.scs`):** чистый текстовый `.scs` (без `@ostis-studio-layout:v1`) автоматически раскладывается алгоритмом `Sugiyama + авто-шины` (доступен и [векторный SVG](assets/screenshots/ostis-studio-auto-layout.svg)):
 
-![OSTIS Studio automatic Sugiyama and bus layout in dark theme](assets/screenshots/ostis-studio-auto-layout-dark.jpg)
+![OSTIS Studio automatic Sugiyama and bus layout in dark theme](assets/screenshots/ostis-studio-auto-layout-dark.png)
 
 </details>
 
