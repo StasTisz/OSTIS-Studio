@@ -20,7 +20,7 @@ interface SvgState {
   globalAlpha: number;
   lineDash: number[];
   matrix: Matrix;
-  clipId: string | null;
+  clipIds: string[];
 }
 
 const IDENTITY_MATRIX: Matrix = [1, 0, 0, 1, 0, 0];
@@ -38,7 +38,7 @@ function cloneState(s: SvgState): SvgState {
     globalAlpha: s.globalAlpha,
     lineDash: [...s.lineDash],
     matrix: [...s.matrix] as Matrix,
-    clipId: s.clipId,
+    clipIds: [...s.clipIds],
   };
 }
 
@@ -128,7 +128,7 @@ export class SvgCanvas2DContext implements Canvas2DContext {
     globalAlpha: 1,
     lineDash: [],
     matrix: [...IDENTITY_MATRIX] as Matrix,
-    clipId: null,
+    clipIds: [],
   };
 
   constructor(measureTextFn?: (text: string, font: string) => number) {
@@ -285,23 +285,25 @@ export class SvgCanvas2DContext implements Canvas2DContext {
   clip(): void {
     if (this.pathParts.length === 0) return;
     const id = `c${++this.clipSeq}`;
-    const parentClip = this.state.clipId !== null ? ` clip-path="url(#${this.state.clipId})"` : '';
     this.defs.push(
-      `<clipPath id="${id}" clipPathUnits="userSpaceOnUse"><path d="${this.pathParts.join(' ')}"${matrixAttr(this.state.matrix)}${parentClip}/></clipPath>`,
+      `<clipPath id="${id}" clipPathUnits="userSpaceOnUse"><path d="${this.pathParts.join(' ')}"${matrixAttr(this.state.matrix)}/></clipPath>`,
     );
-    this.state.clipId = id;
+    this.state.clipIds.push(id);
   }
 
-  private commonAttrs(): string {
-    const clip = this.state.clipId !== null ? ` clip-path="url(#${this.state.clipId})"` : '';
-    return `${matrixAttr(this.state.matrix)}${clip}`;
+  private pushElement(element: string): void {
+    let wrapped = element;
+    for (let i = this.state.clipIds.length - 1; i >= 0; i--) {
+      wrapped = `<g clip-path="url(#${this.state.clipIds[i]!})">${wrapped}</g>`;
+    }
+    this.body.push(wrapped);
   }
 
   fill(): void {
     if (this.pathParts.length === 0) return;
     const alpha = this.state.globalAlpha < 1 ? ` fill-opacity="${fmt(this.state.globalAlpha)}"` : '';
-    this.body.push(
-      `<path d="${this.pathParts.join(' ')}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} stroke="none"${this.commonAttrs()}/>`,
+    this.pushElement(
+      `<path d="${this.pathParts.join(' ')}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} stroke="none"${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
@@ -309,8 +311,8 @@ export class SvgCanvas2DContext implements Canvas2DContext {
     if (this.pathParts.length === 0) return;
     const alpha = this.state.globalAlpha < 1 ? ` stroke-opacity="${fmt(this.state.globalAlpha)}"` : '';
     const dash = this.state.lineDash.length > 0 ? ` stroke-dasharray="${this.state.lineDash.map(fmt).join(' ')}"` : '';
-    this.body.push(
-      `<path d="${this.pathParts.join(' ')}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}" stroke-linecap="${this.state.lineCap}" stroke-linejoin="${this.state.lineJoin}"${dash}${alpha}${this.commonAttrs()}/>`,
+    this.pushElement(
+      `<path d="${this.pathParts.join(' ')}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}" stroke-linecap="${this.state.lineCap}" stroke-linejoin="${this.state.lineJoin}"${dash}${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
@@ -324,16 +326,16 @@ export class SvgCanvas2DContext implements Canvas2DContext {
 
   fillRect(x: number, y: number, w: number, h: number): void {
     const alpha = this.state.globalAlpha < 1 ? ` fill-opacity="${fmt(this.state.globalAlpha)}"` : '';
-    this.body.push(
-      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha}${this.commonAttrs()}/>`,
+    this.pushElement(
+      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
   strokeRect(x: number, y: number, w: number, h: number): void {
     const alpha = this.state.globalAlpha < 1 ? ` stroke-opacity="${fmt(this.state.globalAlpha)}"` : '';
     const dash = this.state.lineDash.length > 0 ? ` stroke-dasharray="${this.state.lineDash.map(fmt).join(' ')}"` : '';
-    this.body.push(
-      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}"${dash}${alpha}${this.commonAttrs()}/>`,
+    this.pushElement(
+      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}"${dash}${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
@@ -343,8 +345,8 @@ export class SvgCanvas2DContext implements Canvas2DContext {
     const styleAttr = parsed.style !== undefined ? ` font-style="${escapeXmlAttr(parsed.style)}"` : '';
     const weightAttr = parsed.weight !== undefined ? ` font-weight="${escapeXmlAttr(parsed.weight)}"` : '';
     const alpha = this.state.globalAlpha < 1 ? ` fill-opacity="${fmt(this.state.globalAlpha)}"` : '';
-    this.body.push(
-      `<text x="${fmt(x)}" y="${fmt(y)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} font-family="${escapeXmlAttr(parsed.family)}" font-size="${escapeXmlAttr(parsed.size)}"${styleAttr}${weightAttr} text-anchor="${svgTextAnchor(this.state.textAlign)}" dominant-baseline="${svgDominantBaseline(this.state.textBaseline)}"${this.commonAttrs()}>${escapeXmlAttr(text)}</text>`,
+    this.pushElement(
+      `<text x="${fmt(x)}" y="${fmt(y)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} font-family="${escapeXmlAttr(parsed.family)}" font-size="${escapeXmlAttr(parsed.size)}"${styleAttr}${weightAttr} text-anchor="${svgTextAnchor(this.state.textAlign)}" dominant-baseline="${svgDominantBaseline(this.state.textBaseline)}"${matrixAttr(this.state.matrix)}>${escapeXmlAttr(text)}</text>`,
     );
   }
 
@@ -359,8 +361,8 @@ export class SvgCanvas2DContext implements Canvas2DContext {
 
   drawDataImage(dataUrl: string, x: number, y: number, w: number, h: number): boolean {
     const alpha = this.state.globalAlpha < 1 ? ` opacity="${fmt(this.state.globalAlpha)}"` : '';
-    this.body.push(
-      `<image href="${escapeXmlAttr(dataUrl)}" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" preserveAspectRatio="xMidYMid meet"${alpha}${this.commonAttrs()}/>`,
+    this.pushElement(
+      `<image href="${escapeXmlAttr(dataUrl)}" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" preserveAspectRatio="xMidYMid meet"${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
     return true;
   }
