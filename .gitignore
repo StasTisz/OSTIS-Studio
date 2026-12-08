@@ -11,6 +11,8 @@ references/
 AGENTS.md
 IDEA.md
 ROADMAP.md
+.agents/
+docs/code-map.md
 plans/
 backups/
 *.tar.gz
