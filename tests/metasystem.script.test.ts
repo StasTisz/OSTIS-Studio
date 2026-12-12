@@ -10,6 +10,7 @@ import {
   evaluateKnownIssues,
   parseBuilderBatchOutput,
   parseRepoPathFile,
+  toStagedRelName,
   type KnownIssueEntry,
   type MetasystemFailure,
 } from '../scripts/check-metasystem.mjs';
@@ -162,13 +163,25 @@ test('check-metasystem.mjs end-to-end executes batched sc-builder, re-queues aft
     writeFileSync(join(corpusDir, 'kb/02_upstream_broken.scs'), 'upstream_fail_marker -> b;;\n', 'utf8');
     writeFileSync(join(corpusDir, 'kb/03_batch_conflict.scs'), 'batch_conflict_marker -> b;;\n', 'utf8');
     writeFileSync(join(corpusDir, 'kb/04_ok_after.scs'), 'c -> d;;\n', 'utf8');
+    writeFileSync(
+      join(corpusDir, 'kb/05_legacy.gwf'),
+      '<?xml version="1.0" encoding="utf-8"?><GWF version="2.0"><staticSector>' +
+        '<node type="node/const/general" idtf="gwf_a" shapeColor="0" id="1" parent="0" x="0" y="0" haveBus="false">' +
+        '<content type="0" mime_type="" content_visibility="true" file_name=""/></node>' +
+        '<node type="node/const/general" idtf="gwf_b" shapeColor="0" id="2" parent="0" x="50" y="0" haveBus="false">' +
+        '<content type="0" mime_type="" content_visibility="true" file_name=""/></node>' +
+        '<arc type="arc/const/pos" idtf="" shapeColor="0" id="3" parent="0" id_b="1" id_e="2" b_x="0" b_y="0" e_x="50" e_y="0" dotBBalance="0" dotEBalance="0"><points/></arc>' +
+        '</staticSector></GWF>\n',
+      'utf8',
+    );
 
-    // Mock sc-builder matching Builder::BuildSources output format (`[k/N]: <path> - ok|failed`, breaking on first fail).
+    // Mock sc-builder matching Builder::BuildSources output format (`[k/N]: <path> - ok|failed`, breaking on first fail)
+    // AND sc-machine's StringUtils::GetFileExtension (first dot in basename must be `scs` or `gwf`).
     writeFileSync(
       mockBin,
       `#!${process.execPath}
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 
 const idx = process.argv.indexOf('-i');
 const pathFile = process.argv[idx + 1];
@@ -178,6 +191,16 @@ const entries = readFileSync(pathFile, 'utf8')
   .map((l) => l.trim())
   .filter((l) => l.length > 0 && !l.startsWith('#'))
   .map((l) => resolve(baseDir, l));
+
+for (const filePath of entries) {
+  const name = basename(filePath);
+  const firstDot = name.indexOf('.');
+  const ext = firstDot >= 0 ? name.slice(firstDot + 1).toLowerCase() : '';
+  if (ext !== 'scs' && ext !== 'gwf') {
+    console.log(\`Sources path \\\`\${filePath}\\\` is invalid.\`);
+    process.exit(1);
+  }
+}
 
 for (let i = 0; i < entries.length; i++) {
   const filePath = entries[i];
@@ -261,12 +284,17 @@ process.exit(0);
     const summaryText = readFileSync(summaryFile, 'utf8');
     assert.match(
       summaryText,
-      /\| `demo` \| 4 \(4 \/ 0\) \| 4\/4 \(100\.0%\) \| 4\/4 \(100\.0%\) \| 3\/4 \(75\.0%\) \(1 batch conflict\) \| 1 \| 0 \|/,
+      /\| `demo` \| 5 \(4 \/ 1\) \| 5\/5 \(100\.0%\) \| 5\/5 \(100\.0%\) \| 4\/5 \(80\.0%\) \(1 batch conflict\) \| 1 \| 0 \|/,
     );
     assert.match(summaryText, /02_upstream_broken\.scs/);
 
+    const used = new Set<string>();
+    assert.equal(toStagedRelName('sc-models/metasystem.gwf', 'gwf', used), 'sc-models/metasystem__gwf.scs');
+    assert.equal(toStagedRelName('sc-models/a.b.gwf', 'gwf', used), 'sc-models/a_b__gwf.scs');
+    assert.equal(toStagedRelName('sc-models/a_b.gwf', 'gwf', used), 'sc-models/a_b__gwf_2.scs');
+
     // 2. Genuine Studio regression (original compiles, staged fails) must fail even if allowlisted!
-    writeFileSync(join(corpusDir, 'kb/05_regression.scs'), 'studio_regression_marker -> b;;\n', 'utf8');
+    writeFileSync(join(corpusDir, 'kb/06_regression.scs'), 'studio_regression_marker -> b;;\n', 'utf8');
     writeFileSync(
       knownPath,
       JSON.stringify(
@@ -277,7 +305,7 @@ process.exit(0);
               stage: 'builder-upstream',
               reason: 'Simulated upstream broken file',
             },
-            'demo/kb/05_regression.scs': {
+            'demo/kb/06_regression.scs': {
               stage: 'builder-upstream',
               reason: 'Attempt to mask Studio regression',
             },
@@ -308,7 +336,7 @@ process.exit(0);
       },
     );
     assert.equal(failRes.status, 1, 'Genuine Studio regression must fail with exit code 1');
-    assert.match(failRes.stderr, /05_regression\.scs.*studio-regression/);
+    assert.match(failRes.stderr, /06_regression\.scs.*studio-regression/);
 
     // 3. CLI guardrails: reject duplicate corpus names and invalid --batch-size values with exit code 2
     const dupRes = spawnSync(

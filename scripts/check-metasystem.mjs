@@ -640,6 +640,43 @@ function writeStepSummary(corpusStats, evaluated, scMachineImage, builderSkipped
   appendFileSync(summaryPath, `${lines.join('\n')}\n`, 'utf8');
 }
 
+/**
+ * Computes a collision-free staged `.scs` relative path compatible with `sc-machine`'s
+ * `StringUtils::GetFileExtension` (which slices from the *first* `.` in the filename,
+ * rejecting double extensions like `foo.gwf.scs`).
+ */
+export function toStagedRelName(relPath, ext, usedRelNames = new Set()) {
+  let candidate;
+  if (ext === 'gwf') {
+    const dir = dirname(relPath);
+    const stem = basename(relPath)
+      .replace(/\.gwf$/i, '')
+      .replaceAll('.', '_');
+    const fileName = `${stem}__gwf.scs`;
+    candidate = dir === '.' ? fileName : toPosix(`${dir}/${fileName}`);
+  } else {
+    candidate = toPosix(relPath);
+  }
+
+  if (!usedRelNames.has(candidate)) {
+    usedRelNames.add(candidate);
+    return candidate;
+  }
+
+  const dir = dirname(candidate);
+  const stem = basename(candidate).replace(/\.scs$/i, '');
+  let idx = 2;
+  for (;;) {
+    const fileName = `${stem}_${idx}.scs`;
+    const next = dir === '.' ? fileName : toPosix(`${dir}/${fileName}`);
+    if (!usedRelNames.has(next)) {
+      usedRelNames.add(next);
+      return next;
+    }
+    idx++;
+  }
+}
+
 function main() {
   const { corpora, requireBuilder, skipBuilder, verifyOriginal, batchSize, knownIssuesPath, tmpDir } = parseArgs(
     process.argv.slice(2),
@@ -695,6 +732,8 @@ function main() {
       unexpectedCount: 0,
     };
 
+    const usedStagedRelNames = new Set();
+
     for (const file of collected.files) {
       if (file.ext === 'scs') stat.scsCount++;
       else stat.gwfCount++;
@@ -736,7 +775,7 @@ function main() {
         continue;
       }
 
-      const stagedRelName = file.ext === 'gwf' ? `${file.relPath}.scs` : file.relPath;
+      const stagedRelName = toStagedRelName(file.relPath, file.ext, usedStagedRelNames);
       const stagedRelToTmp = toPosix(`staged/${corpus.name}/${stagedRelName}`);
       const stagedAbs = resolve(tmpRoot, stagedRelToTmp);
       mkdirSync(dirname(stagedAbs), { recursive: true });

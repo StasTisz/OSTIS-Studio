@@ -58,3 +58,4 @@ export function evaluateKnownIssues(
   scannedCorpora: ReadonlySet<string>,
   options?: EvaluateKnownIssuesOptions,
 ): EvaluatedKnownIssues;
+export function toStagedRelName(relPath: string, ext: 'scs' | 'gwf', usedRelNames?: Set<string>): string;
