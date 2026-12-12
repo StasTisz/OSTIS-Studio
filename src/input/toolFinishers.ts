@@ -44,10 +44,12 @@ const PAIR_BEND_EPSILON_PX = 6;
 const BUS_SIMPLIFY_EPSILON_PX = 5;
 const CONTOUR_SIMPLIFY_EPSILON_PX = 6;
 
+/** Converts the device hit tolerance for `pointerKind` into scene units at the current zoom. */
 export function toleranceFor(host: GestureHost, pointerKind: PointerKind): number {
   return DEFAULT_HIT_TOLERANCE_PX[pointerKind] / host.getViewport().zoom;
 }
 
+/** Converts a pointer sample's CSS screen coordinates into scene coordinates. */
 export function scenePointOf(host: GestureHost, sample: PointerSample): Point {
   return screenToScene(host.getViewport(), { x: sample.x, y: sample.y });
 }
@@ -155,6 +157,7 @@ export function finishPairGesture(host: GestureHost, sample: PointerSample, g: P
   host.notify();
 }
 
+/** Simplifies a completed bus stroke via RDP and commits an `AddElementCommand` if long enough. */
 export function finishBusGesture(host: GestureHost, g: BusGesture): void {
   const zoom = host.getViewport().zoom;
   const simplified = simplifyPolyline(g.strokeScene, BUS_SIMPLIFY_EPSILON_PX / zoom);
@@ -166,6 +169,7 @@ export function finishBusGesture(host: GestureHost, g: BusGesture): void {
   host.notify();
 }
 
+/** Simplifies a closed contour polygon, creates it, and reparents enclosed sibling elements inside it. */
 export function finishContourGesture(host: GestureHost, g: ContourGesture): void {
   const zoom = host.getViewport().zoom;
   const doc = host.getDocument();
@@ -191,6 +195,7 @@ export function finishContourGesture(host: GestureHost, g: ContourGesture): void
   host.notify();
 }
 
+/** Commits an eraser gesture by deleting either the targeted bend vertex or all swept elements. */
 export function finishEraserGesture(host: GestureHost, g: EraserGesture): void {
   const doc = host.getDocument();
   if (g.vertexTarget !== undefined) {

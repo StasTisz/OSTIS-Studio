@@ -21,6 +21,7 @@ import {
 
 export * from './primitives.ts';
 
+/** Precomputed scene polylines, `sc-link` card dimensions, and overall bounding box for a document revision. */
 export interface SceneGeometry {
   readonly pairPolylines: ReadonlyMap<string, readonly Point[]>;
   readonly busPolylines: ReadonlyMap<string, readonly Point[]>;

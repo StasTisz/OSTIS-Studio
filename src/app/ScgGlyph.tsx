@@ -11,6 +11,7 @@ interface ScgGlyphProps {
   readonly size?: number;
 }
 
+/** Renders a miniature live Canvas 2D preview of any OSTIS 0.10 SCg node, link, or connector glyph. */
 export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 

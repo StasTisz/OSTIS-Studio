@@ -1,23 +1,26 @@
 /*
- * Document input/output hook: the single owner of "which file is open" and "how it is saved".
- * Web implementation — browser download and `<input type="file">`; the Capacitor build will
- * swap `triggerDownload` for the Filesystem/Share plugins without touching the callers.
+ * Thin React document input/output hook: manages open filename/encoding state, browser file
+ * downloads, hidden `<input type="file">`, and toast notifications. All codec & layout
+ * orchestration lives in headless `documentIoService.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createDocument } from '../core/document.ts';
-import type { ByteEncodingName } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
-import type { RenderTheme } from '../rendering/alphabet.ts';
-import { LIGHT_THEME } from '../rendering/alphabet.ts';
-import { readGwf } from '../serialization/gwf/read.ts';
-import { writeGwfWithWarnings } from '../serialization/gwf/write.ts';
-import { readScs, type ScsReadOptions } from '../serialization/scs/read.ts';
-import { DEFAULT_MAP_STANDARD_KEYNODES, writeScs } from '../serialization/scs/write.ts';
-import { layoutScgDocument } from '../rendering/layout/index.ts';
-import { UTF_8 } from '../serialization/text/encoding.ts';
+import { LIGHT_THEME, type RenderTheme } from '../rendering/alphabet.ts';
+import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
+import type { ByteEncodingName } from '../serialization/text/encoding.ts';
+import {
+  createEmptyDocumentResult,
+  decodeDocumentBytes,
+  decodeSampleDocument,
+  decodeScsDocument,
+  documentBaseName,
+  encodeGwfDocument,
+  encodeScsDocument,
+  type LoadedDocumentResult,
+} from './documentIoService.ts';
 import { exportSceneToPngBlob, exportSceneToSvgText } from './imageExport.ts';
-import { BUILTIN_SAMPLES, fetchSampleBytes, type BuiltinSample } from './samples.ts';
+import { BUILTIN_SAMPLES, fetchSampleBytes } from './samples.ts';
 
 function triggerDownload(bytes: Uint8Array | string | Blob, fileName: string, mimeType: string): void {
   const blob =
@@ -32,6 +35,7 @@ function triggerDownload(bytes: Uint8Array | string | Blob, fileName: string, mi
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Public React I/O controller interface exposed by `useDocumentIO` to `TopBar` and `App`. */
 export interface DocumentIO {
   readonly docName: string;
   readonly saveEncoding: ByteEncodingName;
@@ -50,21 +54,7 @@ export interface DocumentIO {
   readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
-function parseSample(sample: BuiltinSample, bytes: Uint8Array, scsOptions: ScsReadOptions) {
-  if (sample.format === 'scs') {
-    const result = readScs(UTF_8.decode(bytes), scsOptions);
-    const restored = result.layoutRestoredIds;
-    layoutScgDocument(result.document, restored && restored.size > 0 ? { pinnedIds: restored } : {});
-    return { document: result.document, warnings: result.warnings, encoding: 'utf-8' as ByteEncodingName };
-  }
-  const result = readGwf(bytes);
-  return { document: result.document, warnings: result.warnings, encoding: result.document.gwf?.encoding ?? 'utf-8' };
-}
-
-function scsReadOptionsFor(compact: boolean): ScsReadOptions {
-  return compact ? { foldMainIdtf: true } : { foldMainIdtf: false, hubBusThreshold: 0 };
-}
-
+/** Thin React hook binding browser file inputs, downloads, and toasts to `documentIoService.ts`. */
 export function useDocumentIO(
   controller: EditorController,
   showToast: (message: string) => void,
@@ -80,6 +70,16 @@ export function useDocumentIO(
   const [selectedSampleId, setSelectedSampleId] = useState(initialSample?.id ?? 'kr_variant_100_gwf');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const applyLoaded = useCallback(
+    (loaded: LoadedDocumentResult, fit: boolean, notifyToast: boolean): void => {
+      controller.loadDocument(loaded.document, fit);
+      setDocName(loaded.fileName);
+      setSaveEncoding(loaded.encoding);
+      if (notifyToast) showToast(loaded.toastMessage);
+    },
+    [controller, showToast],
+  );
+
   // Auto-open the default sample on startup so the canvas starts with valid OSTIS 0.10 SCg.
   useEffect(() => {
     const sample = BUILTIN_SAMPLES[0];
@@ -88,10 +88,10 @@ export function useDocumentIO(
     void fetchSampleBytes(sample.url)
       .then((bytes) => {
         if (cancelled) return;
-        const parsed = parseSample(sample, bytes, { foldMainIdtf: true });
-        controller.loadDocument(parsed.document, true);
-        setDocName(sample.fileName);
-        setSaveEncoding(parsed.encoding);
+        const loaded = decodeSampleDocument(sample.format, bytes, sample.fileName, true);
+        controller.loadDocument(loaded.document, true);
+        setDocName(loaded.fileName);
+        setSaveEncoding(loaded.encoding);
       })
       .catch(() => {
         // Keep the empty document if the sample fetch fails.
@@ -101,45 +101,15 @@ export function useDocumentIO(
     };
   }, [controller]);
 
-  const loadGwfBytes = useCallback(
-    (bytes: Uint8Array, fileName: string): void => {
-      const { document: loaded, warnings } = readGwf(bytes);
-      controller.loadDocument(loaded, true);
-      setDocName(fileName);
-      setSaveEncoding(loaded.gwf?.encoding ?? 'utf-8');
-      showToast(warnings.length > 0 ? `Открыт ${fileName} (предупреждений: ${warnings.length})` : `Открыт ${fileName}`);
-    },
-    [controller, showToast],
-  );
-
   const loadScsText = useCallback(
     (text: string, fileName = 'spec_example.scs'): void => {
       try {
-        const result = readScs(text, scsReadOptionsFor(compactScsImport));
-        const restored = result.layoutRestoredIds;
-        // Preserve restored `@ostis-studio-layout:v1` coordinates and only lay out unpinned additions.
-        layoutScgDocument(result.document, restored && restored.size > 0 ? { pinnedIds: restored } : {});
-        controller.loadDocument(result.document, true);
-        setDocName(fileName);
-        setSaveEncoding('utf-8');
-        if (result.hasLayout) {
-          showToast(
-            result.warnings.length > 0
-              ? `Открыт ${fileName} (раскладка восстановлена · предупреждений: ${result.warnings.length})`
-              : `Открыт ${fileName} (раскладка восстановлена)`,
-          );
-        } else {
-          showToast(
-            result.warnings.length > 0
-              ? `Импортирован ${fileName} (предупреждений: ${result.warnings.length})`
-              : `Импортирован ${fileName} (${result.document.elements.size} эл.)`,
-          );
-        }
+        applyLoaded(decodeScsDocument(text, fileName, compactScsImport), true, true);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Ошибка разбора SCs');
       }
     },
-    [controller, compactScsImport, showToast],
+    [applyLoaded, compactScsImport, showToast],
   );
 
   const loadSample = useCallback(
@@ -149,83 +119,61 @@ export function useDocumentIO(
       if (sample === undefined) return;
       try {
         const bytes = await fetchSampleBytes(sample.url);
-        const parsed = parseSample(sample, bytes, scsReadOptionsFor(compactScsImport));
-        controller.loadDocument(parsed.document, true);
-        setDocName(sample.fileName);
-        setSaveEncoding(parsed.encoding);
-        const verb = sample.format === 'scs' ? 'Импортирован' : 'Открыт';
-        showToast(
-          parsed.warnings.length > 0
-            ? `${verb} ${sample.fileName} (предупреждений: ${parsed.warnings.length})`
-            : `${verb} ${sample.fileName}`,
-        );
+        applyLoaded(decodeSampleDocument(sample.format, bytes, sample.fileName, compactScsImport), true, true);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Ошибка загрузки примера');
       }
     },
-    [controller, compactScsImport, showToast],
+    [applyLoaded, compactScsImport, showToast],
   );
 
   const openFile = useCallback(
     async (file: File): Promise<void> => {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (file.name.toLowerCase().endsWith('.scs')) {
-          loadScsText(UTF_8.decode(bytes), file.name);
-        } else {
-          loadGwfBytes(bytes, file.name);
-        }
+        applyLoaded(decodeDocumentBytes(bytes, file.name, compactScsImport), true, true);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Не удалось прочитать файл');
       }
     },
-    [loadGwfBytes, loadScsText, showToast],
+    [applyLoaded, compactScsImport, showToast],
   );
 
   const newDocument = useCallback((): void => {
-    controller.loadDocument(createDocument(), false);
-    setDocName('untitled.scs');
-    setSaveEncoding('utf-8');
-    showToast('Создан новый документ');
-  }, [controller, showToast]);
-
-  const baseName = useCallback((): string => docName.replace(/\.(gwf|scs)$/i, '') || 'knowledge_base', [docName]);
+    applyLoaded(createEmptyDocumentResult(), false, true);
+  }, [applyLoaded]);
 
   const saveGwf = useCallback((): void => {
     try {
-      const { bytes, warnings } = writeGwfWithWarnings(controller.getDocument(), { encoding: saveEncoding });
-      const outName = `${baseName()}.gwf`;
-      triggerDownload(bytes, outName, 'application/xml');
-      showToast(
-        warnings.length > 0
-          ? `Сохранён ${outName} (${saveEncoding}) · предупреждений 0.10→GWF: ${warnings.length} (без потерь используйте .scs)`
-          : `Сохранён ${outName} (${saveEncoding})`,
-      );
+      const encoded = encodeGwfDocument(controller.getDocument(), docName, saveEncoding);
+      triggerDownload(encoded.bytes, encoded.fileName, encoded.mimeType);
+      showToast(encoded.toastMessage);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка сохранения GWF');
     }
-  }, [baseName, controller, saveEncoding, showToast]);
+  }, [controller, docName, saveEncoding, showToast]);
 
   const downloadScs = useCallback(
     (text: string): void => {
-      const name = `${baseName()}.scs`;
+      const name = `${documentBaseName(docName)}.scs`;
       triggerDownload(text, name, 'text/plain;charset=utf-8');
       showToast(`Экспортирован ${name}`);
     },
-    [baseName, showToast],
+    [docName, showToast],
   );
 
   const saveScsFile = useCallback((): void => {
     try {
-      const { text } = writeScs(controller.getDocument(), {
+      const encoded = encodeScsDocument(controller.getDocument(), docName, {
         mapStandardKeynodes,
         includeLayout: saveScsWithLayout,
       });
-      downloadScs(text);
+      triggerDownload(encoded.text, encoded.fileName, encoded.mimeType);
+      showToast(encoded.toastMessage);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
     }
-  }, [controller, downloadScs, mapStandardKeynodes, saveScsWithLayout, showToast]);
+  }, [controller, docName, mapStandardKeynodes, saveScsWithLayout, showToast]);
 
   const exportSvg = useCallback((): void => {
     try {
@@ -233,13 +181,13 @@ export function useDocumentIO(
         theme,
         ...(hiddenIds !== undefined ? { hiddenIds } : {}),
       });
-      const outName = `${baseName()}.svg`;
+      const outName = `${documentBaseName(docName)}.svg`;
       triggerDownload(svg, outName, 'image/svg+xml;charset=utf-8');
       showToast(`Экспортирован ${outName} (${width}×${height} вектор)`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка экспорта SVG');
     }
-  }, [baseName, controller, hiddenIds, showToast, theme]);
+  }, [controller, docName, hiddenIds, showToast, theme]);
 
   const exportPng = useCallback(async (): Promise<void> => {
     try {
@@ -248,13 +196,13 @@ export function useDocumentIO(
         controller.getGeometry(),
         { theme, ...(hiddenIds !== undefined ? { hiddenIds } : {}) },
       );
-      const outName = `${baseName()}.png`;
+      const outName = `${documentBaseName(docName)}.png`;
       triggerDownload(blob, outName, 'image/png');
       showToast(`Экспортирован ${outName} (${width}×${height} px, ${scale.toFixed(1)}×)`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
     }
-  }, [baseName, controller, hiddenIds, showToast, theme]);
+  }, [controller, docName, hiddenIds, showToast, theme]);
 
   return {
     docName,

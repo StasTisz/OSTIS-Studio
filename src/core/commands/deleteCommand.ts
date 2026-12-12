@@ -8,6 +8,7 @@ import type { ElementKind, ScgDocument } from '../model.ts';
 import { RemoveElementCommand, SetParentCommand } from './elementCommands.ts';
 import { requireElement } from './shared.ts';
 
+/** Options controlling cascade deletion of contours and their descendants. */
 export interface DeleteOptions {
   /** If true, recursively delete elements inside deleted contours; if false (default), reparent them to the nearest surviving ancestor. */
   deleteContourChildren?: boolean;
@@ -15,6 +16,10 @@ export interface DeleteOptions {
 
 const DELETE_ORDER: readonly ElementKind[] = ['pair', 'bus', 'node', 'contour'];
 
+/**
+ * Builds a single `CompositeCommand` that deletes `ids` together with all dependent buses,
+ * incident pairs, and (optionally) contour children, reparenting surviving children otherwise.
+ */
 export function createDeleteCommand(
   doc: ScgDocument,
   ids: readonly string[],

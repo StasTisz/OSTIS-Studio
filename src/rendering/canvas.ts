@@ -4,10 +4,15 @@
  * `CanvasRenderingContext2D` satisfies this interface automatically.
  */
 
+/** Minimal text measurement result returned by `Canvas2DContext.measureText`. */
 export interface CanvasTextMetricsLike {
   readonly width: number;
 }
 
+/**
+ * DOM-free 2D drawing surface implemented by both browser `CanvasRenderingContext2D`
+ * and pure-ES2023 `SvgCanvas2DContext` for 1:1 Canvas/SVG/PNG rendering parity.
+ */
 export interface Canvas2DContext {
   fillStyle: string;
   strokeStyle: string;

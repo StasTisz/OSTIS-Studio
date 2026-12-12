@@ -5,12 +5,14 @@
 import type { Point } from '../core/model.ts';
 import type { Rect } from './geometry.ts';
 
+/** 2D affine camera state mapping scene coordinates to CSS screen pixels (`p * zoom + pan`). */
 export interface Viewport {
   readonly panX: number;
   readonly panY: number;
   readonly zoom: number;
 }
 
+/** Optional zoom clamping bounds (`minZoom` / `maxZoom`) for camera operations. */
 export interface ViewportLimits {
   readonly minZoom?: number;
   readonly maxZoom?: number;
@@ -26,6 +28,7 @@ function clampZoom(zoom: number, limits: ViewportLimits = {}): number {
   return Math.min(maxZoom, Math.max(minZoom, zoom));
 }
 
+/** Creates a `Viewport` with clamped zoom (default `zoom = 1`, `pan = (0, 0)`). */
 export function createViewport(init: Partial<Viewport> = {}, limits?: ViewportLimits): Viewport {
   return {
     panX: init.panX ?? 0,
@@ -34,6 +37,7 @@ export function createViewport(init: Partial<Viewport> = {}, limits?: ViewportLi
   };
 }
 
+/** Transforms a point from scene coordinates into CSS screen coordinates. */
 export function sceneToScreen(vp: Viewport, p: Point): Point {
   return {
     x: p.x * vp.zoom + vp.panX,
@@ -41,6 +45,7 @@ export function sceneToScreen(vp: Viewport, p: Point): Point {
   };
 }
 
+/** Transforms a point from CSS screen coordinates into scene coordinates. */
 export function screenToScene(vp: Viewport, p: Point): Point {
   return {
     x: (p.x - vp.panX) / vp.zoom,
@@ -48,6 +53,7 @@ export function screenToScene(vp: Viewport, p: Point): Point {
   };
 }
 
+/** Returns a new `Viewport` shifted by `(dxScreen, dyScreen)` CSS pixels. */
 export function panBy(vp: Viewport, dxScreen: number, dyScreen: number): Viewport {
   return {
     panX: vp.panX + dxScreen,

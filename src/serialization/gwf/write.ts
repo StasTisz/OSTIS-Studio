@@ -1,6 +1,5 @@
 import {
   getDisplayIdtf,
-  isLegacyTemporalFuzzyPair,
   type ScgDocument,
   type ScgElement,
   type Point,
@@ -8,16 +7,22 @@ import {
   type ScgContour,
   type ScgNode,
   type ScgPair,
-  type GwfVersion,
-  type ByteEncodingName,
   type ScgText,
 } from '../../core/model.ts';
 import { isGwfArcScType, scTypeToGwfNodeType, scTypeToGwfPairType } from './types.ts';
-import { byteEncoding, type ByteEncoding } from '../text/encoding.ts';
+import { byteEncoding, type ByteEncoding, type ByteEncodingName } from '../text/encoding.ts';
 import { XmlWriter } from '../xml/xml.ts';
-import { CONTENT_EXTRA_PREFIX, CONTENT_GWF_BY_KIND, GWF_EXTRA_PREFIX, GWF_IDTF_POS_KEY } from './format.ts';
+import {
+  CONTENT_EXTRA_PREFIX,
+  CONTENT_GWF_BY_KIND,
+  GWF_EXTRA_PREFIX,
+  GWF_IDTF_POS_KEY,
+  isLegacyTemporalFuzzyPair,
+  type GwfVersion,
+} from './format.ts';
 import { GwfError } from './read.ts';
 
+/** Dialect version and byte encoding overrides accepted by `writeGwf` / `writeGwfWithWarnings`. */
 export interface GwfWriteOptions {
   /** Dialect label to write; defaults to the one the document was read with. */
   version?: GwfVersion;
@@ -25,6 +30,7 @@ export interface GwfWriteOptions {
   encoding?: ByteEncodingName;
 }
 
+/** Encoded GWF bytes plus any OSTIS 0.10-to-GWF downgrade warnings from `writeGwfWithWarnings`. */
 export interface GwfWriteResult {
   readonly bytes: Uint8Array;
   readonly warnings: string[];

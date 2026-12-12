@@ -1,20 +1,22 @@
-import type {
-  GwfDocumentMeta,
-  Point,
-  ScgBus,
-  ScgContour,
-  ScgDocument,
-  ScgElement,
-  ScgElementByKind,
-  ElementKind,
-  ScgNode,
-  ScgPair,
+import {
+  copyInferredScType,
+  type GwfDocumentMeta,
+  type Point,
+  type ScgBus,
+  type ScgContour,
+  type ScgDocument,
+  type ScgElement,
+  type ScgElementByKind,
+  type ElementKind,
+  type ScgNode,
+  type ScgPair,
 } from './model.ts';
 import { isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from './types.ts';
 
 /** `parentId` value of objects that are not inside a contour. */
 export const NO_PARENT = '0';
 
+/** Creates an empty `ScgDocument`, optionally seeded with source-format metadata. */
 export function createDocument(init: { gwf?: Partial<GwfDocumentMeta> } = {}): ScgDocument {
   return {
     ...(init.gwf !== undefined
@@ -50,10 +52,12 @@ export function nextId(doc: ScgDocument): string {
   return String(max + 1);
 }
 
+/** Looks up an element by `id`, returning `undefined` when not present. */
 export function getElement(doc: ScgDocument, id: string): ScgElement | undefined {
   return doc.elements.get(id);
 }
 
+/** Returns all elements of the requested `kind` in document insertion order. */
 export function byKind<K extends ElementKind>(doc: ScgDocument, kind: K): ScgElementByKind[K][] {
   const result: ScgElementByKind[K][] = [];
   for (const element of doc.elements.values()) {
@@ -79,6 +83,7 @@ export function busOfNode(doc: ScgDocument, nodeId: string): ScgBus | undefined 
   return undefined;
 }
 
+/** Initialization parameters for `buildNode` / `createNode`. */
 export interface NewNodeInit {
   scType?: number;
   inferredScType?: number;
@@ -91,6 +96,7 @@ export interface NewNodeInit {
   content?: Partial<ScgContentInit>;
 }
 
+/** Content descriptor fields accepted inside `NewNodeInit.content`. */
 export interface ScgContentInit {
   kind: ScgNode['content']['kind'];
   mimeType: string;
@@ -128,7 +134,7 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
     shapeColor: init.shapeColor ?? 0,
     text: { font: 'Arial', fontSize: 12 },
     scType,
-    ...(init.inferredScType !== undefined ? { inferredScType: init.inferredScType } : {}),
+    ...copyInferredScType(init),
     ...(init.visualAliasOfId !== undefined ? { visualAliasOfId: init.visualAliasOfId } : {}),
     pos: init.pos !== undefined ? { x: init.pos.x, y: init.pos.y } : { x: 0, y: 0 },
     content: {
@@ -146,6 +152,7 @@ export function createNode(doc: ScgDocument, init: NewNodeInit): ScgNode {
   return addElement(doc, buildNode(doc, init));
 }
 
+/** Initialization parameters for `buildPair` / `createPair`. */
 export interface NewPairInit {
   scType?: number;
   beginId: string;
@@ -184,10 +191,12 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
   };
 }
 
+/** Builds a pair and inserts it into `doc` in one step (see `buildPair`). */
 export function createPair(doc: ScgDocument, init: NewPairInit): ScgPair {
   return addElement(doc, buildPair(doc, init));
 }
 
+/** Initialization parameters for `buildBus` / `createBus`. */
 export interface NewBusInit {
   ownerId: string;
   /** At least two points: the first lies on the owner node, the last is the free end. */
@@ -211,10 +220,12 @@ export function buildBus(doc: ScgDocument, init: NewBusInit, id?: string): ScgBu
   };
 }
 
+/** Builds a bus and inserts it into `doc` in one step (see `buildBus`). */
 export function createBus(doc: ScgDocument, init: NewBusInit): ScgBus {
   return addElement(doc, buildBus(doc, init));
 }
 
+/** Initialization parameters for `buildContour` / `createContour`. */
 export interface NewContourInit {
   /** At least three points. */
   points: Point[];
@@ -238,10 +249,12 @@ export function buildContour(doc: ScgDocument, init: NewContourInit, id?: string
   };
 }
 
+/** Builds a contour and inserts it into `doc` in one step (see `buildContour`). */
 export function createContour(doc: ScgDocument, init: NewContourInit): ScgContour {
   return addElement(doc, buildContour(doc, init));
 }
 
+/** Structural or referential integrity problem reported by `validateDocument`. */
 export interface ScgIssue {
   /** Id of the broken element, or null for a document-level problem. */
   elementId: string | null;

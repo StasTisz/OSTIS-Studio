@@ -41,6 +41,7 @@ export function scsLevel1ConnectorToScType(prefix: string, name: string | undefi
   }
 }
 
+/** Semantic accumulator driven by `ScsParser` to resolve aliases, fold structural keynode declarations, and emit `ScsIr`. */
 export class ParserSemantics {
   private readonly warnings: string[] = [];
   private counter = 0;
@@ -57,6 +58,11 @@ export class ParserSemantics {
   private readonly declaredInlineLinks: {
     readonly scopeIrId: string;
     readonly ref: Extract<IrRef, { kind: 'link' }>;
+  }[] = [];
+  private readonly anonDeclaredScType = new Map<string, number>(); // anonKey -> combined ScType bits
+  private readonly declaredAnons: {
+    readonly scopeIrId: string;
+    readonly ref: Extract<IrRef, { kind: 'anon' }>;
   }[] = [];
   private readonly triples: IrTriple[] = [];
 
@@ -156,6 +162,17 @@ export class ParserSemantics {
           this.declaredInlineLinks.push({ scopeIrId, ref: effectiveDst });
           return { kind: 'pair', irId: this.nextIrId('decl') };
         }
+        if (effectiveDst.kind === 'anon') {
+          const existing = this.anonDeclaredScType.get(effectiveDst.key);
+          const merged = this.combineDeclaredBits(`Anonymous node "${effectiveDst.key}"`, existing, scTypeBits);
+          this.anonDeclaredScType.set(effectiveDst.key, merged);
+          this.declaredAnons.push({ scopeIrId, ref: effectiveDst });
+          return { kind: 'pair', irId: this.nextIrId('decl') };
+        }
+        if (effectiveDst.kind === 'contour') {
+          this.combineDeclaredBits(`Contour "${effectiveDst.irId}"`, ScType.NodeStructure.value, scTypeBits);
+          return { kind: 'pair', irId: this.nextIrId('decl') };
+        }
       }
     }
 
@@ -211,6 +228,8 @@ export class ParserSemantics {
       declaredNamesInScope: this.declaredNamesInScope,
       linkDeclaredScType: this.linkDeclaredScType,
       declaredInlineLinks: this.declaredInlineLinks,
+      anonDeclaredScType: this.anonDeclaredScType,
+      declaredAnons: this.declaredAnons,
       warnings: this.warnings,
     };
   }

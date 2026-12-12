@@ -1,5 +1,5 @@
 {
-  "scMachineImage": "ostis/sc-machine:0.10.0",
+  "scMachineImage": "ostis/sc-machine:0.10.2",
   "scMachineRepo": "ostis-ai/sc-machine",
   "scMachineRef": "main",
   "scsGrammar": {
@@ -13,5 +13,16 @@
   "scTypesHeader": {
     "upstreamPath": "sc-memory/sc-core/include/sc-core/sc_types.h"
   },
-  "tsScClientVersion": "0.5.0"
+  "tsScClientVersion": "0.5.0",
+  "metasystem": {
+    "ostisMetasystemRepo": "ostis-ai/ostis-metasystem",
+    "ostisMetasystemRef": "main",
+    "ostisMetasystemCommit": "2117b14ec7fda094b31764e517d61e124eaad59f",
+    "imsKbRepo": "ostis-ai/ims.ostis.kb",
+    "imsKbRef": "main",
+    "imsKbCommit": "592145835643500878d5fc837df99009cd756c24",
+    "ostisStandardRepo": "ostis-ai/ostis-standard",
+    "ostisStandardCommit": "196a74eca0ebba10f250ff59129e46fa119a48f9",
+    "scComponentManagerRepo": "ostis-ai/sc-component-manager"
+  }
 }

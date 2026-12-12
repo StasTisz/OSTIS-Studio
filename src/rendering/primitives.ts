@@ -7,15 +7,25 @@ import { NO_PARENT } from '../core/document.ts';
 import type { Point, ScgDocument, ScgNode } from '../core/model.ts';
 import { isNotDefineNodeScType, isVarNodeScType } from '../core/types.ts';
 
+/** Radius (scene px) of a circular constant SCg node. */
 export const NODE_RADIUS = 10;
+/** Half-size (scene px) of a square variable SCg node. */
 export const NODE_VAR_HALF = 9;
+/** Radius (scene px) of an unspecified (`not_define`) SCg node dot. */
 export const NODE_NOT_DEFINE_RADIUS = 4;
+/** Minimum width (scene px) of a visible text `sc-link` card. */
 export const LINK_MIN_WIDTH = 44;
+/** Maximum width (scene px) of a visible text `sc-link` card before wrapping. */
 export const LINK_MAX_WIDTH = 220;
+/** Minimum height (scene px) of a visible text `sc-link` card. */
 export const LINK_MIN_HEIGHT = 28;
+/** Horizontal padding (scene px) inside a visible `sc-link` card. */
 export const LINK_PADDING_X = 10;
+/** Vertical padding (scene px) inside a visible `sc-link` card. */
 export const LINK_PADDING_Y = 6;
+/** Stroke thickness (scene px) of an `ScgBus` trunk. */
 export const BUS_WIDTH = 5;
+/** Maximum quadratic corner rounding radius (scene px) for contour polygons. */
 export const CONTOUR_CORNER_RADIUS = 16;
 
 const LINK_CHAR_WIDTH = 7.2;
@@ -23,6 +33,7 @@ const LINK_LINE_HEIGHT = 16;
 const LINK_MAX_LINES = 4;
 const LINK_MAX_CHARS_PER_LINE = 28;
 
+/** Axis-aligned 2D bounding rectangle in scene coordinates. */
 export interface Rect {
   readonly minX: number;
   readonly minY: number;
@@ -30,29 +41,36 @@ export interface Rect {
   readonly maxY: number;
 }
 
+/** Measured dimensions and wrapped text lines for a visible `sc-link` card. */
 export interface LinkBox {
   readonly width: number;
   readonly height: number;
   readonly lines: readonly string[];
 }
 
+/** Fixed width (scene px) of an embedded `image/*` `sc-link` preview card. */
 export const IMAGE_CARD_WIDTH = 132;
+/** Fixed height (scene px) of an embedded `image/*` `sc-link` preview card. */
 export const IMAGE_CARD_HEIGHT = 92;
 
+/** True when `node` carries non-empty content and has its card visibility flag enabled. */
 export function isVisibleLink(node: ScgNode): boolean {
   return node.content.kind !== 'empty' && node.content.visible;
 }
 
+/** True when a MIME type string belongs to the `image/*` media family. */
 export function isImageMimeType(mimeType: string): boolean {
   return mimeType.trim().toLowerCase().startsWith('image/');
 }
 
+/** Builds a `data:<mime>;base64,...` URI for binary `sc-link` nodes, or `undefined` if non-binary/empty. */
 export function buildContentDataUrl(node: ScgNode): string | undefined {
   if (node.content.kind !== 'data' || node.content.data.length === 0) return undefined;
   const mime = node.content.mimeType.trim() || 'application/octet-stream';
   return `data:${mime};base64,${node.content.data}`;
 }
 
+/** True when `node` holds a non-empty base64 `image/*` payload renderable as an image card. */
 export function isRenderableImageNode(node: ScgNode): boolean {
   return node.content.kind === 'data' && isImageMimeType(node.content.mimeType) && node.content.data.length > 0;
 }
@@ -322,6 +340,7 @@ function segmentIntersection(
   return { x: x1 + t * rx, y: y1 + t * ry };
 }
 
+/** Returns total Euclidean arc length of an open polyline in scene units. */
 export function polylineLength(points: readonly Point[]): number {
   let total = 0;
   for (let i = 1; i < points.length; i++) {
@@ -360,10 +379,12 @@ export function samplePolylineAtLength(
   return null;
 }
 
+/** Returns shortest Euclidean distance from `target` to an open or closed polyline. */
 export function distanceToPolyline(points: readonly Point[], target: Point, closed = false): number {
   return closestDotOnPolyline(points, target, closed).distance;
 }
 
+/** Ray-casting point-in-polygon test for a simple closed polygon. */
 export function pointInPolygon(points: readonly Point[], target: Point): boolean {
   if (points.length < 3) return false;
   let inside = false;
@@ -378,6 +399,7 @@ export function pointInPolygon(points: readonly Point[], target: Point): boolean
   return inside;
 }
 
+/** Shoelace unsigned area of a closed polygon in squared scene units. */
 export function polygonArea(points: readonly Point[]): number {
   if (points.length < 3) return 0;
   let sum = 0;
@@ -395,6 +417,7 @@ export function polygonBboxCenter(points: readonly Point[]): Point {
   return { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 };
 }
 
+/** Axis-aligned bounding rectangle of a point set (zeroed rect when empty). */
 export function polygonBbox(points: readonly Point[]): Rect {
   const first = points[0];
   if (first === undefined) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };

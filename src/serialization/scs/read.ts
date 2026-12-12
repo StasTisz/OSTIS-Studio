@@ -16,11 +16,13 @@ import { parseScs } from './parser.ts';
 
 export { ScsParseError } from './error.ts';
 
+/** Options controlling SCs reading, semantic folding, and `@ostis-studio-layout:v1` restoration. */
 export interface ScsReadOptions extends BuildOptions {
   /** Skip restoring any embedded `@ostis-studio-layout:v1` comment block. Default: false. */
   readonly ignoreLayout?: boolean;
 }
 
+/** Result of `readScs`: constructed `ScgDocument`, warnings, and optional restored layout IDs. */
 export interface ScsReadResult {
   readonly document: ScgDocument;
   readonly warnings: string[];

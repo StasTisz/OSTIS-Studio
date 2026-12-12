@@ -3,6 +3,7 @@
  * scene geometry (`rendering/geometry.ts`) and pair ordering. Pure ES2023, no dependencies.
  */
 
+/** Result of deterministic topological sorting produced by `topoSort`. */
 export interface TopoSortResult<T> {
   /** `nodes` reordered so that every node comes after all of its dependencies. */
   readonly ordered: T[];

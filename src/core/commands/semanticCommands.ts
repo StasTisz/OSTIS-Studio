@@ -3,10 +3,19 @@
  */
 
 import type { ScgCommand } from '../history.ts';
-import { GWF_LEGACY_TYPE_KEY, isValidSystemIdtf, type ScgContent, type ScgDocument } from '../model.ts';
+import {
+  clearInferredScType,
+  clearLegacyFormatHints,
+  isValidSystemIdtf,
+  restoreLegacyFormatHints,
+  setInferredScType,
+  type ScgContent,
+  type ScgDocument,
+} from '../model.ts';
 import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from '../types.ts';
 import { requireElement, requireNode, requirePair } from './shared.ts';
 
+/** Updates an element's SCs `systemIdtf` with optional coalescing via `mergeKey`. */
 export class SetSystemIdtfCommand implements ScgCommand {
   readonly label = 'Edit system identifier';
   private readonly id: string;
@@ -47,6 +56,7 @@ export class SetSystemIdtfCommand implements ScgCommand {
   }
 }
 
+/** Sets or removes (when empty) an element's `nrel_main_idtf` entry for a given language id. */
 export class SetMainIdtfCommand implements ScgCommand {
   readonly label = 'Edit main identifier';
   private readonly id: string;
@@ -101,6 +111,7 @@ export class SetMainIdtfCommand implements ScgCommand {
   }
 }
 
+/** Changes a node's canonical OSTIS 0.10 `scType` bitmask and clears any heuristic `inferredScType`. */
 export class SetNodeTypeCommand implements ScgCommand {
   readonly label = 'Change node type';
   private readonly id: string;
@@ -120,10 +131,11 @@ export class SetNodeTypeCommand implements ScgCommand {
     const node = requireNode(doc, this.id);
     if (this.prevType === undefined) {
       this.prevType = node.scType;
-      this.prevInferredType = node.inferredScType;
+      this.prevInferredType = clearInferredScType(node);
+    } else {
+      clearInferredScType(node);
     }
     node.scType = this.newType;
-    delete node.inferredScType;
   }
 
   undo(doc: ScgDocument): void {
@@ -132,20 +144,17 @@ export class SetNodeTypeCommand implements ScgCommand {
     }
     const node = requireNode(doc, this.id);
     node.scType = this.prevType;
-    if (this.prevInferredType !== undefined) {
-      node.inferredScType = this.prevInferredType;
-    } else {
-      delete node.inferredScType;
-    }
+    setInferredScType(node, this.prevInferredType);
   }
 }
 
+/** Changes a pair's canonical OSTIS 0.10 `scType` bitmask and clears stale legacy format hints. */
 export class SetPairTypeCommand implements ScgCommand {
   readonly label = 'Change pair type';
   private readonly id: string;
   private readonly newType: number;
   private prevType: number | undefined;
-  private prevLegacyType: string | undefined;
+  private prevLegacyHints: Record<string, string> | undefined;
 
   constructor(id: string, newType: number) {
     if (!isValidPairScType(newType)) {
@@ -159,13 +168,11 @@ export class SetPairTypeCommand implements ScgCommand {
     const pair = requirePair(doc, this.id);
     if (this.prevType === undefined) {
       this.prevType = pair.scType;
-      this.prevLegacyType = pair.extra?.[GWF_LEGACY_TYPE_KEY];
+      this.prevLegacyHints = clearLegacyFormatHints(pair);
+    } else {
+      clearLegacyFormatHints(pair);
     }
     pair.scType = this.newType;
-    if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
-      delete pair.extra[GWF_LEGACY_TYPE_KEY];
-      if (Object.keys(pair.extra).length === 0) delete pair.extra;
-    }
   }
 
   undo(doc: ScgDocument): void {
@@ -174,16 +181,11 @@ export class SetPairTypeCommand implements ScgCommand {
     }
     const pair = requirePair(doc, this.id);
     pair.scType = this.prevType;
-    if (this.prevLegacyType !== undefined) {
-      pair.extra ??= {};
-      pair.extra[GWF_LEGACY_TYPE_KEY] = this.prevLegacyType;
-    } else if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
-      delete pair.extra[GWF_LEGACY_TYPE_KEY];
-      if (Object.keys(pair.extra).length === 0) delete pair.extra;
-    }
+    restoreLegacyFormatHints(pair, this.prevLegacyHints);
   }
 }
 
+/** Updates a node's `sc-link` content payload and keeps its `SC_TYPE_NODE_LINK` bit in sync. */
 export class SetContentCommand implements ScgCommand {
   readonly label = 'Change node content';
   private readonly id: string;
@@ -232,6 +234,7 @@ export class SetContentCommand implements ScgCommand {
   }
 }
 
+/** Partial endpoint update payload for `ReconnectPairCommand`. */
 export interface ReconnectPairPatch {
   readonly beginId?: string;
   readonly endId?: string;
@@ -239,6 +242,7 @@ export interface ReconnectPairPatch {
   readonly endDot?: number;
 }
 
+/** Reattaches a pair's begin/end element references and/or polyline attachment `dot` offsets. */
 export class ReconnectPairCommand implements ScgCommand {
   readonly label = 'Reconnect pair';
   private readonly id: string;
@@ -282,6 +286,7 @@ export class ReconnectPairCommand implements ScgCommand {
   }
 }
 
+/** Reverses a pair's direction (`beginId`/`endId`, `beginDot`/`endDot`, and bend point order). */
 export class ReversePairCommand implements ScgCommand {
   readonly label = 'Reverse pair';
   private readonly id: string;

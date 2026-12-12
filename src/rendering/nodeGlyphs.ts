@@ -2,7 +2,7 @@
  * SCg node, inner semantic symbol, and `sc-link` / URL card glyph drawing on `Canvas2DContext`.
  */
 
-import type { ScgNode } from '../core/model.ts';
+import { getEffectiveScType, hasInferredScType, type ScgNode } from '../core/model.ts';
 import {
   ScType,
   decomposeNodeScType,
@@ -135,6 +135,7 @@ function drawNodeInnerMark(
   }
 }
 
+/** Draws an `ScgNode` as either a visible `sc-link` card (text/image/file) or a canonical SCg node glyph. */
 export function drawNode(
   ctx: Canvas2DContext,
   node: ScgNode,
@@ -182,8 +183,8 @@ export function drawNode(
     return;
   }
 
-  const isInferred = node.inferredScType !== undefined;
-  const struct = decomposeNodeScType(node.inferredScType ?? node.scType).semantic;
+  const isInferred = hasInferredScType(node);
+  const struct = decomposeNodeScType(getEffectiveScType(node)).semantic;
   ctx.fillStyle = theme.nodeFill;
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.0;

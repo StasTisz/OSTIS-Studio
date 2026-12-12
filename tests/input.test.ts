@@ -3,15 +3,21 @@ import { test } from 'node:test';
 import {
   NO_PARENT,
   byKind,
+  createBus,
   createContour,
   createDocument,
   createNode,
   createPair,
   validateDocument,
 } from '../src/core/document.ts';
+import { computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { EditorController } from '../src/input/controller.ts';
+import { DocumentSessionStore } from '../src/input/documentSessionStore.ts';
+import { GeometryCache } from '../src/input/geometryCache.ts';
+import { SelectionStore } from '../src/input/selectionStore.ts';
 import type { PointerSample } from '../src/input/types.ts';
-import { ScType } from '../src/core/types.ts';
+import { ViewportStore } from '../src/input/viewportStore.ts';
+import { CONTOUR_SC_TYPE, ScType } from '../src/core/types.ts';
 
 function ptr(overrides: Partial<PointerSample> & Pick<PointerSample, 'x' | 'y'>): PointerSample {
   return {
@@ -409,4 +415,549 @@ test('eraser deletes only a bend vertex when tapped on it, and deletes whole pai
   ctrl.onPointerUp(ptr({ pointerType: 'mouse', x: 35, y: 40, buttons: 0 }));
 
   assert.equal(doc.elements.has(pair.id), false);
+});
+
+test('SelectionStore, ViewportStore, and GeometryCache manage headless state cleanly', () => {
+  const selection = new SelectionStore();
+  selection.select(['1', '2', 'missing'], (id) => id !== 'missing');
+  assert.deepEqual([...selection.getSelectedIds()], ['1', '2']);
+  assert.equal(selection.add('2'), false);
+  assert.equal(selection.add('3'), true);
+  selection.toggle('1');
+  assert.deepEqual([...selection.getSelectedIds()], ['2', '3']);
+  assert.equal(selection.setHoveredId('3'), true);
+  assert.equal(selection.setHoveredId('3'), false);
+  assert.equal(
+    selection.prune((id) => id === '2'),
+    true,
+  );
+  assert.deepEqual([...selection.getSelectedIds()], ['2']);
+  assert.equal(selection.getHoveredId(), null);
+  assert.equal(selection.clear(), true);
+  assert.equal(selection.clear(), false);
+
+  const vpStore = new ViewportStore(undefined, 800, 600);
+  vpStore.panBy(40, -20);
+  assert.deepEqual(vpStore.getViewport(), { panX: 40, panY: -20, zoom: 1 });
+  vpStore.zoomAt({ x: 40, y: -20 }, 2);
+  assert.equal(vpStore.getViewport().zoom, 2);
+  assert.deepEqual(vpStore.screenToScene({ x: 40, y: -20 }), { x: 0, y: 0 });
+  vpStore.setSurfaceSize(1000, 500);
+  assert.deepEqual(vpStore.getSurfaceSize(), { width: 1000, height: 500 });
+  const fitted = vpStore.fitBounds({ minX: 0, minY: 0, maxX: 200, maxY: 100 }, 50);
+  assert.ok(fitted.zoom > 0);
+
+  const doc = createDocument();
+  createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 10, y: 10 } });
+  const cache = new GeometryCache();
+  const g0 = cache.get(doc, 0);
+  assert.equal(cache.get(doc, 0), g0);
+  const g1 = cache.get(doc, 1);
+  assert.notEqual(g1, g0);
+  cache.invalidate();
+  assert.notEqual(cache.get(doc, 1), g1);
+});
+
+test('DocumentSessionStore indexes ScAddrs, binds updates, and handles reassignment cleanly', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  a.scAddr = 101;
+
+  const session = new DocumentSessionStore(doc);
+  assert.equal(session.getElementIdByScAddr(101), a.id);
+  assert.equal(session.getScAddrByElementId(a.id), 101);
+  assert.equal(session.getRevision(), 0);
+
+  // Binding same addr is a no-op; binding unknown element is ignored.
+  assert.equal(
+    session.bindScAddrs(
+      new Map([
+        [a.id, 101],
+        ['missing', 999],
+      ]),
+    ),
+    0,
+  );
+  assert.equal(session.getRevision(), 0);
+
+  // Reassigning addr 101 from `a` to `b` clears `a.scAddr` and bumps revision once.
+  assert.equal(session.bindScAddrs(new Map([[b.id, 101]])), 1);
+  assert.equal(a.scAddr, undefined);
+  assert.equal(b.scAddr, 101);
+  assert.equal(session.getElementIdByScAddr(101), b.id);
+  assert.equal(session.getScAddrByElementId(a.id), undefined);
+  assert.equal(session.getRevision(), 1);
+});
+
+test('EditorController.applyExternalDelta handles nested creates, scAddr updates, cascade deletes, warnings, and optional undo', () => {
+  const doc = createDocument();
+  const existing = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'existing',
+    mainIdtfs: { lang_ru: 'Старое', lang_en: 'Old' },
+  });
+  existing.scAddr = 500;
+  const alias = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    visualAliasOfId: existing.id,
+    systemIdtf: 'existing',
+  });
+  createBus(doc, {
+    ownerId: existing.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 0, y: 50 },
+    ],
+  });
+
+  const ctrl = new EditorController(doc);
+  ctrl.select([existing.id]);
+  let notifications = 0;
+  ctrl.subscribe(() => {
+    notifications++;
+  });
+
+  // 1. Empty delta is a no-op (no revision bump, no listener notification).
+  const emptyRes = ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [] });
+  assert.equal(emptyRes.changed, false);
+  assert.equal(ctrl.getRevision(), 0);
+  assert.equal(notifications, 0);
+
+  // 2. Create nested contours (child listed before parent), nodes, pair, and pair-on-pair; update `existing` by scAddr fallback.
+  const applyRes = ctrl.applyExternalDelta({
+    created: [
+      {
+        id: 'c_inner',
+        kind: 'contour',
+        scType: CONTOUR_SC_TYPE,
+        systemIdtf: 'inner_struct',
+        mainIdtfs: {},
+        parentId: 'c_outer',
+        scAddr: 601,
+      },
+      {
+        id: 'c_outer',
+        kind: 'contour',
+        scType: CONTOUR_SC_TYPE,
+        systemIdtf: 'outer_struct',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+        scAddr: 600,
+      },
+      {
+        id: 'n_remote',
+        kind: 'node',
+        scType: ScType.ConstNodeClass.value,
+        systemIdtf: 'concept_remote',
+        mainIdtfs: { lang_ru: 'Удалённый' },
+        parentId: 'c_inner',
+        scAddr: 602,
+      },
+      {
+        id: 'n_attr',
+        kind: 'node',
+        scType: ScType.ConstNodeRole.value,
+        systemIdtf: 'rrel_1',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+        scAddr: 603,
+      },
+      {
+        id: 'p_attr',
+        kind: 'pair',
+        scType: ScType.ConstPermPosArc.value,
+        systemIdtf: '',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+        beginId: 'n_attr',
+        endId: 'p_main',
+        scAddr: 605,
+      },
+      {
+        id: 'p_main',
+        kind: 'pair',
+        scType: ScType.ConstCommonArc.value,
+        systemIdtf: '',
+        mainIdtfs: {},
+        parentId: 'c_inner',
+        beginId: existing.id,
+        endId: 'n_remote',
+        scAddr: 604,
+      },
+      {
+        id: 'p_bad',
+        kind: 'pair',
+        scType: ScType.ConstPermPosArc.value,
+        systemIdtf: '',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+        beginId: 'missing_a',
+        endId: 'missing_b',
+      },
+    ],
+    updated: [
+      {
+        id: 'remote_alias_id_not_local',
+        kind: 'node',
+        scType: ScType.ConstNodeNonRole.value,
+        systemIdtf: 'nrel_updated',
+        mainIdtfs: { lang_ru: 'Новое' },
+        parentId: 'c_outer',
+        scAddr: 500,
+      },
+    ],
+    deletedIds: [],
+  });
+
+  assert.equal(applyRes.changed, true);
+  assert.equal(applyRes.createdIds.length, 6);
+  assert.deepEqual(applyRes.updatedIds, [existing.id]);
+  assert.equal(applyRes.warnings.length, 1);
+  assert.match(applyRes.warnings[0] ?? '', /unresolved endpoints/);
+  assert.equal(ctrl.getHistory().undoCount, 0, 'default external delta does not pollute local undo stack');
+  assert.equal(ctrl.getRevision(), 1);
+  assert.equal(notifications, 1);
+  assert.equal(existing.systemIdtf, 'nrel_updated');
+  assert.deepEqual(existing.mainIdtfs, { lang_ru: 'Новое' });
+  assert.equal(existing.scType, ScType.ConstNodeNonRole.value);
+  assert.equal(existing.parentId, 'c_outer');
+  assert.equal(ctrl.getSession().getElementIdByScAddr(604), 'p_main');
+  assert.deepEqual(validateDocument(doc), []);
+
+  // 3. Delete `existing` with `recordInHistory: true`: cascades to its visual alias, bus, and incident pairs, and prunes selection.
+  const delRes = ctrl.applyExternalDelta(
+    { created: [], updated: [], deletedIds: [existing.id] },
+    { recordInHistory: true },
+  );
+  assert.equal(delRes.changed, true);
+  assert.equal(doc.elements.has(existing.id), false);
+  assert.equal(doc.elements.has(alias.id), false);
+  assert.equal(doc.elements.has('p_main'), false);
+  assert.equal(doc.elements.has('p_attr'), false);
+  assert.equal(ctrl.getSelectedIds().size, 0);
+  assert.equal(ctrl.getSession().getElementIdByScAddr(500), undefined);
+  assert.equal(ctrl.getHistory().undoCount, 1);
+
+  // Undo restores all deleted elements and ScAddr index cleanly.
+  assert.equal(ctrl.undo(), true);
+  assert.equal(doc.elements.has(existing.id), true);
+  assert.equal(doc.elements.has(alias.id), true);
+  assert.equal(ctrl.getSession().getElementIdByScAddr(500), existing.id);
+});
+
+test('DocumentSessionStore.bindScAddrs handles swaps and colliding addresses without losing bindings', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  a.scAddr = 100;
+  b.scAddr = 200;
+
+  const session = new DocumentSessionStore(doc);
+  assert.equal(
+    session.bindScAddrs(
+      new Map([
+        [a.id, 200],
+        [b.id, 100],
+      ]),
+    ),
+    2,
+  );
+  assert.equal(a.scAddr, 200);
+  assert.equal(b.scAddr, 100);
+  assert.equal(session.getElementIdByScAddr(200), a.id);
+  assert.equal(session.getElementIdByScAddr(100), b.id);
+
+  // Colliding target addr in the same batch: last writer wins and evicts the earlier element cleanly.
+  assert.equal(
+    session.bindScAddrs(
+      new Map([
+        [a.id, 500],
+        [b.id, 500],
+      ]),
+    ),
+    1,
+  );
+  assert.equal(a.scAddr, undefined);
+  assert.equal(b.scAddr, 500);
+  assert.equal(session.getElementIdByScAddr(500), b.id);
+  assert.equal(session.getScAddrByElementId(a.id), undefined);
+});
+
+test('applyExternalDelta handles simultaneous delete+reparent, pair reconnect, cascade guard, and preserves bus/alias attachments', () => {
+  const doc = createDocument();
+  const cOld = createContour(doc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+    systemIdtf: 'c_old',
+  });
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1', parentId: cOld.id });
+  const nOrphan = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n_orphan', parentId: cOld.id });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2' });
+  const nDead = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n_dead' });
+  const b1 = createBus(doc, {
+    ownerId: n1.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 0, y: 50 },
+    ],
+  });
+  const n2Alias = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2', visualAliasOfId: n2.id });
+  const pReconnect = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: n1.id, endId: nDead.id });
+  const pCascade = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: nDead.id, endId: n2.id });
+  const pOnBus = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: b1.id, endId: n2Alias.id });
+
+  const session = new DocumentSessionStore(doc);
+  const pOnBusProj = projectDocumentSemantics(doc).elements.get(pOnBus.id)!;
+
+  const res = session.applyExternalDelta(
+    {
+      created: [
+        {
+          id: 'c_new',
+          kind: 'contour',
+          scType: CONTOUR_SC_TYPE,
+          systemIdtf: 'c_new',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+        {
+          id: 'n3',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'n3',
+          mainIdtfs: {},
+          parentId: 'c_new',
+        },
+        {
+          id: 'p_dangling',
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: n2.id,
+          endId: pCascade.id,
+        },
+      ],
+      updated: [
+        {
+          id: n1.id,
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'n1',
+          mainIdtfs: {},
+          parentId: 'c_new',
+        },
+        {
+          id: pReconnect.id,
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: n1.id,
+          endId: 'n3',
+        },
+        { ...pOnBusProj, scType: ScType.ConstCommonArc.value },
+      ],
+      deletedIds: [cOld.id, nDead.id],
+    },
+    { recordInHistory: true },
+  );
+
+  assert.equal(res.changed, true);
+  assert.equal(n1.parentId, 'c_new', 'delete of c_old must not clobber explicit reparent into c_new');
+  assert.equal(nOrphan.parentId, NO_PARENT, 'unmodified child of deleted contour reparents to root');
+  assert.equal(doc.elements.has(pReconnect.id), true, 'reconnected pair must survive deletion of old endpoint');
+  assert.equal(pReconnect.endId, 'n3');
+  assert.equal(doc.elements.has(pCascade.id), false);
+  assert.equal(res.deletedIds.includes(pCascade.id), true, 'deletedIds reports cascade-deleted incident pair');
+  assert.equal(doc.elements.has('p_dangling'), false, 'new pair targeting cascade-deleted pair is rejected');
+  assert.equal(res.warnings.length, 1);
+  assert.equal(pOnBus.scType, ScType.ConstCommonArc.value);
+  assert.equal(pOnBus.beginId, b1.id, 'unchanged semantic endpoint preserves bus attachment');
+  assert.equal(pOnBus.endId, n2Alias.id, 'unchanged semantic endpoint preserves visual alias attachment');
+  assert.deepEqual(validateDocument(doc), []);
+
+  // Undo restores original contour membership, deleted elements, and pair endpoints cleanly.
+  assert.equal(session.undo(), true);
+  assert.equal(n1.parentId, cOld.id);
+  assert.equal(nOrphan.parentId, cOld.id);
+  assert.equal(pReconnect.endId, nDead.id);
+  assert.equal(doc.elements.has(pCascade.id), true);
+  assert.deepEqual(validateDocument(doc), []);
+});
+
+test('applyExternalDelta handles scAddr swaps, content+scType updates, contour inversions/cycles, kind guards, and kind replacement', () => {
+  const doc = createDocument();
+  const c1 = createContour(doc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+    systemIdtf: 'c1',
+  });
+  const c2 = createContour(doc, {
+    points: [
+      { x: 10, y: 10 },
+      { x: 90, y: 10 },
+      { x: 90, y: 90 },
+    ],
+    systemIdtf: 'c2',
+    parentId: c1.id,
+  });
+  const nLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'lnk',
+    content: { kind: 'string', data: 'hello', mimeType: 'text/plain', fileName: '', visible: true },
+  });
+  const nOther = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'other' });
+  const nThird = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'third' });
+  nLink.scAddr = 100;
+  nOther.scAddr = 200;
+  nThird.scAddr = 300;
+
+  const session = new DocumentSessionStore(doc);
+
+  // 1. Valid contour inversion (`c1` listed before `c2`), scAddr swap, clearing link content while keeping ConstNodeLink,
+  //    remote-id remapping into newly created pair, kind mismatch guard, and duplicate created id guard.
+  const res = session.applyExternalDelta(
+    {
+      created: [
+        {
+          id: 'dup_node',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'dup_a',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 700,
+        },
+        {
+          id: 'dup_node',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'dup_b',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+        {
+          id: 'p_remapped',
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: 'remote_third_id',
+          endId: 'dup_node',
+        },
+      ],
+      updated: [
+        { id: c1.id, kind: 'contour', scType: CONTOUR_SC_TYPE, systemIdtf: 'c1', mainIdtfs: {}, parentId: c2.id },
+        { id: c2.id, kind: 'contour', scType: CONTOUR_SC_TYPE, systemIdtf: 'c2', mainIdtfs: {}, parentId: NO_PARENT },
+        {
+          id: nLink.id,
+          kind: 'node',
+          scType: ScType.ConstNodeLink.value,
+          systemIdtf: 'lnk',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 200,
+          content: { kind: 'empty', data: '', mimeType: '', fileName: '', visible: true },
+        },
+        {
+          id: nOther.id,
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'other_renamed',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 100,
+        },
+        {
+          id: 'remote_third_id',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'third_renamed',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 300,
+        },
+        {
+          id: nOther.id,
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: 'must_not_apply',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: nLink.id,
+          endId: nOther.id,
+        },
+      ],
+      deletedIds: [],
+    },
+    { recordInHistory: true },
+  );
+
+  assert.equal(c2.parentId, NO_PARENT);
+  assert.equal(c1.parentId, c2.id);
+  assert.equal(nLink.content.kind, 'empty');
+  assert.equal(nLink.scType, ScType.ConstNodeLink.value, 'clearing content must not strip explicit ConstNodeLink');
+  assert.equal(nLink.scAddr, 200);
+  assert.equal(nOther.scAddr, 100);
+  assert.equal(nOther.systemIdtf, 'other_renamed', 'kind mismatch must not clobber valid update');
+  assert.equal(nThird.systemIdtf, 'third_renamed');
+  assert.equal(session.getElementIdByScAddr(200), nLink.id);
+  assert.equal(session.getElementIdByScAddr(100), nOther.id);
+  const remappedPair = doc.elements.get('p_remapped');
+  assert.equal(remappedPair?.kind, 'pair');
+  if (remappedPair?.kind === 'pair') assert.equal(remappedPair.beginId, nThird.id);
+  assert.equal(res.warnings.filter((w) => /duplicate element id/i.test(w)).length, 1);
+  assert.equal(res.warnings.filter((w) => /kind mismatch/i.test(w)).length, 1);
+  assert.deepEqual(validateDocument(doc), []);
+
+  // Undo restores contour hierarchy, scAddrs, and link content + type cleanly.
+  assert.equal(session.undo(), true);
+  assert.equal(c1.parentId, NO_PARENT);
+  assert.equal(c2.parentId, c1.id);
+  assert.equal(nLink.scAddr, 100);
+  assert.equal(nOther.scAddr, 200);
+  assert.equal(nLink.content.data, 'hello');
+  assert.equal(nLink.scType, ScType.ConstNodeLink.value);
+
+  // 2. Malformed contour cycle warns and normalizes instead of throwing.
+  const cycRes = session.applyExternalDelta({
+    created: [],
+    updated: [
+      { id: c1.id, kind: 'contour', scType: CONTOUR_SC_TYPE, systemIdtf: 'c1', mainIdtfs: {}, parentId: c2.id },
+    ],
+    deletedIds: [],
+  });
+  assert.equal(cycRes.warnings.filter((w) => /cycle/i.test(w)).length, 1);
+  assert.equal(c1.parentId, NO_PARENT);
+
+  // 3. Same-ID semantic kind replacement round-trip via `computeSemanticDelta`.
+  const prevDoc = createDocument();
+  createNode(prevDoc, { scType: ScType.ConstNode.value, systemIdtf: 'replaced' });
+  const nextDoc = createDocument();
+  createContour(nextDoc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 80, y: 0 },
+      { x: 80, y: 80 },
+    ],
+    systemIdtf: 'replaced',
+  });
+  const replaceDelta = computeSemanticDelta(projectDocumentSemantics(prevDoc), projectDocumentSemantics(nextDoc));
+  const replaceSession = new DocumentSessionStore(prevDoc);
+  const replaceRes = replaceSession.applyExternalDelta(replaceDelta, { recordInHistory: true });
+  assert.equal(replaceRes.changed, true);
+  assert.equal(prevDoc.elements.get('1')?.kind, 'contour');
+  assert.equal(replaceSession.undo(), true);
+  assert.equal(prevDoc.elements.get('1')?.kind, 'node');
 });

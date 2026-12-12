@@ -1,7 +1,10 @@
-import type { ScgContentKind } from '../../core/model.ts';
+import type { ScgContentKind, ScgPair } from '../../core/model.ts';
 
 /** GWF dialect labels KBE accepts (checked in GwfObjectInfoReader::read). */
 export const GWF_VERSIONS = ['1.6', '2.0'] as const;
+
+/** Supported legacy GWF dialect versions. */
+export type GwfVersion = (typeof GWF_VERSIONS)[number];
 
 /** `type` attribute of `<content>` — SCgContent::ContType in KBE. */
 export const CONTENT_KIND_BY_GWF: Record<string, ScgContentKind> = {
@@ -12,6 +15,7 @@ export const CONTENT_KIND_BY_GWF: Record<string, ScgContentKind> = {
   '4': 'data',
 };
 
+/** Reverse lookup mapping `ScgContentKind` back to GWF `<content type="...">` numeric codes. */
 export const CONTENT_GWF_BY_KIND: Record<ScgContentKind, string> = {
   empty: '0',
   string: '1',
@@ -50,6 +54,7 @@ export const NODE_ATTRS: ReadonlySet<string> = new Set([
   'idtf_pos',
   'show_content',
 ]);
+/** Interpreted XML attributes on `<pair>` / `<arc>` tags (all others go to `extra`). */
 export const PAIR_ATTRS: ReadonlySet<string> = new Set([
   ...OBJECT_ATTRS,
   'id_b',
@@ -61,8 +66,11 @@ export const PAIR_ATTRS: ReadonlySet<string> = new Set([
   'dotBBalance',
   'dotEBalance',
 ]);
+/** Interpreted XML attributes on `<bus>` tags. */
 export const BUS_ATTRS: ReadonlySet<string> = new Set([...OBJECT_ATTRS, 'owner', 'b_x', 'b_y', 'e_x', 'e_y']);
+/** Interpreted XML attributes on `<contour>` tags. */
 export const CONTOUR_ATTRS: ReadonlySet<string> = new Set(OBJECT_ATTRS);
+/** Interpreted XML attributes on `<content>` tags. */
 export const CONTENT_ATTRS: ReadonlySet<string> = new Set(['type', 'mime_type', 'content_visibility', 'file_name']);
 
 /** Key prefix under which unknown `<content>` attributes are kept in `ScgObject.extra`. */
@@ -73,3 +81,11 @@ export const GWF_EXTRA_PREFIX = 'gwf:';
 
 /** Key in `ScgNode.extra` storing non-zero KBE `idtf_pos` enum values. */
 export const GWF_IDTF_POS_KEY = 'gwf:idtf_pos';
+
+/** Key in `ScgPair.extra` preserving legacy GWF temporal-fuzzy arc dialect for lossless GWF round-trips. */
+export const GWF_LEGACY_TYPE_KEY = 'gwf:legacyType';
+
+/** True when a pair preserves a legacy GWF temporal-fuzzy arc type hint (`arc/const/fuz/temp`, `arc/var/fuz/temp`). */
+export function isLegacyTemporalFuzzyPair(pair: Pick<ScgPair, 'extra'>): boolean {
+  return pair.extra?.[GWF_LEGACY_TYPE_KEY] !== undefined;
+}

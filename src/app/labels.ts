@@ -8,6 +8,7 @@ import { CANONICAL_PAIR_TYPES_010, ScType, decomposeNodeScType } from '../core/t
 import { EDITOR_TOOLS, TOOL_HOTKEY, type EditorTool } from '../input/types.ts';
 import { mapPairToScs } from '../serialization/scs/mapping.ts';
 
+/** Russian display names for each SCg element kind (plus visible `sc-link`). */
 export const ELEMENT_KIND_LABELS: Readonly<Record<ElementKind | 'link', string>> = {
   node: 'Узел',
   link: 'Ссылка',
@@ -25,6 +26,7 @@ const TOOL_TEXT: Readonly<Record<EditorTool, { label: string; hint: string }>> =
   eraser: { label: 'Ластик', hint: 'Тап по изгибу — удалить узел изгиба; штрих по элементам — удалить целиком' },
 };
 
+/** Ordered dock metadata (Russian label, tooltip hint, and single-source hotkey) for every `EditorTool`. */
 export const TOOL_META: readonly {
   readonly id: EditorTool;
   readonly label: string;
@@ -32,11 +34,13 @@ export const TOOL_META: readonly {
   readonly hint: string;
 }[] = EDITOR_TOOLS.map((id) => ({ id, ...TOOL_TEXT[id], hotkey: TOOL_HOTKEY[id] }));
 
+/** Named group of canonical OSTIS 0.10 `ScType` bitmasks displayed in a tool sub-palette. */
 export interface PaletteGroup {
   readonly title: string;
   readonly types: readonly number[];
 }
 
+/** Grouped OSTIS 0.10 node types exposed in the Node tool palette. */
 export const NODE_PALETTE_GROUPS: readonly PaletteGroup[] = [
   {
     title: 'Константные',
@@ -68,6 +72,7 @@ export const NODE_PALETTE_GROUPS: readonly PaletteGroup[] = [
   },
 ];
 
+/** Grouped OSTIS 0.10 connector types exposed in the Pair/Connector tool palette. */
 export const PAIR_PALETTE_GROUPS: readonly PaletteGroup[] = [
   {
     title: 'Постоянные',
@@ -211,6 +216,7 @@ const CONSTANCY_RU: Readonly<Record<string, string>> = {
   unspecified: 'неопр. константность',
 };
 
+/** Returns the full Russian description for an OSTIS 0.10 node/link `ScType` bitmask. */
 export function getNodeTypeLabel(scType: number): string {
   const exact = NODE_LABELS.get(scType);
   if (exact !== undefined) return exact;
@@ -218,10 +224,12 @@ export function getNodeTypeLabel(scType: number): string {
   return `sc-узел (${CONSTANCY_RU[d.constancy] ?? d.constancy}, ${SEMANTIC_RU[d.semantic] ?? d.semantic})`;
 }
 
+/** Returns a concise Russian palette label for a node `ScType` bitmask. */
 export function getShortNodeLabel(scType: number): string {
   return SHORT_NODE_LABELS.get(scType) ?? 'Узел';
 }
 
+/** Returns the full Russian description for an OSTIS 0.10 connector `ScType` (with legacy GWF annotation when flagged). */
 export function getPairTypeLabel(scType: number, legacyTemporalFuzzy?: boolean): string {
   if (legacyTemporalFuzzy) {
     return ScType.from(scType).isVar()
@@ -233,6 +241,7 @@ export function getPairTypeLabel(scType: number, legacyTemporalFuzzy?: boolean):
   return `Коннектор 0.10 (${mapPairToScs(scType).connector})`;
 }
 
+/** Returns a concise Russian palette label (or SCs operator fallback) for a connector `ScType`. */
 export function getShortPairLabel(scType: number): string {
   return SHORT_PAIR_LABELS.get(scType) ?? mapPairToScs(scType).connector;
 }

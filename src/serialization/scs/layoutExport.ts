@@ -33,6 +33,19 @@ interface NodePlacement {
   readonly aliasIndex: number;
 }
 
+interface ExportContext {
+  readonly doc: ScgDocument;
+  readonly resolved: ResolvedScsDocument;
+  readonly contourKeyById: ReadonlyMap<string, string>;
+  readonly busOwner: ReadonlyMap<string, string>;
+  readonly primaryPairs: readonly ScgPair[];
+  readonly attrArcs: readonly ScgPair[];
+  readonly attrsOfPrimaryPair: ReadonlyMap<string, readonly ScgPair[]>;
+  resolveEndTarget(id: string): string;
+  canonIdOfNode(id: string): string;
+  scopeKeyForElement(elId: string): string;
+}
+
 function collectInlinedKinds(humanized: HumanizedScsPlan): {
   unnamedHelperIds: Set<string>;
   inlinedSetIds: Set<string>;
@@ -65,9 +78,6 @@ function buildContourKeys(
   doc: ScgDocument,
   resolved: ResolvedScsDocument,
 ): { contourKeyById: Map<string, string>; contours: Record<string, LayoutContourEntry> } {
-  const rawScsId = new Map<string, string>();
-  for (const [id, c] of resolved.contours) rawScsId.set(id, c.scsId);
-
   const contourKeyById = new Map<string, string>();
   const resolveKey = (id: string): string => {
     const cached = contourKeyById.get(id);
@@ -98,27 +108,15 @@ function isAttrArcToPair(doc: ScgDocument, pair: ScgPair, busOwner: ReadonlyMap<
   return doc.elements.get(beginId)?.kind === 'node';
 }
 
-export function buildScsLayoutBlock(
+function createExportContext(
   doc: ScgDocument,
   resolved: ResolvedScsDocument,
-  humanized: HumanizedScsPlan,
-  options?: { readonly foldMainIdtf?: boolean },
-): ScsLayoutBlockV1 {
-  const { contourKeyById, contours } = buildContourKeys(doc, resolved);
-  const { unnamedHelperIds, inlinedSetIds } = collectInlinedKinds(humanized);
-
+  contourKeyById: ReadonlyMap<string, string>,
+): ExportContext {
   const busOwner = new Map<string, string>();
   for (const el of doc.elements.values()) {
     if (el.kind === 'bus') busOwner.set(el.id, el.ownerId);
   }
-  const resolveEndTarget = (id: string): string => busOwner.get(id) ?? id;
-
-  const scopeKeyForElement = (elId: string): string => {
-    const scopeId = resolved.scopeOfElement.get(elId) ?? NO_PARENT;
-    return scopeId === NO_PARENT ? '' : (contourKeyById.get(scopeId) ?? '');
-  };
-
-  // Pre-index primary pairs for set member keys and anonymous helper signatures.
   const primaryPairs: ScgPair[] = [];
   const attrArcs: ScgPair[] = [];
   for (const el of doc.elements.values()) {
@@ -126,7 +124,6 @@ export function buildScsLayoutBlock(
     if (isAttrArcToPair(doc, el, busOwner)) attrArcs.push(el);
     else primaryPairs.push(el);
   }
-
   const attrsOfPrimaryPair = new Map<string, ScgPair[]>();
   for (const arc of attrArcs) {
     let list = attrsOfPrimaryPair.get(arc.endId);
@@ -137,49 +134,51 @@ export function buildScsLayoutBlock(
     list.push(arc);
   }
 
-  const canonIdOfNode = (id: string): string => resolved.canonicalNodeMap.get(id) ?? id;
+  return {
+    doc,
+    resolved,
+    contourKeyById,
+    busOwner,
+    primaryPairs,
+    attrArcs,
+    attrsOfPrimaryPair,
+    resolveEndTarget: (id) => busOwner.get(id) ?? id,
+    canonIdOfNode: (id) => resolved.canonicalNodeMap.get(id) ?? id,
+    scopeKeyForElement: (elId) => {
+      const scopeId = resolved.scopeOfElement.get(elId) ?? NO_PARENT;
+      return scopeId === NO_PARENT ? '' : (contourKeyById.get(scopeId) ?? '');
+    },
+  };
+}
 
-  // Assign deterministic base semantic keys to canonical nodes (fixed/links first, then sets, then anon helpers).
+/** Assigns deterministic base semantic keys to canonical nodes (fixed/links, then sets, then anon helpers). */
+function assignCanonicalExportKeys(
+  ctx: ExportContext,
+  unnamedHelperIds: ReadonlySet<string>,
+  inlinedSetIds: ReadonlySet<string>,
+): Map<string, string> {
   const canonKeyById = new Map<string, string>();
   const keyCounts = new Map<string, number>();
 
-  for (const [id, rNode] of resolved.nodes) {
+  for (const [id, rNode] of ctx.resolved.nodes) {
     if (unnamedHelperIds.has(id) || inlinedSetIds.has(id)) continue;
-    const scopeKey = scopeKeyForElement(id);
-    let localKey: string;
-    if (rNode.isLink && !rNode.hasExplicitSystemIdtf) {
-      const isUrl = rNode.element.content.kind === 'url';
-      const isConst = isUrl || rNode.constancy === 'const';
-      localKey = buildLinkLocalKey(isUrl, isConst, rNode.element.content.data);
-    } else {
-      localKey = rNode.scsId;
-    }
+    const scopeKey = ctx.scopeKeyForElement(id);
+    const localKey =
+      rNode.isLink && !rNode.hasExplicitSystemIdtf
+        ? buildLinkLocalKey(
+            rNode.element.content.kind === 'url',
+            rNode.element.content.kind === 'url' || rNode.constancy === 'const',
+            rNode.element.content.data,
+          )
+        : rNode.scsId;
     canonKeyById.set(id, allocUniqueKey(keyCounts, buildScopedKey(scopeKey, localKey)));
   }
 
   const keyForEndpoint = (id: string): string | undefined => {
-    const tId = resolveEndTarget(id);
-    const el = doc.elements.get(tId);
-    if (el?.kind === 'contour') return contourKeyById.get(el.id);
-    if (el?.kind === 'node') return canonKeyById.get(canonIdOfNode(el.id));
+    const el = ctx.doc.elements.get(ctx.resolveEndTarget(id));
+    if (el?.kind === 'contour') return ctx.contourKeyById.get(el.id);
+    if (el?.kind === 'node') return canonKeyById.get(ctx.canonIdOfNode(el.id));
     return undefined;
-  };
-
-  const resolveSetKey = (nodeId: string): string | undefined => {
-    const scopeKey = scopeKeyForElement(nodeId);
-    const tokens: string[] = [];
-    for (const pair of primaryPairs) {
-      if (canonIdOfNode(resolveEndTarget(pair.beginId)) !== nodeId) continue;
-      if (pair.scType !== ScType.ConstPermPosArc.value) continue;
-      const targetKey = keyForEndpoint(pair.endId);
-      if (targetKey === undefined) return undefined;
-      const attrNames = (attrsOfPrimaryPair.get(pair.id) ?? [])
-        .map((a) => canonKeyById.get(canonIdOfNode(resolveEndTarget(a.beginId))) ?? '')
-        .sort();
-      tokens.push(`${attrNames.join(',')}:${targetKey}`);
-    }
-    tokens.sort();
-    return buildScopedKey(scopeKey, buildSetLocalKey(tokens));
   };
 
   // Multi-pass so nested sets resolve bottom-up.
@@ -188,29 +187,43 @@ export function buildScsLayoutBlock(
   while (remainingSets.size > 0 && setProgress) {
     setProgress = false;
     for (const id of [...remainingSets]) {
-      const base = resolveSetKey(id);
-      if (base === undefined) continue;
+      const tokens: string[] = [];
+      let ready = true;
+      for (const pair of ctx.primaryPairs) {
+        if (ctx.canonIdOfNode(ctx.resolveEndTarget(pair.beginId)) !== id) continue;
+        if (pair.scType !== ScType.ConstPermPosArc.value) continue;
+        const targetKey = keyForEndpoint(pair.endId);
+        if (targetKey === undefined) {
+          ready = false;
+          break;
+        }
+        const attrNames = (ctx.attrsOfPrimaryPair.get(pair.id) ?? [])
+          .map((a) => canonKeyById.get(ctx.canonIdOfNode(ctx.resolveEndTarget(a.beginId))) ?? '')
+          .sort();
+        tokens.push(`${attrNames.join(',')}:${targetKey}`);
+      }
+      if (!ready) continue;
+      tokens.sort();
+      const base = buildScopedKey(ctx.scopeKeyForElement(id), buildSetLocalKey(tokens));
       canonKeyById.set(id, allocUniqueKey(keyCounts, base));
       remainingSets.delete(id);
       setProgress = true;
     }
   }
   for (const id of remainingSets) {
-    const rNode = resolved.nodes.get(id);
-    const scopeKey = scopeKeyForElement(id);
-    canonKeyById.set(id, allocUniqueKey(keyCounts, buildScopedKey(scopeKey, rNode?.scsId ?? id)));
+    const rNode = ctx.resolved.nodes.get(id);
+    canonKeyById.set(id, allocUniqueKey(keyCounts, buildScopedKey(ctx.scopeKeyForElement(id), rNode?.scsId ?? id)));
   }
 
   for (const id of unnamedHelperIds) {
-    const rNode = resolved.nodes.get(id);
+    const rNode = ctx.resolved.nodes.get(id);
     if (rNode === undefined) continue;
-    const scopeKey = scopeKeyForElement(id);
     const tokens: string[] = [];
-    for (const pair of primaryPairs) {
-      const bCanon = canonIdOfNode(resolveEndTarget(pair.beginId));
-      const eCanon = canonIdOfNode(resolveEndTarget(pair.endId));
-      const attrNames = (attrsOfPrimaryPair.get(pair.id) ?? [])
-        .map((a) => canonKeyById.get(canonIdOfNode(resolveEndTarget(a.beginId))) ?? '')
+    for (const pair of ctx.primaryPairs) {
+      const bCanon = ctx.canonIdOfNode(ctx.resolveEndTarget(pair.beginId));
+      const eCanon = ctx.canonIdOfNode(ctx.resolveEndTarget(pair.endId));
+      const attrNames = (ctx.attrsOfPrimaryPair.get(pair.id) ?? [])
+        .map((a) => canonKeyById.get(ctx.canonIdOfNode(ctx.resolveEndTarget(a.beginId))) ?? '')
         .sort()
         .join(',');
       if (bCanon === id && eCanon !== id) {
@@ -224,16 +237,28 @@ export function buildScsLayoutBlock(
     tokens.sort();
     canonKeyById.set(
       id,
-      allocUniqueKey(keyCounts, buildScopedKey(scopeKey, buildAnonLocalKey(rNode.element.scType, tokens))),
+      allocUniqueKey(
+        keyCounts,
+        buildScopedKey(ctx.scopeKeyForElement(id), buildAnonLocalKey(rNode.element.scType, tokens)),
+      ),
     );
   }
+  return canonKeyById;
+}
 
-  // Group all visible ScgNodes (canonical + clones) by their semantic key in document order.
+function buildNodeAndBusEntries(
+  ctx: ExportContext,
+  canonKeyById: ReadonlyMap<string, string>,
+): {
+  nodes: Record<string, LayoutNodeEntry>;
+  nodePlacementById: Map<string, NodePlacement>;
+  buses: LayoutBusEntry[];
+  busIndexById: Map<string, number>;
+} {
   const nodesBySemKey = new Map<string, ScgNode[]>();
-  for (const el of doc.elements.values()) {
+  for (const el of ctx.doc.elements.values()) {
     if (el.kind !== 'node') continue;
-    const cId = canonIdOfNode(el.id);
-    const semKey = canonKeyById.get(cId);
+    const semKey = canonKeyById.get(ctx.canonIdOfNode(el.id));
     if (semKey === undefined) continue;
     let list = nodesBySemKey.get(semKey);
     if (list === undefined) {
@@ -262,7 +287,7 @@ export function buildScsLayoutBlock(
 
   const buses: LayoutBusEntry[] = [];
   const busIndexById = new Map<string, number>();
-  for (const el of doc.elements.values()) {
+  for (const el of ctx.doc.elements.values()) {
     if (el.kind !== 'bus' || el.points.length < 2) continue;
     const placement = nodePlacementById.get(el.ownerId);
     if (placement === undefined) continue;
@@ -274,16 +299,23 @@ export function buildScsLayoutBlock(
     });
   }
 
+  return { nodes, nodePlacementById, buses, busIndexById };
+}
+
+function buildEdgeAndAttrEntries(
+  ctx: ExportContext,
+  nodePlacementById: ReadonlyMap<string, NodePlacement>,
+  busIndexById: ReadonlyMap<string, number>,
+): Record<string, LayoutEdgeEntry> {
   const edges: Record<string, LayoutEdgeEntry> = {};
   const pairEdgeKeyById = new Map<string, string>();
   const edgeOccCounts = new Map<string, number>();
 
   const refKeyForEnd = (rawId: string): string | undefined => {
-    const targetId = resolveEndTarget(rawId);
-    const el = doc.elements.get(targetId);
+    const el = ctx.doc.elements.get(ctx.resolveEndTarget(rawId));
     if (el === undefined) return undefined;
     if (el.kind === 'node') return nodePlacementById.get(el.id)?.key;
-    if (el.kind === 'contour') return contourKeyById.get(el.id);
+    if (el.kind === 'contour') return ctx.contourKeyById.get(el.id);
     if (el.kind === 'pair') {
       const pk = pairEdgeKeyById.get(el.id);
       return pk !== undefined ? `pair:${pk}` : undefined;
@@ -291,8 +323,7 @@ export function buildScsLayoutBlock(
     return undefined;
   };
 
-  // Multi-pass over primary pairs (dependencies before pair-on-pair references).
-  const remainingPairs = [...primaryPairs];
+  const remainingPairs = [...ctx.primaryPairs];
   let pairProgress = true;
   while (remainingPairs.length > 0 && pairProgress) {
     pairProgress = false;
@@ -304,9 +335,9 @@ export function buildScsLayoutBlock(
         i++;
         continue;
       }
-      const scopeKey = scopeKeyForElement(pair.id);
-      const attrKeys = (attrsOfPrimaryPair.get(pair.id) ?? [])
-        .map((a) => nodePlacementById.get(resolveEndTarget(a.beginId))?.key ?? '')
+      const scopeKey = ctx.scopeKeyForElement(pair.id);
+      const attrKeys = (ctx.attrsOfPrimaryPair.get(pair.id) ?? [])
+        .map((a) => nodePlacementById.get(ctx.resolveEndTarget(a.beginId))?.key ?? '')
         .sort();
       const baseSig = `${scopeKey}|${srcKey}|${dstKey}|0x${pair.scType.toString(16)}|${attrKeys.join(',')}`;
       const occ = (edgeOccCounts.get(baseSig) ?? 0) + 1;
@@ -337,10 +368,9 @@ export function buildScsLayoutBlock(
   }
 
   const attrOccCounts = new Map<string, number>();
-  for (const arc of attrArcs) {
+  for (const arc of ctx.attrArcs) {
     const targetEdgeKey = pairEdgeKeyById.get(arc.endId);
-    const attrNodeId = resolveEndTarget(arc.beginId);
-    const attrPlace = nodePlacementById.get(attrNodeId);
+    const attrPlace = nodePlacementById.get(ctx.resolveEndTarget(arc.beginId));
     if (targetEdgeKey === undefined || attrPlace === undefined) continue;
     const baseSig = `${targetEdgeKey}|${attrPlace.key}`;
     const occ = (attrOccCounts.get(baseSig) ?? 0) + 1;
@@ -363,6 +393,23 @@ export function buildScsLayoutBlock(
       if (Object.keys(entry).length > 0) edges[attrKey] = entry;
     }
   }
+
+  return edges;
+}
+
+/** Captures manual positions, bends, buses, contours, and visual aliases into a non-destructive `@ostis-studio-layout:v1` block. */
+export function buildScsLayoutBlock(
+  doc: ScgDocument,
+  resolved: ResolvedScsDocument,
+  humanized: HumanizedScsPlan,
+  options?: { readonly foldMainIdtf?: boolean },
+): ScsLayoutBlockV1 {
+  const { contourKeyById, contours } = buildContourKeys(doc, resolved);
+  const { unnamedHelperIds, inlinedSetIds } = collectInlinedKinds(humanized);
+  const ctx = createExportContext(doc, resolved, contourKeyById);
+  const canonKeyById = assignCanonicalExportKeys(ctx, unnamedHelperIds, inlinedSetIds);
+  const { nodes, nodePlacementById, buses, busIndexById } = buildNodeAndBusEntries(ctx, canonKeyById);
+  const edges = buildEdgeAndAttrEntries(ctx, nodePlacementById, busIndexById);
 
   return {
     version: 1,

@@ -8,6 +8,7 @@
 
 import { ScType } from '../../core/types.ts';
 
+/** Decoded OSTIS 0.10 `ScType` bitmask, reversal flag, and deprecation warning for one SCs connector token. */
 export interface ParsedScsConnector {
   readonly scType: number;
   readonly reversed: boolean;
@@ -202,6 +203,7 @@ export const SCS_ALL_CONNECTORS_BY_LENGTH: readonly string[] = [
   ]),
 ].sort((a, b) => b.length - a.length);
 
+/** Looks up an active or deprecated `scs.g4` connector string, returning its `ScType` and reversal flag. */
 export function mapScsConnectorToPair(connector: string): ParsedScsConnector | undefined {
   if (Object.hasOwn(SCS_ACTIVE_CONNECTOR_TABLE, connector)) return SCS_ACTIVE_CONNECTOR_TABLE[connector];
   if (Object.hasOwn(SCS_DEPRECATED_CONNECTOR_TABLE, connector)) return SCS_DEPRECATED_CONNECTOR_TABLE[connector];

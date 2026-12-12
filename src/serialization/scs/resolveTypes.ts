@@ -5,17 +5,20 @@
 import type { ScgContour, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
 import { isValidScsSystemIdtf } from './mapping.ts';
 
+/** Options controlling semantic resolution prior to SCs serialization. */
 export interface ScsResolveOptions {
   /** Map canonical OSTIS standard node labels (e.g. `основной sc-идентификатор*`) to `nrel_*`/`rrel_*`/`lang_*`. */
   readonly mapStandardKeynodes?: boolean;
 }
 
+/** Normalized `nrel_main_idtf` text entry with optional validated language keynode id. */
 export interface ResolvedMainIdtf {
   readonly text: string;
   /** Language system identifier (e.g. `lang_ru`, `lang_en`), or undefined for untagged fallback. */
   readonly lang?: string;
 }
 
+/** Level-4 attribute folded onto a resolved pair (`attr:` constant or `attr::` variable). */
 export interface ResolvedPairAttr {
   /** Canonical resolved node id of the attribute (always a non-link node). */
   readonly attrNodeId: string;
@@ -23,6 +26,7 @@ export interface ResolvedPairAttr {
   readonly isVar: boolean;
 }
 
+/** Canonical node metadata prepared for SCs export (`scsId`, keynode, constancy, link status, and scope). */
 export interface ResolvedNode {
   readonly element: ScgNode;
   readonly scsId: string;
@@ -36,6 +40,7 @@ export interface ResolvedNode {
   readonly scopeId: string;
 }
 
+/** Resolved contour metadata prepared for SCs `[* ... *]` emission. */
 export interface ResolvedContour {
   readonly element: ScgContour;
   readonly scsId: string;
@@ -44,6 +49,7 @@ export interface ResolvedContour {
   readonly scopeId: string;
 }
 
+/** Resolved pair record with bus/alias-resolved endpoints, folded attributes, and optional `@pair_N` alias. */
 export interface ResolvedPair {
   readonly element: ScgPair;
   /** e.g. "@pair_1", assigned when referenced by a non-folded pair or carrying `mainIdtfs`. */
@@ -58,6 +64,7 @@ export interface ResolvedPair {
   readonly scopeId: string;
 }
 
+/** Ordered emission plan for one SCs scope (`NO_PARENT` or a contour). */
 export interface ScopePlan {
   readonly nodeIds: string[];
   readonly contourIds: string[];
@@ -67,6 +74,7 @@ export interface ScopePlan {
   readonly pairsAfterContours: string[];
 }
 
+/** Complete output of `resolveDocumentForScs` consumed by `humanizeResolvedScs` and `writeScs`. */
 export interface ResolvedScsDocument {
   readonly nodes: Map<string, ResolvedNode>;
   readonly contours: Map<string, ResolvedContour>;
@@ -80,6 +88,7 @@ export interface ResolvedScsDocument {
   readonly warnings: string[];
 }
 
+/** Mutable scratch version of `ScopePlan` assembled during resolution passes. */
 export interface MutableScopePlan {
   nodeIds: string[];
   contourIds: string[];
@@ -87,6 +96,7 @@ export interface MutableScopePlan {
   pairsAfterContours: string[];
 }
 
+/** Mutable scratch version of `ResolvedPair` assembled during attribute folding and alias assignment. */
 export interface MutablePair {
   readonly element: ScgPair;
   readonly connector: string;

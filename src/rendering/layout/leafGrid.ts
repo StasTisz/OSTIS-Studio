@@ -6,13 +6,18 @@
 import type { Point } from '../../core/model.ts';
 import type { ExtentBox, PrimaryEdge } from './types.ts';
 
+/** Minimum leaf fan-out count under a regular parent before folding into a multi-column grid. */
 export const LEAF_FANOUT_THRESHOLD = 6;
+/** Higher leaf fan-out threshold for bus owners so bus trunks stay readable before grid folding. */
 export const BUS_LEAF_FANOUT_THRESHOLD = 32;
+/** Maximum number of sub-columns created inside a folded leaf grid block. */
 export const LEAF_MAX_COLS = 6;
+/** Synthetic ID prefix assigned to folded leaf-grid macro nodes. */
 export const LEAF_GRID_PREFIX = '__leaf_grid_';
 
 const FALLBACK_EXTENT: ExtentBox = { left: 16, right: 20, top: 20, bottom: 16 };
 
+/** Geometry specification of one folded multi-column leaf grid block. */
 export interface LeafGridSpec {
   readonly gridId: string;
   readonly parentId: string;
@@ -28,6 +33,7 @@ export interface LeafGridSpec {
   readonly extent: ExtentBox;
 }
 
+/** Layered graph transformed by replacing large leaf fan-outs with `LeafGridSpec` macro nodes. */
 export interface LeafFoldResult {
   readonly layers: string[][];
   readonly layerOf: Map<string, number>;
@@ -36,6 +42,7 @@ export interface LeafFoldResult {
   readonly grids: readonly LeafGridSpec[];
 }
 
+/** True when `id` denotes a synthetic folded leaf-grid macro vertex. */
 export function isLeafGridId(id: string): boolean {
   return id.startsWith(LEAF_GRID_PREFIX);
 }

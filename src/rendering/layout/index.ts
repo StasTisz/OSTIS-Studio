@@ -22,6 +22,7 @@ import { buildPrimaryGraph, splitIntoComponents } from './primaryGraph.ts';
 import { extractSatellites } from './satellites.ts';
 import type { LayoutOptions, LayoutSnapshot } from './types.ts';
 
+/** Runs hierarchical SCg auto-layout (full or incremental when `options.pinnedIds` is set) and writes positions into `doc`. */
 export function layoutScgDocument(doc: ScgDocument, options: LayoutOptions = {}): void {
   if (options.pinnedIds !== undefined && options.pinnedIds.size > 0) {
     layoutIncremental(doc, options.pinnedIds, options, computeScgLayout);

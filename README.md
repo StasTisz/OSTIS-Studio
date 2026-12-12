@@ -17,8 +17,8 @@
   <a href="https://stastisz.github.io/OSTIS-Studio/">
     <img src="https://img.shields.io/badge/Web%20Demo-GitHub%20Pages-7c5cff" alt="Live Web Demo" />
   </a>
-  <a href="https://github.com/StasTisz/OSTIS-Studio/releases/tag/v0.1.3">
-    <img src="https://img.shields.io/badge/release-v0.1.3-2ea44f" alt="Release v0.1.3" />
+  <a href="https://github.com/StasTisz/OSTIS-Studio/releases/tag/v0.1.4">
+    <img src="https://img.shields.io/badge/release-v0.1.4-2ea44f" alt="Release v0.1.4" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
@@ -69,7 +69,7 @@
 
 ## Что уже работает
 
-Выпущен стабильный релиз **`v0.1.3`** (**завершён Этап 1**) — автономный веб-редактор **SCg ↔ SCs** для любых платформ. Редактор **KBE** заменён полностью и с запасом.
+Выпущен стабильный релиз **`v0.1.4`** (**завершён Этап 1**) — автономный веб-редактор **SCg ↔ SCs** для любых платформ. Редактор **KBE** заменён полностью и с запасом. Подробный разбор внутреннего устройства, алгоритмов автоукладки и компилятора SCs вынесен в учебный гайд [`docs/architecture.md`](docs/architecture.md).
 
 ### Визуальное сравнение на одной схеме («КР МОИС · Вариант 100»)
 
@@ -77,7 +77,7 @@
 
 ![KBE legacy editor UI](assets/screenshots/kbe-ui.png)
 
-**Стало — OSTIS Studio `v0.1.3`** _(быстрое редактирование на холсте, раздельные `system_idtf` и `lang_en`, светлая/тёмная темы)_:
+**Стало — OSTIS Studio `v0.1.4`** _(быстрое редактирование на холсте, раздельные `system_idtf` и `lang_en`, светлая/тёмная темы)_:
 
 ![OSTIS Studio UI with inline idtf and inspector](assets/screenshots/ostis-studio-ui.png)
 
@@ -112,45 +112,46 @@
 
 | Этап                                                         | Суть                                                                                                                                                                                                                  | Статус                                   |
 | :----------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------- |
-| **Этап 1 — Замена KBE и поддержка стандарта 0.10**           | Полноценный редактор SCg/SCs по стандарту 0.10 с автоукладкой, стилусом, сохранением раскладки в `.scs` и экспортом SVG/PNG.                                                                                          | **Завершён (`v0.1.3`)**                  |
+| **Этап 1 — Замена KBE и поддержка стандарта 0.10**           | Полноценный редактор SCg/SCs по стандарту 0.10 с автоукладкой, стилусом, сохранением раскладки в `.scs` и экспортом SVG/PNG.                                                                                          | **Завершён (`v0.1.4`)**                  |
 | **Этап 2 — Замена `sc-web`, живой `sc-server`**              | Прямое подключение к живому `sc-server` (`ws://...:8090`) без старой обвязки `sc-web`: просмотр/правка `sc-memory`, поиск по шаблонам `ScTemplate`, события и запуск агентов.                                         | Следующий шаг <br/>(начало 2027 года)    |
 | **Этап 3 — Веб-IDE в браузере**                              | Среда разработки для многофайловых БЗ (`repo.path`): подсветка и проверка SCs на лету, кнопка **Run** и отладчик. Делается сначала в браузере, чтобы быстро тестировать без пересборки установщиков.                  | На курсач (?)                            |
 | **Этап 4 — Нативное приложение (ПК и планшет)**              | Упаковка готовой IDE в локальное приложение (как VS Code или Protégé) с прямым доступом к папкам на диске и встроенным запуском ядра без ручной возни с Docker.                                                       | На курсач (?)                            |
 | **Этап 5 — Высокоуровневые интерфейсы (`v1.0`, диплом/НИР)** | Интерактивный редактор **SCn** в единой среде (писать БЗ структурированным текстом с трансляцией в `SCs`/`SCg` без ручного LaTeX), визуальные конструкторы (в духе ComfyUI) и ИИ-ассистенты с проверкой через парсер. | Исследовательский проект на долгое время |
 
 <details>
-<summary>История патчей Этапа 1 (<code>v0.1.0</code> → <code>v0.1.3</code>)</summary>
+<summary>История патчей Этапа 1 (<code>v0.1.0</code> → <code>v0.1.4</code>)</summary>
 
 - `v0.1.0` — ядро `ScType` 0.10, все 105 коннекторов `scs.g4`, многоязычные `nrel_main_idtf`, `sc-link` / `sc_link_class`, изоляция GWF, автоукладка Sugiyama и контрактный пайплайн `sc-builder`.
 - `v0.1.1` — убрано мерцание холста при перетаскивании крупных схем, дополнены русские `nrel_main_idtf` в примере КР.
 - `v0.1.2` — добавлен открытый комментарий `@ostis-studio-layout:v1` внутри `.scs` для сохранения ручной раскладки и инкрементальной доукладки. Формат `.gwf` переведён в статус устаревшего legacy-импортёра.
 - `v0.1.3` — 1:1 экспорт в векторный SVG и HiDPI PNG (до 4×), а также загрузка, предпросмотр изображений/аудио и скачивание бинарных файлов в `sc-link`.
+- `v0.1.4` — обновление контракта до `ostis/sc-machine:0.10.2` и проверка реальных корпусов `ostis-metasystem` / `ims.ostis.kb` (`metasystem-corpus`), реестр ключевых узлов `standards/keynodes.lock.json`, исправление сворачивания `sc_node_*` внутри `(* ... *)`, глубокий рефакторинг `EditorController` и границ `core/` под Этап 2, полный TSDoc и учебный гайд [`docs/architecture.md`](docs/architecture.md).
 
 </details>
 
 ## Принцип совместимости с ядром OSTIS (Zero-Backend-Fork)
 
-Редактор совместим с официальным [`ostis-ai/sc-machine`](https://github.com/ostis-ai/sc-machine) (линейка `0.10.x`, актуальные патч-релизы до `0.10.5`) без модификации C++-бэкенда. Совместимость проверяется автоматически при каждом изменении кода в [GitHub Actions `Upstream Contract`](.github/workflows/upstream-contract.yml) через настоящий бинарный компилятор `sc-builder` из базового релизного Docker-образа `ostis/sc-machine:0.10.0`.
+Редактор совместим с официальным [`ostis-ai/sc-machine`](https://github.com/ostis-ai/sc-machine) (линейка `0.10.x`, актуальные патч-релизы до `0.10.5`, готов к переходу на `0.11` через `SC_MACHINE_IMAGE`) без модификации C++-бэкенда. Совместимость проверяется автоматически при каждом изменении кода в [GitHub Actions `Upstream Contract`](.github/workflows/upstream-contract.yml) через настоящий бинарный компилятор `sc-builder` из базового образа `ostis/sc-machine:0.10.2` (совпадающего с `ostis-ai/ostis-metasystem`) и тяжёлый корпусный гейт `metasystem-corpus`.
 
 ```mermaid
 flowchart LR
-  Up["Апстрим ostis-ai<br/>scs.g4 + ts-sc-client@0.5.0"] --> Sync["1. Проверка актуальности scs.g4<br/>по контрольной сумме SHA-256"]
+  Up["Апстрим ostis-ai<br/>scs.g4 + keynodes.lock + ts-sc-client@0.5.0"] --> Sync["1. Проверка актуальности scs.g4<br/>по контрольной сумме SHA-256"]
   Sync --> Unit["2. Сверка типов ScType<br/>и всех 105+8 коннекторов"]
-  Unit --> Export["3. Экспорт 26 схем в SCs<br/>(включая @ostis-studio-layout:v1)"]
-  Export --> Docker["4. Сборка настоящим C++ sc-builder<br/>ostis/sc-machine:0.10.0"]
-  Docker --> Neg["5. 2 контрольных теста с ошибками<br/>sc-builder обязан их отклонить"]
+  Unit --> Export["3. Экспорт 28 схем в SCs<br/>(включая metasystem и layout:v1)"]
+  Export --> Docker["4. Сборка настоящим C++ sc-builder<br/>ostis/sc-machine:0.10.2"]
+  Docker --> Neg["5. 2 негативных теста + корпус<br/>ostis-metasystem / ims.ostis.kb"]
 ```
 
 <details>
 <summary>Подробное описание 5 шагов автоматической верификации (для преподавателей и рецензентов)</summary>
 
-1. **Сверка грамматики с апстримом:** в [`standards/scs-grammar/scs.g4`](standards/scs-grammar/scs.g4) и [`standards/upstream.lock.json`](standards/upstream.lock.json) закреплена официальная ANTLR4-грамматика `sc-machine` и её SHA-256. Команда `npm run sync:upstream -- --check` отслеживает расхождения с апстримом.
+1. **Сверка грамматики и ключевых узлов с апстримом:** в [`standards/scs-grammar/scs.g4`](standards/scs-grammar/scs.g4) и [`standards/upstream.lock.json`](standards/upstream.lock.json) закреплена официальная ANTLR4-грамматика `sc-machine` и её SHA-256, а в [`standards/keynodes.lock.json`](standards/keynodes.lock.json) — реестр ключевых узлов `ostis-standard`, `sc-component-manager` и `sc-machine`. Команда `npm run sync:upstream -- --check` отслеживает расхождения с апстримом.
 2. **Побитовая сверка типов и правил:** [`tests/core.scType.test.ts`](tests/core.scType.test.ts) побитово сверяет `ScType` с официальным `ts-sc-client@0.5.0`, а [`tests/scs.grammar-sync.test.ts`](tests/scs.grammar-sync.test.ts) проверяет покрытие всех **105 активных** и **8 устаревших** коннекторов `scs.g4`.
-3. **Экспорт 26 контрольных схем:** [`scripts/check-upstream.mjs`](scripts/check-upstream.mjs) экспортирует в `.scs` встроенные примеры, реальные legacy `.gwf`, блоки из [`docs/ostis-0.10-spec.md`](docs/ostis-0.10-spec.md), схемы с `@ostis-studio-layout:v1` и стресс-схему со всеми 105 коннекторами, URL и вложенными контурами.
-4. **Компиляция в реальном C++ `sc-builder`:** официальный контейнер `ostis/sc-machine:0.10.0` собирает каждую из 26 схем в чистое хранилище `kb.bin` с проверкой отсутствия `ExceptionParseError` и подтверждением, что комментарий `@ostis-studio-layout:v1` прозрачен для компилятора.
-5. **Защита от фиктивной проверки:** в конце прогона `sc-builder` получает 2 заведомо некорректных файла (`a -/> b;;` и [`kr_variant_100_syntax_error.scs`](src/app/samples/kr_variant_100_syntax_error.scs)) — гейт проходит только если компилятор отклонит оба.
+3. **Экспорт 28 контрольных схем:** [`scripts/check-upstream.mjs`](scripts/check-upstream.mjs) экспортирует в `.scs` встроенные примеры, реальные legacy `.gwf`, реальные спецификации из [`standards/metasystem-samples/`](standards/metasystem-samples/), блоки из [`docs/ostis-0.10-spec.md`](docs/ostis-0.10-spec.md), схемы с `@ostis-studio-layout:v1` и стресс-схему со всеми 105 коннекторами, URL и вложенными контурами.
+4. **Компиляция в реальном C++ `sc-builder`:** официальный контейнер `ostis/sc-machine:0.10.2` собирает каждую из 28 схем в чистое хранилище `kb.bin` с проверкой отсутствия `ExceptionParseError` и подтверждением, что комментарий `@ostis-studio-layout:v1` прозрачен для компилятора.
+5. **Защита от фиктивной проверки и корпусный тест:** `sc-builder` обязан отклонить 2 заведомо некорректных файла (`a -/> b;;` и [`kr_variant_100_syntax_error.scs`](src/app/samples/kr_variant_100_syntax_error.scs)). Дополнительно job `metasystem-corpus` ([`scripts/check-metasystem.mjs`](scripts/check-metasystem.mjs)) прогоняет полный round-trip и `sc-builder` по живым репозиториям `ostis-ai/ostis-metasystem` и `ostis-ai/ims.ostis.kb`.
 
-Дополнительно [CI](.github/workflows/ci.yml) проверяет строгий TypeScript, архитектурные барьеры слоёв ESLint (`no-restricted-imports`), лимит размера каждого файла (`<= 500` строк; сейчас `95` модулей, макс. `448`), Prettier и **242** автотеста. Legacy-формат **GWF 1.6/2.0** (`windows-1251`) изолирован в `src/serialization/gwf/`.
+Дополнительно [CI](.github/workflows/ci.yml) проверяет строгий TypeScript, архитектурные барьеры слоёв ESLint (`no-restricted-imports`), лимит размера каждого файла (`<= 500` строк; сейчас `112` модулей, макс. `456`), Prettier и **269** автотестов. Legacy-формат **GWF 1.6/2.0** (`windows-1251`) изолирован в `src/serialization/gwf/`.
 
 </details>
 
@@ -165,30 +166,31 @@ npm run dev
 
 Сервер Vite запускается на порту `5173`.
 
-| Команда                            | Назначение                                                                |
-| :--------------------------------- | :------------------------------------------------------------------------ |
-| `npm run dev`                      | Локальный dev-сервер (Vite)                                               |
-| `npm run build`                    | Проверка типов и production-сборка в `dist/`                              |
-| `npm test`                         | Запуск всех 242 headless-тестов (unit и golden)                           |
-| `npm run check`                    | Полная проверка: `typecheck` + `lint` + `format:check` + `npm test`       |
-| `npm run check:upstream`           | Контрактная проверка 26 фикстур через реальный `sc-builder` 0.10 (Docker) |
-| `npm run sync:upstream -- --check` | Сверка SHA-256 локальной `scs.g4` с апстримом `ostis-ai/sc-machine`       |
+| Команда                            | Назначение                                                                  |
+| :--------------------------------- | :-------------------------------------------------------------------------- |
+| `npm run dev`                      | Локальный dev-сервер (Vite)                                                 |
+| `npm run build`                    | Проверка типов и production-сборка в `dist/`                                |
+| `npm test`                         | Запуск всех 269 headless-тестов (unit и golden)                             |
+| `npm run check`                    | Полная проверка: `typecheck` + `lint` + `format:check` + `npm test`         |
+| `npm run check:upstream`           | Контрактная проверка 28 фикстур через реальный `sc-builder` 0.10.2 (Docker) |
+| `npm run check:metasystem`         | Корпусная проверка `ostis-metasystem` / `ims.ostis.kb` через `sc-builder`   |
+| `npm run sync:upstream -- --check` | Сверка SHA-256 локальной `scs.g4` с апстримом `ostis-ai/sc-machine`         |
 
 ## Структура репозитория
 
 ```text
 ├── assets/          # Логотипы и скриншоты сравнения KBE / OSTIS Studio
-├── docker/          # Docker Compose для ostis/sc-machine:0.10.0
-├── docs/            # Спецификация OSTIS 0.10 (`ostis-0.10-spec.md`) и SVG-глифы
-├── scripts/         # Контрактная проверка `sc-builder` и синхронизация `scs.g4`
+├── docker/          # Docker Compose для ostis/sc-machine:0.10.2 (SC_MACHINE_IMAGE)
+├── docs/            # Архитектура (`architecture.md`), спецификация 0.10 и SVG-глифы
+├── scripts/         # Контракты `check-upstream.mjs`, `check-metasystem.mjs`, `sync-upstream.mjs`
 ├── src/
 │   ├── core/        # Headless-модель SCg, ScType 0.10, история, контракт `ostisBoundary.ts`
 │   ├── serialization/
 │   │   ├── scs/     # Лексер, парсер `scs.g4`, экспорт и `@ostis-studio-layout:v1`
 │   │   └── gwf/     # Изолированный legacy-адаптер GWF 1.6/2.0 (+ xml/, text/)
 │   ├── rendering/   # Canvas 2D + SVG рендереры, геометрия, автоукладка Sugiyama + Bus
-│   ├── input/       # Контроллер ввода, стилус, жесты и хоткеи (без DOM)
-│   └── app/         # React + Vite интерфейс, инспектор, медиа, примеры и справка 0.10
-├── standards/       # Грамматика `scs.g4`, `upstream.lock.json` и образцы GWF
-└── tests/           # 242 автотеста и golden-снимки
+│   ├── input/       # Модульный `EditorController`, сторы, жесты, Stage 2 delta planner
+│   └── app/         # React + Vite интерфейс, `documentIoService`, медиа и справка 0.10
+├── standards/       # `scs.g4`, `upstream.lock.json`, `keynodes.lock.json`, образцы GWF/metasystem
+└── tests/           # 269 автотестов (41 файл) и golden-снимки
 ```

@@ -28,6 +28,7 @@ export {
 
 /* ------------------------------------------------------------- pairs */
 
+/** Forward SCs connector spelling and optional downgrade warning produced by `mapPairToScs`. */
 export interface ScsConnectorMapping {
   readonly connector: string;
   readonly warning?: string;
@@ -45,6 +46,7 @@ export const SCS_CONNECTOR_BY_PAIR: ReadonlyMap<number, ScsConnectorMapping> = (
   return map;
 })();
 
+/** Maps an OSTIS 0.10 connector `ScType` bitmask to its canonical forward SCs connector spelling. */
 export function mapPairToScs(scType: number, legacyTemporalFuzzy = false): ScsConnectorMapping {
   const isVar = ScType.from(scType).isVar();
   if (legacyTemporalFuzzy) {
@@ -69,6 +71,7 @@ export function mapPairToScs(scType: number, legacyTemporalFuzzy = false): ScsCo
 
 /* -------------------------------------------------------------- nodes */
 
+/** SCs structural keynode (`sc_node_*` / `sc_link*`) and constancy derived from a node `ScType`. */
 export interface ScsNodeMapping {
   readonly keynode: string;
   readonly constancy: 'const' | 'var';
@@ -86,6 +89,7 @@ const SCS_KEYNODE_BY_SEMANTIC: Readonly<Record<ScNodeSemantic, string>> = {
   class: 'sc_node_class',
 };
 
+/** Maps an OSTIS 0.10 node `ScType` bitmask to its SCs structural keynode and constancy. */
 export function mapNodeToScs(scType: number): ScsNodeMapping {
   const { constancy, semantic, isLink } = decomposeNodeScType(scType);
   const keynode = isLink ? (semantic === 'class' ? 'sc_link_class' : 'sc_link') : SCS_KEYNODE_BY_SEMANTIC[semantic];
@@ -148,7 +152,7 @@ export const SCS_DEPRECATED_KEYNODES: Readonly<Record<string, string>> = {
   sc_edge_access: 'sc_membership_arc',
   sc_node_not_binary_tuple: 'sc_node_tuple',
   sc_node_struct: 'sc_node_structure',
-  sc_node_not_relation: 'sc_node_non_role_relation',
+  sc_node_not_relation: 'sc_node_class',
   sc_node_norole_relation: 'sc_node_non_role_relation',
 };
 
@@ -226,7 +230,7 @@ const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, ScNodeSemantic>> = {
   sc_node_role_relation: 'role',
   sc_node_non_role_relation: 'non_role',
   sc_node_norole_relation: 'non_role',
-  sc_node_not_relation: 'non_role',
+  sc_node_not_relation: 'class',
   sc_node_material: 'material',
 };
 
@@ -243,16 +247,19 @@ const SCS_KEYNODE_TO_SC_TYPE: Readonly<Record<string, number>> = {
   sc_node_role_relation: ScType.NodeRole.value,
   sc_node_non_role_relation: ScType.NodeNonRole.value,
   sc_node_norole_relation: ScType.NodeNonRole.value,
-  sc_node_not_relation: ScType.NodeNonRole.value,
+  sc_node_not_relation: ScType.NodeClass.value,
   sc_node_material: ScType.NodeMaterial.value,
 };
 
+/** Set of all active and deprecated SCs node/link type-declaration keynode spellings. */
 export const SCS_NODE_TYPE_KEYNODES: ReadonlySet<string> = new Set(Object.keys(SCS_KEYNODE_TO_SC_TYPE));
 
+/** Resolves an SCs structural keynode spelling to its `ScNodeSemantic` class, if recognized. */
 export function mapScsKeynodeToNodeStruct(keynode: string): ScNodeSemantic | undefined {
   return Object.hasOwn(SCS_KEYNODE_TO_STRUCT, keynode) ? SCS_KEYNODE_TO_STRUCT[keynode] : undefined;
 }
 
+/** Resolves an SCs structural keynode spelling to its constancy-free OSTIS 0.10 `ScType` bitmask. */
 export function mapScsKeynodeToScType(keynode: string): number | undefined {
   return Object.hasOwn(SCS_KEYNODE_TO_SC_TYPE, keynode) ? SCS_KEYNODE_TO_SC_TYPE[keynode] : undefined;
 }

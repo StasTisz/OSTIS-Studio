@@ -21,6 +21,7 @@ interface ToolDockProps {
   readonly theme: RenderTheme;
 }
 
+/** Floating bottom CAD-style tool dock with OSTIS 0.10 node/pair creation sub-palettes. */
 export function ToolDock({ controller, theme }: ToolDockProps) {
   const tool = controller.getTool();
   const activeNodeType = controller.getActiveNodeType();

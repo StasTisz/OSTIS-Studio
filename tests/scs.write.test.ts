@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import { GWF_LEGACY_TYPE_KEY, type ScgDocument } from '../src/core/model.ts';
+import type { ScgDocument } from '../src/core/model.ts';
 import { CANONICAL_NODE_TYPES_010, CANONICAL_PAIR_TYPES_010, ScType, isVarNodeScType } from '../src/core/types.ts';
+import { GWF_LEGACY_TYPE_KEY } from '../src/serialization/gwf/format.ts';
 import { mapNodeToScs, mapPairToScs } from '../src/serialization/scs/mapping.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 import { assertValidScs } from './helpers/scsCheck.ts';

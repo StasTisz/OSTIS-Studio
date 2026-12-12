@@ -60,6 +60,7 @@ function expandMoveTargets(doc: ScgDocument, seedIds: readonly string[]): string
 
 /* -------------------------------------------------------------- start */
 
+/** Begins a pointer interaction according to the active `EditorTool` (select, node, pair, bus, contour, eraser). */
 export function startToolGesture(host: GestureHost, sample: PointerSample): void {
   const screenPt = { x: sample.x, y: sample.y };
   const scenePt = scenePointOf(host, sample);
@@ -192,6 +193,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
 
 /* ------------------------------------------------------------ continue */
 
+/** Advances the active tool gesture on pointer movement, coalescing drags/vertex edits by `mergeKey`. */
 export function continueToolGesture(host: GestureHost, sample: PointerSample): void {
   const g = host.getGesture();
   if (g === null) return;
@@ -284,6 +286,7 @@ export function continueToolGesture(host: GestureHost, sample: PointerSample): v
 
 /* ------------------------------------------------------------- finish */
 
+/** Finalizes and clears the active gesture on pointer-up, firing tap callbacks or element creation commands. */
 export function finishToolGesture(host: GestureHost, sample: PointerSample): void {
   const g = host.getGesture();
   host.setGesture(null);

@@ -17,6 +17,7 @@ export type IrRef =
   | { readonly kind: 'contour'; readonly irId: string }
   | { readonly kind: 'pair'; readonly irId: string };
 
+/** Parsed contour (`[* ... *]`) scope record in `ScsIr`. */
 export interface IrContour {
   readonly irId: string;
   /** IR id of the enclosing scope (`NO_PARENT` at the top level). */
@@ -24,6 +25,7 @@ export interface IrContour {
   name?: string;
 }
 
+/** Parsed attribute prefix (`attr:` constant or `attr::` variable) attached to an `IrTriple`. */
 export interface IrAttr {
   readonly name: string;
   /** `::` (variable attribute) vs `:` (constant). */
@@ -42,6 +44,7 @@ export interface IrTriple {
   readonly refKey: string;
 }
 
+/** Parsed named `sc-link` assignment (`id = [...]` or `id = "..."`) in `ScsIr`. */
 export interface IrNamedLink {
   readonly data: string;
   readonly isVar: boolean;
@@ -67,6 +70,13 @@ export interface ScsIr {
   readonly declaredInlineLinks: readonly {
     readonly scopeIrId: string;
     readonly ref: Extract<IrRef, { kind: 'link' }>;
+  }[];
+  /** Anonymous `...` key → combined `ScType` bitmask declared via `<- sc_node_*` / `sc_node_* -> ...`. */
+  readonly anonDeclaredScType: ReadonlyMap<string, number>;
+  /** Standalone anonymous refs seen in pure type declarations (`sc_node_tuple -> ...;;`). */
+  readonly declaredAnons: readonly {
+    readonly scopeIrId: string;
+    readonly ref: Extract<IrRef, { kind: 'anon' }>;
   }[];
   readonly warnings: readonly string[];
 }

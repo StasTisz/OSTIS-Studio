@@ -37,18 +37,22 @@ import {
 import type { HitResult } from './hitTest.ts';
 import type { Viewport } from './viewport.ts';
 
+/** Transient connector polyline preview rendered while drawing a pair. */
 export interface PairPreview {
   readonly scType: number;
   readonly points: readonly Point[];
 }
 
+/** Transient freehand stroke preview rendered while drawing a bus or contour. */
 export interface StrokePreview {
   readonly points: readonly Point[];
   readonly closed?: boolean;
 }
 
+/** Background canvas grid mode (`lines` CAD grid, `dots` dot matrix, or `none`). */
 export type GridStyle = 'lines' | 'dots' | 'none';
 
+/** Ephemeral interaction and visibility overlays passed to `renderScene`. */
 export interface RenderOverlayState {
   readonly selectedIds?: ReadonlySet<string>;
   readonly hoveredId?: string | null;
@@ -60,12 +64,14 @@ export interface RenderOverlayState {
   readonly hiddenIds?: ReadonlySet<string>;
 }
 
+/** Target surface dimensions in CSS pixels plus device pixel ratio. */
 export interface RenderSurface {
   readonly width: number;
   readonly height: number;
   readonly pixelRatio: number;
 }
 
+/** Theme and overlay configuration accepted by `renderScene`. */
 export interface RenderOptions {
   readonly theme?: RenderTheme;
   readonly overlay?: RenderOverlayState;
@@ -186,6 +192,7 @@ function contourDepth(doc: ScgDocument, contour: ScgContour): number {
   return depth;
 }
 
+/** Computes the default scene-coordinate anchor for an element's italic display label. */
 export function labelAnchorForElement(el: ScgElement, geometry: SceneGeometry): Point | null {
   switch (el.kind) {
     case 'node': {

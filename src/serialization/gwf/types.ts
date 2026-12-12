@@ -13,11 +13,13 @@ import {
   type ScNodeSemantic,
 } from '../../core/types.ts';
 
+/** Result of mapping a legacy GWF `<node type="...">` string to an OSTIS 0.10 `ScType` bitmask. */
 export interface GwfNodeMappingResult {
   readonly scType: number;
   readonly warning?: string;
 }
 
+/** Result of mapping a legacy GWF `<arc>` / `<pair>` type string to an OSTIS 0.10 `ScType` bitmask. */
 export interface GwfPairMappingResult {
   readonly scType: number;
   readonly legacyTemporalFuzzy?: true;
@@ -214,6 +216,7 @@ const PAIR_GWF_TO_SC_TYPE: Readonly<Record<string, GwfPairMappingResult>> = {
   'pair/var/-/-/orient': { scType: ScType.VarCommonArc.value },
 };
 
+/** Parses a legacy GWF 1.6/2.0 node type string into its canonical OSTIS 0.10 `ScType` bitmask. */
 export function gwfNodeTypeToScType(gwfType: string, hasContent = false): GwfNodeMappingResult | undefined {
   let base: number | undefined;
   if (Object.hasOwn(NODE_GWF_TO_SC_TYPE, gwfType)) {
@@ -243,6 +246,7 @@ export function gwfNodeTypeToScType(gwfType: string, hasContent = false): GwfNod
   return { scType: syncNodeLinkBit(base, hasContent, false) };
 }
 
+/** Formats an OSTIS 0.10 node `ScType` bitmask as a legacy GWF `<node type="...">` string with downgrade warnings. */
 export function scTypeToGwfNodeType(bits: number): { readonly gwfType: string; readonly warning?: string } {
   const { constancy, semantic } = decomposeNodeScType(bits);
   if (constancy === 'unspecified') {
@@ -257,6 +261,7 @@ export function scTypeToGwfNodeType(bits: number): { readonly gwfType: string; r
   return { gwfType: `node/${constancy}/${NODE_SEMANTIC_TO_GWF_SUFFIX[semantic]}` };
 }
 
+/** Parses a legacy GWF 1.6/2.0 `<arc>` or `<pair>` type string into an OSTIS 0.10 connector `ScType`. */
 export function gwfPairTypeToScType(gwfType: string): GwfPairMappingResult | undefined {
   if (Object.hasOwn(PAIR_GWF_TO_SC_TYPE, gwfType)) return PAIR_GWF_TO_SC_TYPE[gwfType];
 
@@ -292,6 +297,7 @@ export function gwfPairTypeToScType(gwfType: string): GwfPairMappingResult | und
   return undefined;
 }
 
+/** Formats an OSTIS 0.10 connector `ScType` as a legacy GWF type string, reporting 0.10-only downgrades. */
 export function scTypeToGwfPairType(
   bits: number,
   legacyTemporalFuzzy = false,
@@ -353,6 +359,7 @@ export function scTypeToGwfPairType(
   };
 }
 
+/** True when `bits` serializes as a GWF `<arc>` element (membership arc) rather than `<pair>`. */
 export function isGwfArcScType(bits: number): boolean {
   return (bits & SC_TYPE_NODE_LINK) === 0 && ScType.from(bits).isMembershipArc();
 }

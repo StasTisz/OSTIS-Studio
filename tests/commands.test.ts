@@ -30,8 +30,9 @@ import {
   validateDocument,
 } from '../src/core/document.ts';
 import { CommandHistory, cloneElement } from '../src/core/history.ts';
-import { GWF_LEGACY_TYPE_KEY, type GwfDocumentMeta, type ScgDocument, type ScgElement } from '../src/core/model.ts';
+import type { GwfDocumentMeta, ScgDocument, ScgElement } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
+import { GWF_LEGACY_TYPE_KEY } from '../src/serialization/gwf/format.ts';
 
 const SQUARE = [
   { x: 0, y: 0 },

@@ -3,8 +3,9 @@
  * pure-ES2023 cloning for SCg elements.
  */
 
-import type { ScgDocument, ScgElement } from './model.ts';
+import { copyInferredScType, type ScgDocument, type ScgElement } from './model.ts';
 
+/** Reversible atomic or composite mutation operating on an `ScgDocument`. */
 export interface ScgCommand {
   readonly label: string;
   execute(doc: ScgDocument): void;
@@ -35,7 +36,7 @@ export function cloneElement<T extends ScgElement>(element: T): T {
         ...base,
         kind: 'node',
         scType: element.scType,
-        ...(element.inferredScType !== undefined ? { inferredScType: element.inferredScType } : {}),
+        ...copyInferredScType(element),
         ...(element.visualAliasOfId !== undefined ? { visualAliasOfId: element.visualAliasOfId } : {}),
         pos: { ...element.pos },
         content: { ...element.content },
@@ -99,6 +100,7 @@ export class CompositeCommand implements ScgCommand {
   }
 }
 
+/** Configuration options for `CommandHistory`. */
 export interface CommandHistoryOptions {
   /** Maximum number of undo steps to retain. Default: 200. Must be >= 1. */
   maxSize?: number;

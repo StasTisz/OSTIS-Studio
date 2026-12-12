@@ -7,11 +7,13 @@
  * attributes as an ordered list and text verbatim, which is what lossless round-trips need.
  */
 
+/** Ordered name/value attribute entry on an `XmlElement` or XML declaration. */
 export interface XmlAttribute {
   name: string;
   value: string;
 }
 
+/** DOM-free XML element node preserving attribute order and direct text/CDATA content. */
 export interface XmlElement {
   name: string;
   attrs: XmlAttribute[];
@@ -22,12 +24,14 @@ export interface XmlElement {
   offset: number;
 }
 
+/** Parsed XML document consisting of an optional `<?xml ...?>` declaration and `root` element. */
 export interface XmlDocument {
   /** Attributes of the `<?xml … ?>` declaration, when present. */
   declaration: XmlAttribute[];
   root: XmlElement;
 }
 
+/** Positioned syntax error thrown by `parseXml` with 1-based `line` and `column`. */
 export class XmlError extends Error {
   readonly line: number;
   readonly column: number;
@@ -40,6 +44,7 @@ export class XmlError extends Error {
   }
 }
 
+/** Looks up the first attribute named `name` on `element`, or `undefined` if absent. */
 export function xmlAttr(element: XmlElement, name: string): string | undefined {
   return element.attrs.find((attr) => attr.name === name)?.value;
 }
@@ -52,10 +57,6 @@ const PREDEFINED_ENTITIES: Record<string, string> = {
   apos: "'",
   quot: '"',
 };
-
-/** Characters XML 1.0 does not allow even as character references. */
-// eslint-disable-next-line no-control-regex -- the rule exists to catch accidental control chars; here they are the subject
-const INVALID_XML_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
 
 type Fail = (message: string, at: number) => never;
 
@@ -262,9 +263,29 @@ export function parseXml(source: string): XmlDocument {
 
 /* -------------------------------------------------------------- writer */
 
+function isInvalidXmlCodeUnit(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    code === 0x0b ||
+    code === 0x0c ||
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0xfffe ||
+    code === 0xffff
+  );
+}
+
 /** Removes characters XML 1.0 forbids (control characters, non-characters). */
 export function stripInvalidXmlChars(text: string): string {
-  return text.replace(INVALID_XML_CHARS, '');
+  let out = '';
+  let segmentStart = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (isInvalidXmlCodeUnit(text.charCodeAt(i))) {
+      if (i > segmentStart) out += text.slice(segmentStart, i);
+      segmentStart = i + 1;
+    }
+  }
+  if (segmentStart === 0) return text;
+  return segmentStart < text.length ? out + text.slice(segmentStart) : out;
 }
 
 /**

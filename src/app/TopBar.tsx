@@ -1,30 +1,28 @@
 /*
- * Docked top bar: file menu (open/save/export, encoding, samples), undo/redo, document tab,
- * panel toggles, view settings menu and fullscreen. Menu state is local; a global pointerdown
- * listener closes the menus on outside clicks.
+ * Docked top bar: file menu (`TopBarFileMenu`), undo/redo, brand & document tab,
+ * right-panel tabs, view settings menu (`TopBarViewMenu`), and fullscreen toggle.
  */
 
 import { useEffect, useState } from 'react';
-import type { ByteEncodingName } from '../core/model.ts';
-import type { EditorController } from '../input/controller.ts';
-import type { GridStyle } from '../rendering/renderer.ts';
-import { BUILTIN_SAMPLES } from './samples.ts';
-import type { DocumentIO } from './useDocumentIO.ts';
 import logoUrl from '../../assets/logo.png';
 import logoDarkUrl from '../../assets/logo_dark.png';
-import type { RightPanelTab } from './InspectorPanel.tsx';
+import type { EditorController } from '../input/controller.ts';
+import type { GridStyle } from '../rendering/renderer.ts';
 import {
   BookIcon,
-  ChevronIcon,
   CodeIcon,
   FullscreenEnterIcon,
   FullscreenExitIcon,
   PropertiesIcon,
   RedoIcon,
-  SettingsIcon,
   UndoIcon,
 } from './icons.tsx';
+import type { RightPanelTab } from './InspectorPanel.tsx';
+import { TopBarFileMenu } from './TopBarFileMenu.tsx';
+import { TopBarViewMenu } from './TopBarViewMenu.tsx';
+import type { DocumentIO } from './useDocumentIO.ts';
 
+/** Element kind totals displayed in the View menu status readout. */
 export interface ElementCounts {
   readonly nodes: number;
   readonly pairs: number;
@@ -32,6 +30,7 @@ export interface ElementCounts {
   readonly contours: number;
 }
 
+/** Alias of `RightPanelTab` re-exported for top-level `App` wiring. */
 export type PanelTab = RightPanelTab;
 
 interface TopBarProps {
@@ -59,11 +58,11 @@ interface TopBarProps {
   readonly showToast: (message: string) => void;
 }
 
+/** Top toolbar coordinating file/view menus, undo/redo, delete, side-panel tabs, and fullscreen. */
 export function TopBar(props: TopBarProps) {
   const { controller, io } = props;
   const [openMenu, setOpenMenu] = useState<'file' | 'settings' | null>(null);
   const history = controller.getHistory();
-  const touchMode = controller.getTouchMode();
   const selectedCount = controller.getSelectedIds().size;
 
   useEffect(() => {
@@ -81,140 +80,15 @@ export function TopBar(props: TopBarProps) {
   return (
     <header className="cad-topbar">
       <div className="cad-top-left">
-        <div className="menu-wrap">
-          <button
-            type="button"
-            className={`office-file-btn ${openMenu === 'file' ? 'active' : ''}`}
-            title={`Файл и экспорт (${io.docName})`}
-            onClick={() => setOpenMenu((m) => (m === 'file' ? null : 'file'))}
-          >
-            <span>Файл</span>
-            <ChevronIcon />
-          </button>
-          {openMenu === 'file' && (
-            <div className="menu-popover" role="menu">
-              <div className="menu-doc-title" title={io.docName}>
-                {io.docName}
-              </div>
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  io.newDocument();
-                  setOpenMenu(null);
-                }}
-              >
-                Новый документ
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  io.fileInputRef.current?.click();
-                  setOpenMenu(null);
-                }}
-              >
-                Открыть .gwf / .scs…
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  io.saveGwf();
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Сохранить .gwf</span>
-                <span className="menu-badge menu-badge-deprecated">устарел</span>
-              </button>
-              <div className="menu-item-split">
-                <button
-                  type="button"
-                  className="menu-item menu-item-grow"
-                  onClick={() => {
-                    io.saveScsFile();
-                    setOpenMenu(null);
-                  }}
-                >
-                  Сохранить .scs
-                </button>
-                <label
-                  className="menu-inline-check"
-                  title="Добавляет в конец .scs комментарий @ostis-studio-layout:v1 (координаты, шины, клоны). sc-builder его игнорирует."
-                >
-                  <span>раскладка</span>
-                  <input
-                    type="checkbox"
-                    checked={props.saveScsWithLayout}
-                    onChange={() => {
-                      const next = !props.saveScsWithLayout;
-                      props.onToggleSaveScsWithLayout();
-                      props.showToast(
-                        next ? 'Раскладка SCg будет сохраняться в .scs' : 'Экспорт .scs без комментария раскладки',
-                      );
-                    }}
-                  />
-                </label>
-              </div>
-              <div className="divider" />
-              <button
-                type="button"
-                className="menu-item"
-                title="Сохранить векторную копию графа в формате SVG (точно как на холсте)"
-                onClick={() => {
-                  io.exportSvg();
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Экспорт SVG</span>
-                <span className="menu-badge">вектор</span>
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                title="Сохранить растровое изображение высокого разрешения (до 4× HiDPI)"
-                onClick={() => {
-                  void io.exportPng();
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Экспорт PNG</span>
-                <span className="menu-badge">4× HD</span>
-              </button>
-              <div className="divider" />
-              <label className="menu-field">
-                <span>Кодировка .gwf</span>
-                <select
-                  className="bar-select"
-                  aria-label="Кодировка .gwf"
-                  value={io.saveEncoding}
-                  onChange={(e) => io.setSaveEncoding(e.target.value as ByteEncodingName)}
-                >
-                  <option value="windows-1251">windows-1251</option>
-                  <option value="utf-8">UTF-8</option>
-                </select>
-              </label>
-              <label className="menu-field">
-                <span>Примеры</span>
-                <select
-                  className="bar-select"
-                  aria-label="Примеры"
-                  value={io.selectedSampleId}
-                  onChange={(e) => {
-                    void io.loadSample(e.target.value);
-                    setOpenMenu(null);
-                  }}
-                >
-                  {BUILTIN_SAMPLES.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
-        </div>
+        <TopBarFileMenu
+          io={io}
+          isOpen={openMenu === 'file'}
+          onToggle={() => setOpenMenu((m) => (m === 'file' ? null : 'file'))}
+          onClose={() => setOpenMenu(null)}
+          saveScsWithLayout={props.saveScsWithLayout}
+          onToggleSaveScsWithLayout={props.onToggleSaveScsWithLayout}
+          showToast={props.showToast}
+        />
 
         <div className="cad-sep" />
 
@@ -281,121 +155,25 @@ export function TopBar(props: TopBarProps) {
 
         <div className="cad-sep" />
 
-        <div className="menu-wrap">
-          <button
-            type="button"
-            className={`cad-btn cad-icon-btn ${openMenu === 'settings' ? 'active' : ''}`}
-            title="Параметры и вид"
-            aria-label="Параметры и вид"
-            onClick={() => setOpenMenu((m) => (m === 'settings' ? null : 'settings'))}
-          >
-            <SettingsIcon />
-          </button>
-          {openMenu === 'settings' && (
-            <div className="menu-popover right" role="menu">
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  controller.fitToDocument();
-                  setOpenMenu(null);
-                }}
-              >
-                <span>Показать весь граф</span>
-                <span className="menu-badge">{props.zoomPercent}%</span>
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                onClick={() => {
-                  controller.applyAutoLayout();
-                  setOpenMenu(null);
-                  props.showToast('Автораскладка применена');
-                }}
-              >
-                <span>Автораскладка графа</span>
-                <span className="menu-badge">SCg</span>
-              </button>
-              <button
-                type="button"
-                className={`menu-item ${touchMode === 'draw' ? 'active' : ''}`}
-                onClick={() => controller.setTouchMode(touchMode === 'pan' ? 'draw' : 'pan')}
-              >
-                <span>Один палец</span>
-                <span className="menu-badge">{touchMode === 'pan' ? 'Панорама' : 'Инструмент'}</span>
-              </button>
-              <div className="menu-segment-row">
-                <span>Разметка</span>
-                <div className="seg-group" role="group" aria-label="Разметка холста">
-                  <button
-                    type="button"
-                    className={`seg-btn ${props.gridStyle === 'lines' ? 'active' : ''}`}
-                    onClick={() => props.onSetGridStyle('lines')}
-                  >
-                    Клетка
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${props.gridStyle === 'dots' ? 'active' : ''}`}
-                    onClick={() => props.onSetGridStyle('dots')}
-                  >
-                    Точки
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${props.gridStyle === 'none' ? 'active' : ''}`}
-                    onClick={() => props.onSetGridStyle('none')}
-                  >
-                    Нет
-                  </button>
-                </div>
-              </div>
-              <button type="button" className="menu-item" onClick={props.onToggleTheme}>
-                <span>Тема</span>
-                <span className="menu-badge">{props.themeMode === 'light' ? 'Светлая' : 'Тёмная'}</span>
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                title="Компактный: имена nrel_main_idtf в узлах и шины для хабов. Подробный: все тройки nrel_main_idtf на холсте."
-                onClick={() => {
-                  const next = !props.compactScsImport;
-                  props.onToggleCompactScsImport();
-                  props.showToast(
-                    next ? 'Импорт SCs: компактный граф (имена в узлах)' : 'Импорт SCs: подробный граф (все тройки)',
-                  );
-                }}
-              >
-                <span>Импорт SCs</span>
-                <span className="menu-badge">{props.compactScsImport ? 'Компактный' : 'Подробный'}</span>
-              </button>
-              <button
-                type="button"
-                className="menu-item"
-                title="Скрыть на холсте изолированные корневые декларации узлов, уже отображённых внутри контуров (не меняет документ и SCs)."
-                onClick={() => {
-                  const next = !props.hideDictionaryNodes;
-                  props.onToggleHideDictionaryNodes();
-                  props.showToast(
-                    next ? 'Словарные корневые узлы скрыты на холсте' : 'Словарные корневые узлы показаны на холсте',
-                  );
-                }}
-              >
-                <span>Словарные узлы</span>
-                <span className="menu-badge">
-                  {props.hideDictionaryNodes ? 'Скрыты' : 'Показаны'}
-                  {props.redundantDictCount > 0 ? ` (${props.redundantDictCount})` : ''}
-                </span>
-              </button>
-              <div className="divider" />
-              <div className="menu-stats">
-                Узлы: {props.counts.nodes} · Связи: {props.counts.pairs} · Шины: {props.counts.buses} · Контуры:{' '}
-                {props.counts.contours}
-              </div>
-              {props.activeToolHint !== undefined && <div className="menu-hint">{props.activeToolHint}</div>}
-            </div>
-          )}
-        </div>
+        <TopBarViewMenu
+          controller={controller}
+          isOpen={openMenu === 'settings'}
+          onToggle={() => setOpenMenu((m) => (m === 'settings' ? null : 'settings'))}
+          onClose={() => setOpenMenu(null)}
+          zoomPercent={props.zoomPercent}
+          gridStyle={props.gridStyle}
+          onSetGridStyle={props.onSetGridStyle}
+          themeMode={props.themeMode}
+          onToggleTheme={props.onToggleTheme}
+          compactScsImport={props.compactScsImport}
+          onToggleCompactScsImport={props.onToggleCompactScsImport}
+          hideDictionaryNodes={props.hideDictionaryNodes}
+          redundantDictCount={props.redundantDictCount}
+          onToggleHideDictionaryNodes={props.onToggleHideDictionaryNodes}
+          counts={props.counts}
+          {...(props.activeToolHint !== undefined ? { activeToolHint: props.activeToolHint } : {})}
+          showToast={props.showToast}
+        />
 
         <button
           type="button"

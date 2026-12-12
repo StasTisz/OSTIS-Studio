@@ -95,6 +95,7 @@ function drawArrowHead(ctx: Canvas2DContext, from: Point, tip: Point, color: str
   ctx.restore();
 }
 
+/** Draws a styled SCg connector polyline (membership arc, common arc, or common edge) with dashes, ticks, arrowhead, and badges. */
 export function drawPairPolyline(
   ctx: Canvas2DContext,
   scType: number,
@@ -225,6 +226,7 @@ export function drawPairPolyline(
   ctx.restore();
 }
 
+/** Draws an `ScgPair` using its resolved scene polyline and theme color. */
 export function drawPair(
   ctx: Canvas2DContext,
   pair: ScgPair,
@@ -238,6 +240,7 @@ export function drawPair(
 
 /* ------------------------------------------------------- bus & contour */
 
+/** Draws an `ScgBus` thick polyline trunk with optional selection/hover halo. */
 export function drawBus(
   ctx: Canvas2DContext,
   bus: ScgBus,
@@ -266,6 +269,7 @@ export function drawBus(
   ctx.restore();
 }
 
+/** Draws a rounded-corner `ScgContour` polygon with translucent fill and outline. */
 export function drawContour(
   ctx: Canvas2DContext,
   contour: ScgContour,
@@ -322,6 +326,7 @@ export function drawContour(
   ctx.restore();
 }
 
+/** Draws an italic SCg element identifier label with a subtle background halo for readability. */
 export function drawLabel(
   ctx: Canvas2DContext,
   text: string,

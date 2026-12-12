@@ -37,6 +37,7 @@ export function addToList<T>(map: Map<string, T[]>, key: string, item: T): void 
   list.push(item);
 }
 
+/** Fills unspecified `LayoutOptions` fields with default spacing constants. */
 export function resolveLayoutOptions(options: LayoutOptions): ResolvedLayoutOptions {
   return {
     layerGapX: options.layerGapX ?? DEFAULT_LAYER_GAP_X,

@@ -7,6 +7,7 @@ import type { Point } from '../core/model.ts';
 import type { PointerKind } from '../core/pointer.ts';
 import type { Viewport } from '../rendering/viewport.ts';
 
+/** Interactive drawing or editing tool selectable from the editor dock. */
 export type EditorTool = 'select' | 'node' | 'pair' | 'bus' | 'contour' | 'eraser';
 
 /** Every tool in the dock, in dock order. */
@@ -25,8 +26,10 @@ export const TOOL_HOTKEY: Readonly<Record<EditorTool, string>> = {
 /** Alias of `PointerKind` from core, kept for callers that import it from here. */
 export type InputPointerKind = PointerKind;
 
+/** Single-finger touch behavior: viewport panning (`pan`) or active tool drawing (`draw`). */
 export type TouchMode = 'pan' | 'draw';
 
+/** DOM-free snapshot of a pointer event in CSS screen pixels relative to the canvas. */
 export interface PointerSample {
   readonly pointerId: number;
   readonly pointerType: InputPointerKind;
@@ -44,6 +47,7 @@ export interface PointerSample {
   readonly coalesced?: readonly Point[];
 }
 
+/** DOM-free snapshot of a wheel zoom event anchored at `(x, y)` in CSS screen pixels. */
 export interface WheelSample {
   readonly x: number;
   readonly y: number;
@@ -51,6 +55,7 @@ export interface WheelSample {
   readonly ctrlKey?: boolean;
 }
 
+/** DOM-free snapshot of a keyboard event forwarded to `handleKeyDown` / `handleKeyUp`. */
 export interface KeySample {
   readonly key: string;
   readonly code?: string;
@@ -60,6 +65,7 @@ export interface KeySample {
   readonly altKey?: boolean;
 }
 
+/** Optional initial configuration for `EditorController`. */
 export interface EditorControllerOptions {
   readonly viewport?: Viewport;
   readonly surfaceWidth?: number;

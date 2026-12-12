@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import { projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
+import { computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { CONTOUR_SC_TYPE, ScType } from '../src/core/types.ts';
 
 test('projectDocumentSemantics collapses visual aliases, omits buses, enforces strict scType, and preserves metadata', () => {
@@ -140,4 +140,79 @@ test('projectDocumentSemantics safely handles cyclic visualAliasOfId references'
   assert.ok(projection.canonicalIdByElementId.has(a.id));
   assert.ok(projection.canonicalIdByElementId.has(b.id));
   assert.ok(projection.elements.size >= 1);
+});
+
+test('computeSemanticDelta detects semantic creates, updates, and deletes while ignoring visual-only edits', () => {
+  const doc = createDocument();
+  const a = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'node_a',
+    mainIdtfs: { lang_ru: 'Узел А' },
+    pos: { x: 10, y: 20 },
+  });
+  const b = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'node_b',
+    pos: { x: 100, y: 20 },
+  });
+  const pair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+
+  const baseProj = projectDocumentSemantics(doc);
+
+  // Purely graphical edits produce an empty semantic delta.
+  a.pos = { x: 500, y: 300 };
+  a.inferredScType = ScType.ConstNodeClass.value;
+  createBus(doc, {
+    ownerId: a.id,
+    points: [
+      { x: 500, y: 300 },
+      { x: 500, y: 400 },
+    ],
+  });
+  createNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: a.id, systemIdtf: 'node_a' });
+  const afterVisualProj = projectDocumentSemantics(doc);
+  assert.deepEqual(computeSemanticDelta(baseProj, afterVisualProj), {
+    created: [],
+    updated: [],
+    deletedIds: [],
+  });
+
+  // Semantic edits: update `a`, add `c`, delete `pair`.
+  a.systemIdtf = 'node_a_renamed';
+  a.mainIdtfs.lang_en = 'Node A';
+  const c = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_c' });
+  doc.elements.delete(pair.id);
+
+  const afterSemanticProj = projectDocumentSemantics(doc);
+  const delta = computeSemanticDelta(afterVisualProj, afterSemanticProj);
+  assert.deepEqual(
+    delta.created.map((el) => el.id),
+    [c.id],
+  );
+  assert.deepEqual(
+    delta.updated.map((el) => el.id),
+    [a.id],
+  );
+  assert.deepEqual(delta.deletedIds, [pair.id]);
+});
+
+test('computeSemanticDelta emits delete+create (never update) when an element id changes semantic kind', () => {
+  const prevDoc = createDocument();
+  createNode(prevDoc, { scType: ScType.ConstNode.value, systemIdtf: 'slot_1' });
+
+  const nextDoc = createDocument();
+  createContour(nextDoc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+    systemIdtf: 'slot_1',
+  });
+
+  const delta = computeSemanticDelta(projectDocumentSemantics(prevDoc), projectDocumentSemantics(nextDoc));
+  assert.deepEqual(delta.deletedIds, ['1']);
+  assert.equal(delta.updated.length, 0);
+  assert.equal(delta.created.length, 1);
+  assert.equal(delta.created[0]?.kind, 'contour');
 });

@@ -22,6 +22,7 @@ import { screenToScene, type Viewport } from './viewport.ts';
 /** Alias of `PointerKind` from core; kept for callers that import it from here. */
 export type InputPointerKind = PointerKind;
 
+/** Default pointer hit-test tolerances in CSS screen pixels per input channel. */
 export const DEFAULT_HIT_TOLERANCE_PX: Readonly<Record<PointerKind, number>> = {
   pen: 8,
   mouse: 10,
@@ -30,6 +31,7 @@ export const DEFAULT_HIT_TOLERANCE_PX: Readonly<Record<PointerKind, number>> = {
 
 const PAIR_HIT_HALF_WIDTH = 4;
 
+/** Closest SCg element matched by `hitTest` / `findSnapTarget`, including polyline `dot` offset. */
 export interface HitResult {
   readonly elementId: string;
   readonly kind: ElementKind;
@@ -39,6 +41,7 @@ export interface HitResult {
   readonly point: Point;
 }
 
+/** Filter options passed to `hitTest` / `hitTestScreen`. */
 export interface HitTestOptions {
   readonly excludeIds?: ReadonlySet<string>;
 }
@@ -166,6 +169,7 @@ export function hitTest(
   return bestContour?.hit ?? null;
 }
 
+/** Convenience wrapper converting `screenPoint` and pointer-channel tolerance to scene space before `hitTest`. */
 export function hitTestScreen(
   doc: ScgDocument,
   geometry: SceneGeometry,
@@ -179,6 +183,7 @@ export function hitTestScreen(
   return hitTest(doc, geometry, scenePoint, toleranceScene, options);
 }
 
+/** Finds the nearest snappable SCg element for pair endpoint attachment, optionally excluding IDs. */
 export function findSnapTarget(
   doc: ScgDocument,
   geometry: SceneGeometry,
@@ -189,6 +194,7 @@ export function findSnapTarget(
   return hitTest(doc, geometry, scenePoint, toleranceScene, excludeIds !== undefined ? { excludeIds } : undefined);
 }
 
+/** Selected-element vertex or pair-segment midpoint handle hit by `hitHandle`. */
 export interface HandleHit {
   readonly elementId: string;
   readonly kind: 'vertex' | 'midpoint';

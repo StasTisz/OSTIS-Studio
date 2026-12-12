@@ -6,37 +6,67 @@
  * Usage:
  *   npm run sync:upstream
  *   npm run sync:upstream -- --check
- *   npm run sync:upstream -- --ref 0.10.0
+ *   npm run sync:upstream -- --ref 0.10.2 --image 0.10.2
+ *   npm run sync:upstream -- --image ostis/sc-machine:0.11.0
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOCK_PATH = resolve(ROOT_DIR, 'standards/upstream.lock.json');
+const COMPOSE_PATH = resolve(ROOT_DIR, 'docker/docker-compose.ostis.yml');
+
+function normalizeImageArg(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-')) {
+    console.error(`Invalid --image value: "${raw}"`);
+    process.exit(2);
+  }
+  return trimmed.includes('/') || trimmed.includes(':') ? trimmed : `ostis/sc-machine:${trimmed}`;
+}
+
+function readRequiredArgValue(argv, index, flagName) {
+  const value = argv[index + 1];
+  if (!value || value.startsWith('-')) {
+    console.error(`Missing value for ${flagName}`);
+    process.exit(2);
+  }
+  return value;
+}
 
 function parseArgs(argv) {
   let checkOnly = false;
   let ref = null;
+  let image = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--check') {
       checkOnly = true;
-    } else if (arg === '--ref' && argv[i + 1]) {
-      ref = argv[++i];
+    } else if (arg === '--ref') {
+      ref = readRequiredArgValue(argv, i++, '--ref').trim();
     } else if (arg?.startsWith('--ref=')) {
-      ref = arg.slice('--ref='.length);
+      const val = arg.slice('--ref='.length).trim();
+      if (!val || val.startsWith('-')) {
+        console.error(`Invalid --ref value: "${arg}"`);
+        process.exit(2);
+      }
+      ref = val;
+    } else if (arg === '--image') {
+      image = normalizeImageArg(readRequiredArgValue(argv, i++, '--image'));
+    } else if (arg?.startsWith('--image=')) {
+      image = normalizeImageArg(arg.slice('--image='.length));
     } else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/sync-upstream.mjs [--ref <branch|tag|sha>] [--check]');
+      console.log('Usage: node scripts/sync-upstream.mjs [--ref <branch|tag|sha>] [--image <image|tag>] [--check]');
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${arg}`);
       process.exit(2);
     }
   }
-  return { checkOnly, ref };
+  return { checkOnly, ref, image };
 }
 
 function sha256Hex(content) {
@@ -89,9 +119,10 @@ async function fetchLatestCommitSha(repo, path, ref) {
 }
 
 async function main() {
-  const { checkOnly, ref: argRef } = parseArgs(process.argv.slice(2));
+  const { checkOnly, ref: argRef, image: argImage } = parseArgs(process.argv.slice(2));
   const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
   const ref = argRef ?? lock.scMachineRef ?? 'main';
+  const nextImage = argImage ?? lock.scMachineImage;
   const repo = lock.scMachineRepo;
   const grammarRelPath = lock.scsGrammar.path;
   const grammarLocalPath = resolve(ROOT_DIR, grammarRelPath);
@@ -109,22 +140,54 @@ async function main() {
 
   const activeDiff = diffSets(localConnectors.active, upstreamConnectors.active);
   const deprecatedDiff = diffSets(localConnectors.deprecated, upstreamConnectors.deprecated);
+  const imageChanged = nextImage !== lock.scMachineImage;
+  const lockGrammarDrifted =
+    lock.scsGrammar.sha256 !== upstreamHash ||
+    lock.scsGrammar.connectorCount !== upstreamConnectors.active.length ||
+    lock.scsGrammar.deprecatedConnectorCount !== upstreamConnectors.deprecated.length;
+  const hasCompose = existsSync(COMPOSE_PATH);
+  const composeImageMatch = hasCompose
+    ? readFileSync(COMPOSE_PATH, 'utf8').match(
+        /image:\s*\$\{SC_MACHINE_IMAGE:-([^}]+)\}|image:\s*(ostis\/sc-machine:[^\s]+)/,
+      )
+    : null;
+  const composeDefaultImage = composeImageMatch ? (composeImageMatch[1] ?? composeImageMatch[2]) : null;
+  const composeDrifted = hasCompose && composeDefaultImage !== nextImage;
 
-  if (localHash === upstreamHash && ref === lock.scMachineRef) {
+  if (
+    localHash === upstreamHash &&
+    !lockGrammarDrifted &&
+    ref === lock.scMachineRef &&
+    !imageChanged &&
+    !composeDrifted
+  ) {
     console.log(
-      `Upstream scs.g4 is already in sync (${upstreamConnectors.active.length} active + ${upstreamConnectors.deprecated.length} deprecated connectors, sha256=${upstreamHash.slice(0, 12)}).`,
+      `Upstream scs.g4 is already in sync (${upstreamConnectors.active.length} active + ${upstreamConnectors.deprecated.length} deprecated connectors, image=${lock.scMachineImage}, sha256=${upstreamHash.slice(0, 12)}).`,
     );
     return;
   }
 
-  console.log('Upstream scs.g4 differs from local copy:');
-  if (activeDiff.added.length > 0) console.log(`  + Added active connectors: ${activeDiff.added.join(' ')}`);
-  if (activeDiff.removed.length > 0) console.log(`  - Removed active connectors: ${activeDiff.removed.join(' ')}`);
-  if (deprecatedDiff.added.length > 0) {
-    console.log(`  + Added deprecated connectors: ${deprecatedDiff.added.join(' ')}`);
+  if (imageChanged) {
+    console.log(`sc-machine image change: ${lock.scMachineImage} -> ${nextImage}`);
   }
-  if (deprecatedDiff.removed.length > 0) {
-    console.log(`  - Removed deprecated connectors: ${deprecatedDiff.removed.join(' ')}`);
+  if (composeDrifted) {
+    console.log(
+      `docker/docker-compose.ostis.yml image drift: ${composeDefaultImage ?? '(missing/unrecognized image line)'} -> ${nextImage}`,
+    );
+  }
+  if (lockGrammarDrifted && localHash === upstreamHash) {
+    console.log('standards/upstream.lock.json scsGrammar metadata differs from local scs.g4.');
+  }
+  if (localHash !== upstreamHash) {
+    console.log('Upstream scs.g4 differs from local copy:');
+    if (activeDiff.added.length > 0) console.log(`  + Added active connectors: ${activeDiff.added.join(' ')}`);
+    if (activeDiff.removed.length > 0) console.log(`  - Removed active connectors: ${activeDiff.removed.join(' ')}`);
+    if (deprecatedDiff.added.length > 0) {
+      console.log(`  + Added deprecated connectors: ${deprecatedDiff.added.join(' ')}`);
+    }
+    if (deprecatedDiff.removed.length > 0) {
+      console.log(`  - Removed deprecated connectors: ${deprecatedDiff.removed.join(' ')}`);
+    }
   }
 
   if (checkOnly) {
@@ -137,6 +200,7 @@ async function main() {
 
   const updatedLock = {
     ...lock,
+    scMachineImage: nextImage,
     scMachineRef: ref,
     scsGrammar: {
       ...lock.scsGrammar,
@@ -147,6 +211,17 @@ async function main() {
     },
   };
   writeFileSync(LOCK_PATH, `${JSON.stringify(updatedLock, null, 2)}\n`, 'utf8');
+
+  if ((imageChanged || composeDrifted) && existsSync(COMPOSE_PATH)) {
+    const compose = readFileSync(COMPOSE_PATH, 'utf8');
+    const imageRe = /image:\s*\$\{SC_MACHINE_IMAGE:-[^}]+\}|image:\s*ostis\/sc-machine:[^\s]+/;
+    if (!imageRe.test(compose)) {
+      throw new Error('Could not locate sc-machine `image:` entry in docker/docker-compose.ostis.yml');
+    }
+    const updatedCompose = compose.replace(imageRe, `image: \${SC_MACHINE_IMAGE:-${nextImage}}`);
+    writeFileSync(COMPOSE_PATH, updatedCompose, 'utf8');
+    console.log(`Updated docker/docker-compose.ostis.yml default image to ${nextImage}.`);
+  }
 
   console.log(`Updated ${grammarRelPath} and standards/upstream.lock.json.`);
   console.log('Next step: run `npm run check:upstream` to verify mapping tables and sc-builder.');

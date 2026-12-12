@@ -20,6 +20,8 @@ import {
 
 const GRAMMAR_PATH = fileURLToPath(new URL('../standards/scs-grammar/scs.g4', import.meta.url));
 const LOCK_PATH = fileURLToPath(new URL('../standards/upstream.lock.json', import.meta.url));
+const COMPOSE_PATH = fileURLToPath(new URL('../docker/docker-compose.ostis.yml', import.meta.url));
+const WORKFLOW_PATH = fileURLToPath(new URL('../.github/workflows/upstream-contract.yml', import.meta.url));
 
 function extractRuleAlternatives(
   grammarText: string,
@@ -133,4 +135,26 @@ test('every active and deprecated keynode in scs.g4 rule idtf_lvl1_preffix match
       `Canonical replacement for "${oldKeynode}" must be an active scs.g4 keynode`,
     );
   }
+});
+
+test('sc-machine Docker image uses standards/upstream.lock.json as single source of truth', () => {
+  const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8')) as { scMachineImage: string };
+  assert.match(lock.scMachineImage, /^ostis\/sc-machine:\d+\.\d+\.\d+$/);
+
+  const composeText = readFileSync(COMPOSE_PATH, 'utf8');
+  assert.ok(
+    composeText.includes(`\${SC_MACHINE_IMAGE:-${lock.scMachineImage}}`),
+    `docker/docker-compose.ostis.yml must default SC_MACHINE_IMAGE to ${lock.scMachineImage}`,
+  );
+
+  const workflowText = readFileSync(WORKFLOW_PATH, 'utf8');
+  assert.doesNotMatch(
+    workflowText,
+    /ostis\/sc-machine:\d+\.\d+\.\d+/,
+    '.github/workflows/upstream-contract.yml must resolve scMachineImage dynamically from standards/upstream.lock.json',
+  );
+  assert.ok(
+    workflowText.includes('standards/upstream.lock.json'),
+    '.github/workflows/upstream-contract.yml must read standards/upstream.lock.json',
+  );
 });

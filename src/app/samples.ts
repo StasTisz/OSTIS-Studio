@@ -7,6 +7,7 @@ import krVariant100GwfUrl from './samples/kr_variant_100.gwf?url';
 import krVariant100ScsUrl from './samples/kr_variant_100.scs?url';
 import krVariant100SyntaxErrorScsUrl from './samples/kr_variant_100_syntax_error.scs?url';
 
+/** Descriptor for a built-in `.gwf` or `.scs` example bundled via Vite static asset URLs. */
 export interface BuiltinSample {
   readonly id: string;
   readonly label: string;
@@ -15,6 +16,7 @@ export interface BuiltinSample {
   readonly url: string;
 }
 
+/** Catalog of built-in OSTIS 0.10 and MOIS examples exposed in the File menu. */
 export const BUILTIN_SAMPLES: readonly BuiltinSample[] = [
   {
     id: 'kr_variant_100_gwf',
@@ -74,6 +76,7 @@ export const BUILTIN_SAMPLES: readonly BuiltinSample[] = [
   },
 ];
 
+/** Fetches raw bytes for a bundled sample URL, throwing on non-2xx HTTP responses. */
 export async function fetchSampleBytes(url: string): Promise<Uint8Array> {
   const response = await fetch(url);
   if (!response.ok) {

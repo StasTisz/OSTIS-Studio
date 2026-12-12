@@ -9,6 +9,7 @@
 import { ScsParseError } from './error.ts';
 import { SCS_ALL_CONNECTORS_BY_LENGTH, unescapeScsContent } from './mapping.ts';
 
+/** Discriminator of lexical tokens produced by `tokenizeScs` according to `scs.g4`. */
 export type TokenKind =
   | 'CONTOUR_BEGIN'
   | 'CONTOUR_END'
@@ -33,6 +34,7 @@ export type TokenKind =
   | 'ID_SYSTEM'
   | 'EOF';
 
+/** Positioned SCs lexical token with 1-based line and column coordinates. */
 export interface Token {
   readonly kind: TokenKind;
   readonly value: string;
@@ -58,44 +60,153 @@ const SINGLE_CHAR_TOKENS: Readonly<Record<string, TokenKind>> = {
   '>': 'GT',
 };
 
-export function tokenizeScs(input: string): Token[] {
-  const tokens: Token[] = [];
-  let pos = 0;
-  let line = 1;
-  let col = 1;
+const TWO_CHAR_DELIMITERS: ReadonlyArray<readonly [string, TokenKind]> = [
+  ['[*', 'CONTOUR_BEGIN'],
+  ['*]', 'CONTOUR_END'],
+  ['(*', 'INTERNAL_BEGIN'],
+  ['*)', 'INTERNAL_END'],
+  [';;', 'DOUBLE_SEMI'],
+];
 
-  const advance = (count = 1): void => {
-    for (let i = 0; i < count; i++) {
-      const ch = input[pos];
-      if (ch === '\n') {
-        line++;
-        col = 1;
-      } else {
-        col++;
-      }
-      pos++;
+class ScsScanner {
+  private readonly input: string;
+  private pos = 0;
+  private line = 1;
+  private col = 1;
+
+  constructor(input: string) {
+    this.input = input;
+  }
+
+  tokenizeAll(): Token[] {
+    const tokens: Token[] = [];
+    while (this.pos < this.input.length) {
+      if (this.skipTrivia()) continue;
+      tokens.push(this.scanNextToken());
     }
-  };
+    tokens.push({ kind: 'EOF', value: '', line: this.line, column: this.col });
+    return tokens;
+  }
 
-  const scanContent = (startLine: number, startCol: number, isVar: boolean, isBang: boolean): Token => {
-    // Consume '[' (or '![')
-    advance(isBang ? 2 : 1);
-    const startIdx = pos;
+  private advance(count = 1): void {
+    for (let i = 0; i < count; i++) {
+      if (this.input[this.pos] === '\n') {
+        this.line++;
+        this.col = 1;
+      } else {
+        this.col++;
+      }
+      this.pos++;
+    }
+  }
+
+  private skipTrivia(): boolean {
+    const ch = this.input[this.pos]!;
+    if (WHITESPACE.has(ch)) {
+      this.advance(1);
+      return true;
+    }
+    if (ch === '/' && this.input[this.pos + 1] === '/') {
+      this.advance(2);
+      while (this.pos < this.input.length && this.input[this.pos] !== '\n' && this.input[this.pos] !== '\r') {
+        this.advance(1);
+      }
+      return true;
+    }
+    if (ch === '/' && this.input[this.pos + 1] === '*') {
+      this.skipBlockComment();
+      return true;
+    }
+    return false;
+  }
+
+  private skipBlockComment(): void {
+    const cLine = this.line;
+    const cCol = this.col;
+    this.advance(2);
+    while (this.pos < this.input.length) {
+      if (this.input[this.pos] === '*' && this.input[this.pos + 1] === '/') {
+        this.advance(2);
+        return;
+      }
+      this.advance(1);
+    }
+    throw new ScsParseError('Unterminated block comment /* ... */', cLine, cCol);
+  }
+
+  private scanNextToken(): Token {
+    const tokLine = this.line;
+    const tokCol = this.col;
+    const ch = this.input[this.pos]!;
+
+    for (const [lit, kind] of TWO_CHAR_DELIMITERS) {
+      if (this.input.startsWith(lit, this.pos)) {
+        this.advance(2);
+        return { kind, value: lit, line: tokLine, column: tokCol };
+      }
+    }
+
+    // Variable and constant sc-links (`_[...]`, `_![...]!`, `[...]`, `![...]!`)
+    if (ch === '_' && this.input[this.pos + 1] === '[') {
+      if (this.input[this.pos + 2] === '*') throw new ScsParseError('"_[*" is not valid SCs syntax', tokLine, tokCol);
+      this.advance(1);
+      return this.scanContent(tokLine, tokCol, true, false);
+    }
+    if (ch === '_' && this.input.startsWith('_![', this.pos)) {
+      this.advance(1);
+      return this.scanContent(tokLine, tokCol, true, true);
+    }
+    if (ch === '[') return this.scanContent(tokLine, tokCol, false, false);
+    if (this.input.startsWith('![', this.pos)) return this.scanContent(tokLine, tokCol, false, true);
+
+    if (ch === '"') return this.scanQuotedLink(tokLine, tokCol);
+
+    if (ch === ';') {
+      this.advance(1);
+      return { kind: 'SEMI', value: ';', line: tokLine, column: tokCol };
+    }
+    if (this.input.startsWith('::', this.pos)) {
+      this.advance(2);
+      return { kind: 'ATTR', value: '::', isVar: true, line: tokLine, column: tokCol };
+    }
+    if (ch === ':') {
+      this.advance(1);
+      return { kind: 'ATTR', value: ':', isVar: false, line: tokLine, column: tokCol };
+    }
+
+    const connector = this.tryScanConnector(tokLine, tokCol);
+    if (connector !== undefined) return connector;
+
+    const singleKind = SINGLE_CHAR_TOKENS[ch];
+    if (singleKind !== undefined) {
+      this.advance(1);
+      return { kind: singleKind, value: ch, line: tokLine, column: tokCol };
+    }
+
+    if (ch === '@') return this.scanAlias(tokLine, tokCol);
+    if (ID_SYSTEM_CHAR.test(ch)) return this.scanSystemId(tokLine, tokCol);
+
+    throw new ScsParseError(`Unexpected character "${ch}"`, tokLine, tokCol);
+  }
+
+  private scanContent(startLine: number, startCol: number, isVar: boolean, isBang: boolean): Token {
+    this.advance(isBang ? 2 : 1);
+    const startIdx = this.pos;
     let first = true;
-    while (pos < input.length) {
-      const ch = input[pos]!;
+    while (this.pos < this.input.length) {
+      const ch = this.input[this.pos]!;
       if (isBang) {
         if (ch === ']') {
-          if (input[pos + 1] === '!') {
-            const raw = `[${input.slice(startIdx, pos)}]`;
-            advance(2);
+          if (this.input[this.pos + 1] === '!') {
+            const raw = `[${this.input.slice(startIdx, this.pos)}]`;
+            this.advance(2);
             return { kind: 'CONTENT', value: unescapeScsContent(raw), isVar, line: startLine, column: startCol };
           }
-          throw new ScsParseError('Unescaped "]" inside sc-link content ![...]!', line, col);
+          throw new ScsParseError('Unescaped "]" inside sc-link content ![...]!', this.line, this.col);
         }
       } else if (ch === ']') {
-        const raw = `[${input.slice(startIdx, pos)}]`;
-        advance(1);
+        const raw = `[${this.input.slice(startIdx, this.pos)}]`;
+        this.advance(1);
         return { kind: 'CONTENT', value: unescapeScsContent(raw), isVar, line: startLine, column: startCol };
       }
 
@@ -109,189 +220,69 @@ export function tokenizeScs(input: string): Token[] {
       first = false;
 
       if (ch === '\\') {
-        const escaped = input[pos + 1];
+        const escaped = this.input[this.pos + 1];
         if (escaped === undefined || !ESCAPABLE_CONTENT.has(escaped)) {
-          throw new ScsParseError(`Invalid escape "\\${escaped ?? ''}" inside sc-link content`, line, col);
+          throw new ScsParseError(`Invalid escape "\\${escaped ?? ''}" inside sc-link content`, this.line, this.col);
         }
-        advance(2);
+        this.advance(2);
         continue;
       }
       if (ch === '[') {
-        throw new ScsParseError('Unescaped "[" inside sc-link content', line, col);
+        throw new ScsParseError('Unescaped "[" inside sc-link content', this.line, this.col);
       }
-      advance(1);
+      this.advance(1);
     }
     throw new ScsParseError('Unterminated sc-link content [...]', startLine, startCol);
-  };
-
-  while (pos < input.length) {
-    const ch = input[pos]!;
-
-    // Comments
-    if (ch === '/' && input[pos + 1] === '/') {
-      advance(2);
-      while (pos < input.length && input[pos] !== '\n' && input[pos] !== '\r') advance(1);
-      continue;
-    }
-    if (ch === '/' && input[pos + 1] === '*') {
-      const cLine = line;
-      const cCol = col;
-      advance(2);
-      let closed = false;
-      while (pos < input.length) {
-        if (input[pos] === '*' && input[pos + 1] === '/') {
-          advance(2);
-          closed = true;
-          break;
-        }
-        advance(1);
-      }
-      if (!closed) throw new ScsParseError('Unterminated block comment /* ... */', cLine, cCol);
-      continue;
-    }
-
-    if (WHITESPACE.has(ch)) {
-      advance(1);
-      continue;
-    }
-
-    const tokLine = line;
-    const tokCol = col;
-
-    // Contour and internal delimiters
-    if (input.startsWith('[*', pos)) {
-      advance(2);
-      tokens.push({ kind: 'CONTOUR_BEGIN', value: '[*', line: tokLine, column: tokCol });
-      continue;
-    }
-    if (input.startsWith('*]', pos)) {
-      advance(2);
-      tokens.push({ kind: 'CONTOUR_END', value: '*]', line: tokLine, column: tokCol });
-      continue;
-    }
-    if (input.startsWith('(*', pos)) {
-      advance(2);
-      tokens.push({ kind: 'INTERNAL_BEGIN', value: '(*', line: tokLine, column: tokCol });
-      continue;
-    }
-    if (input.startsWith('*)', pos)) {
-      advance(2);
-      tokens.push({ kind: 'INTERNAL_END', value: '*)', line: tokLine, column: tokCol });
-      continue;
-    }
-
-    // Variable sc-link: `_[...]` or `_![...]!`
-    if (ch === '_' && input[pos + 1] === '[') {
-      if (input[pos + 2] === '*') throw new ScsParseError('"_[*" is not valid SCs syntax', tokLine, tokCol);
-      advance(1); // consume '_'
-      tokens.push(scanContent(tokLine, tokCol, true, false));
-      continue;
-    }
-    if (ch === '_' && input.startsWith('_![', pos)) {
-      advance(1);
-      tokens.push(scanContent(tokLine, tokCol, true, true));
-      continue;
-    }
-
-    // Constant sc-link: `[...]` or `![...]!`
-    if (ch === '[') {
-      tokens.push(scanContent(tokLine, tokCol, false, false));
-      continue;
-    }
-    if (input.startsWith('![', pos)) {
-      tokens.push(scanContent(tokLine, tokCol, false, true));
-      continue;
-    }
-
-    // URL / quoted link: `"..."`
-    if (ch === '"') {
-      advance(1);
-      let urlText = '';
-      let closed = false;
-      while (pos < input.length) {
-        const c = input[pos]!;
-        if (c === '"') {
-          advance(1);
-          closed = true;
-          break;
-        }
-        if (c === '\\' && input[pos + 1] === '"') {
-          urlText += '"';
-          advance(2);
-          continue;
-        }
-        urlText += c;
-        advance(1);
-      }
-      if (!closed) throw new ScsParseError('Unterminated URL literal "..."', tokLine, tokCol);
-      tokens.push({ kind: 'LINK', value: urlText, line: tokLine, column: tokCol });
-      continue;
-    }
-
-    // Sentence terminators & attributes
-    if (input.startsWith(';;', pos)) {
-      advance(2);
-      tokens.push({ kind: 'DOUBLE_SEMI', value: ';;', line: tokLine, column: tokCol });
-      continue;
-    }
-    if (ch === ';') {
-      advance(1);
-      tokens.push({ kind: 'SEMI', value: ';', line: tokLine, column: tokCol });
-      continue;
-    }
-    if (input.startsWith('::', pos)) {
-      advance(2);
-      tokens.push({ kind: 'ATTR', value: '::', isVar: true, line: tokLine, column: tokCol });
-      continue;
-    }
-    if (ch === ':') {
-      advance(1);
-      tokens.push({ kind: 'ATTR', value: ':', isVar: false, line: tokLine, column: tokCol });
-      continue;
-    }
-
-    // Maximal-munch multi-char connectors (must precede '=', '<', '>', etc.)
-    let matchedConnector: string | undefined;
-    for (const c of SCS_ALL_CONNECTORS_BY_LENGTH) {
-      if (input.startsWith(c, pos)) {
-        matchedConnector = c;
-        break;
-      }
-    }
-    if (matchedConnector !== undefined) {
-      advance(matchedConnector.length);
-      tokens.push({ kind: 'CONNECTOR', value: matchedConnector, line: tokLine, column: tokCol });
-      continue;
-    }
-
-    const singleKind = SINGLE_CHAR_TOKENS[ch];
-    if (singleKind !== undefined) {
-      advance(1);
-      tokens.push({ kind: singleKind, value: ch, line: tokLine, column: tokCol });
-      continue;
-    }
-
-    if (ch === '@') {
-      const startIdx = pos;
-      advance(1);
-      if (pos >= input.length || !ALIAS_CHAR.test(input[pos]!)) {
-        throw new ScsParseError('Expected alias name after "@"', tokLine, tokCol);
-      }
-      while (pos < input.length && ALIAS_CHAR.test(input[pos]!)) advance(1);
-      tokens.push({ kind: 'ALIAS', value: input.slice(startIdx, pos), line: tokLine, column: tokCol });
-      continue;
-    }
-
-    if (ID_SYSTEM_CHAR.test(ch)) {
-      const startIdx = pos;
-      while (pos < input.length && ID_SYSTEM_CHAR.test(input[pos]!)) advance(1);
-      tokens.push({ kind: 'ID_SYSTEM', value: input.slice(startIdx, pos), line: tokLine, column: tokCol });
-      continue;
-    }
-
-    throw new ScsParseError(`Unexpected character "${ch}"`, tokLine, tokCol);
   }
 
-  tokens.push({ kind: 'EOF', value: '', line, column: col });
-  return tokens;
+  private scanQuotedLink(startLine: number, startCol: number): Token {
+    this.advance(1);
+    let urlText = '';
+    while (this.pos < this.input.length) {
+      const c = this.input[this.pos]!;
+      if (c === '"') {
+        this.advance(1);
+        return { kind: 'LINK', value: urlText, line: startLine, column: startCol };
+      }
+      if (c === '\\' && this.input[this.pos + 1] === '"') {
+        urlText += '"';
+        this.advance(2);
+        continue;
+      }
+      urlText += c;
+      this.advance(1);
+    }
+    throw new ScsParseError('Unterminated URL literal "..."', startLine, startCol);
+  }
+
+  private tryScanConnector(startLine: number, startCol: number): Token | undefined {
+    for (const candidate of SCS_ALL_CONNECTORS_BY_LENGTH) {
+      if (this.input.startsWith(candidate, this.pos)) {
+        this.advance(candidate.length);
+        return { kind: 'CONNECTOR', value: candidate, line: startLine, column: startCol };
+      }
+    }
+    return undefined;
+  }
+
+  private scanAlias(startLine: number, startCol: number): Token {
+    const startIdx = this.pos;
+    this.advance(1);
+    if (this.pos >= this.input.length || !ALIAS_CHAR.test(this.input[this.pos]!)) {
+      throw new ScsParseError('Expected alias name after "@"', startLine, startCol);
+    }
+    while (this.pos < this.input.length && ALIAS_CHAR.test(this.input[this.pos]!)) this.advance(1);
+    return { kind: 'ALIAS', value: this.input.slice(startIdx, this.pos), line: startLine, column: startCol };
+  }
+
+  private scanSystemId(startLine: number, startCol: number): Token {
+    const startIdx = this.pos;
+    while (this.pos < this.input.length && ID_SYSTEM_CHAR.test(this.input[this.pos]!)) this.advance(1);
+    return { kind: 'ID_SYSTEM', value: this.input.slice(startIdx, this.pos), line: startLine, column: startCol };
+  }
+}
+
+/** Tokenizes SCs 0.10 source text into a stream ending with `EOF`, throwing `ScsParseError` on lexical errors. */
+export function tokenizeScs(input: string): Token[] {
+  return new ScsScanner(input).tokenizeAll();
 }

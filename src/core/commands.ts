@@ -1,6 +1,6 @@
-/*
- * Atomic editing commands and cascade-delete builder for `ScgDocument`, built on top
- * of `ScgCommand` / `CompositeCommand` / `cloneElement` in `history.ts`.
+/**
+ * Barrel exporting atomic editing commands, element factories, and cascade-delete builders
+ * for `ScgDocument` on top of `CommandHistory`.
  */
 
 // Element factories live in `document.ts`; they are re-exported here because every editing

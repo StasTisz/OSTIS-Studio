@@ -7,6 +7,7 @@ import { cloneElement, type ScgCommand } from '../history.ts';
 import type { Point, ScgDocument, ScgElement } from '../model.ts';
 import { requireElement, shiftElement } from './shared.ts';
 
+/** Inserts a deep-cloned `ScgElement` into the document and removes it on undo. */
 export class AddElementCommand implements ScgCommand {
   readonly label: string;
   private readonly snapshot: ScgElement;
@@ -27,6 +28,7 @@ export class AddElementCommand implements ScgCommand {
   }
 }
 
+/** Removes an element by id and restores its pre-deletion snapshot on undo. */
 export class RemoveElementCommand implements ScgCommand {
   readonly label: string;
   private readonly id: string;
@@ -51,6 +53,7 @@ export class RemoveElementCommand implements ScgCommand {
   }
 }
 
+/** Translates a single element by `(dx, dy)` in scene pixels; coalesces by `mergeKey`. */
 export class MoveElementCommand implements ScgCommand {
   readonly label = 'Move element';
   readonly id: string;
@@ -89,6 +92,7 @@ export class MoveElementCommand implements ScgCommand {
   }
 }
 
+/** Translates a deduplicated set of elements together by `(dx, dy)` in scene pixels. */
 export class MoveElementsCommand implements ScgCommand {
   readonly label = 'Move elements';
   readonly ids: readonly string[];
@@ -130,6 +134,7 @@ export class MoveElementsCommand implements ScgCommand {
   }
 }
 
+/** Moves one vertex at `pointIndex` on a pair, bus, or contour by `(dx, dy)` scene pixels. */
 export class MoveVertexCommand implements ScgCommand {
   readonly label = 'Move vertex';
   readonly id: string;
@@ -184,6 +189,7 @@ export class MoveVertexCommand implements ScgCommand {
   }
 }
 
+/** Replaces the polyline/polygon vertices of a pair, bus (`>= 2`), or contour (`>= 3`). */
 export class SetPointsCommand implements ScgCommand {
   readonly label = 'Edit shape points';
   private readonly id: string;
@@ -242,6 +248,7 @@ export class SetPointsCommand implements ScgCommand {
   }
 }
 
+/** Reparents an element to a contour (or `NO_PARENT`), rejecting contour parent cycles. */
 export class SetParentCommand implements ScgCommand {
   readonly label = 'Move to contour';
   private readonly id: string;
@@ -289,6 +296,7 @@ export class SetParentCommand implements ScgCommand {
 
 /* ----------------------------------------------------- layout command */
 
+/** Immutable snapshot of scene positions and vertex shapes across an entire `ScgDocument`. */
 export interface LayoutState {
   readonly nodePositions: ReadonlyMap<string, Point>;
   readonly pairShapes: ReadonlyMap<
@@ -299,6 +307,7 @@ export interface LayoutState {
   readonly contourPoints: ReadonlyMap<string, readonly Point[]>;
 }
 
+/** Captures a deep snapshot of all node positions, pair shapes, buses, and contours. */
 export function captureLayoutState(doc: ScgDocument): LayoutState {
   const nodePositions = new Map<string, Point>();
   const pairShapes = new Map<string, { points: Point[]; beginDot: number; endDot: number }>();
@@ -352,6 +361,7 @@ function applyLayoutState(doc: ScgDocument, state: LayoutState): void {
   }
 }
 
+/** Applies a batch `LayoutState` (e.g. from auto-layout) as a single undoable step. */
 export class ApplyLayoutCommand implements ScgCommand {
   readonly label = 'Auto-layout';
   private readonly after: LayoutState;

@@ -6,7 +6,7 @@
  */
 
 import { ScType, decomposeNodeScType, type ScNodeSemantic } from '../../core/types.ts';
-import { isLegacyTemporalFuzzyPair, type ScgDocument, type ScgNode } from '../../core/model.ts';
+import { hasLegacyTypeHint, type ScgDocument, type ScgNode } from '../../core/model.ts';
 
 interface StandardKeynodeEntry {
   readonly scsId: string;
@@ -82,6 +82,7 @@ export const STANDARD_KEYNODE_SYSTEM_IDS: readonly string[] = [
   ...new Set([...STANDARD_KEYNODE_ENTRIES.values()].map((entry) => entry.scsId)),
 ].sort((a, b) => a.localeCompare(b));
 
+/** Matches a constant anonymous node's `lang_ru`/`lang_en` main identifier against canonical `ostis-standard` keynodes. */
 export function lookupStandardKeynode(
   node: Pick<ScgNode, 'scType' | 'systemIdtf' | 'mainIdtfs' | 'content'>,
 ): string | undefined {
@@ -100,6 +101,7 @@ export function lookupStandardKeynode(
   return undefined;
 }
 
+/** Builds a map from node ID to canonical `ostis-standard` keynode system ID across `doc`. */
 export function collectMappedStandardKeynodes(doc: ScgDocument): Map<string, string> {
   const mapped = new Map<string, string>();
   for (const el of doc.elements.values()) {
@@ -133,7 +135,7 @@ export function collectDrawnMainIdtfs(
   const langByLinkId = new Map<string, string>();
 
   for (const el of doc.elements.values()) {
-    if (el.kind !== 'pair' || el.scType !== ScType.ConstPermPosArc.value || isLegacyTemporalFuzzyPair(el)) continue;
+    if (el.kind !== 'pair' || el.scType !== ScType.ConstPermPosArc.value || hasLegacyTypeHint(el)) continue;
     const srcNode = resolveEndpointNode(doc, el.beginId);
     if (srcNode === undefined) continue;
     const srcKey = srcNode.systemIdtf !== '' ? srcNode.systemIdtf : mappedKeynodes.get(srcNode.id);

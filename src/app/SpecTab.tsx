@@ -49,6 +49,7 @@ function renderInlines(nodes: readonly InlineNode[], theme: RenderTheme) {
   });
 }
 
+/** Built-in interactive OSTIS 0.10 specification tab with live SCg glyphs and runnable SCs examples. */
 export function SpecTab({ theme, onLoadScsExample, onToast }: SpecTabProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);

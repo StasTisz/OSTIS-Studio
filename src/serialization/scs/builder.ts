@@ -6,7 +6,7 @@
  */
 
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
-import type { ScgDocument, ScgNode } from '../../core/model.ts';
+import { copyInferredScType, type ScgDocument, type ScgNode } from '../../core/model.ts';
 import { SC_TYPE_NODE, ScType, isMembershipArcScType } from '../../core/types.ts';
 import { splitSemanticHubAliases } from './builderAliasing.ts';
 import {
@@ -20,6 +20,7 @@ import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
 
+/** Semantic folding, hub-bus, and layout-preservation options for `buildDocumentFromIr`. */
 export interface BuildOptions {
   /** Clone repeated attribute/tag nodes locally beside their arrows/links. Default: true. */
   readonly cloneHighDegreeAttrs?: boolean;
@@ -33,6 +34,7 @@ export interface BuildOptions {
   readonly preservedLinkCounts?: ReadonlyMap<string, number>;
 }
 
+/** Constructed `ScgDocument` and combined parser/builder warnings from `buildDocumentFromIr`. */
 export interface BuildResult {
   readonly document: ScgDocument;
   /** Parser warnings plus the builder's own (unresolved pair references). */
@@ -47,6 +49,7 @@ const CONTOUR_PLACEHOLDER = [
   { x: 0, y: 100 },
 ];
 
+/** Materializes a parsed `ScsIr` intermediate representation into a full `ScgDocument`. */
 export function buildDocumentFromIr(ir: ScsIr, options: BuildOptions = {}): BuildResult {
   return new IrDocumentBuilder(ir, options).build();
 }
@@ -67,6 +70,7 @@ class IrDocumentBuilder {
   private readonly primaryCounts = new Map<string, number>();
   private readonly globalUsageCounts = new Map<string, number>();
   private readonly linkTagCounts = new Map<string, number>();
+  private readonly warnedContourTypeConflicts = new Set<string>();
 
   constructor(ir: ScsIr, options: BuildOptions) {
     this.ir = ir;
@@ -84,21 +88,20 @@ class IrDocumentBuilder {
     this.countUsage();
 
     // Triples are in declaration-before-use order, but pairs on pairs may need a second pass.
-    const pending = [...this.ir.triples];
+    let pending = [...this.ir.triples];
     let progress = true;
     while (pending.length > 0 && progress) {
       progress = false;
-      for (let i = 0; i < pending.length;) {
-        const t = pending[i]!;
+      const nextPending: typeof pending = [];
+      for (const t of pending) {
         if (
           (t.src.kind === 'pair' && !this.pairIdByIrId.has(t.src.irId)) ||
           (t.dst.kind === 'pair' && !this.pairIdByIrId.has(t.dst.irId))
         ) {
-          i++;
+          nextPending.push(t);
           continue;
         }
         if (this.foldPlan.foldedTagTripleIds.has(t.irId)) {
-          pending.splice(i, 1);
           progress = true;
           continue;
         }
@@ -109,7 +112,6 @@ class IrDocumentBuilder {
           if (targetEl?.kind === 'node' || targetEl?.kind === 'contour') {
             targetEl.mainIdtfs[folded.lang] = folded.text;
           }
-          pending.splice(i, 1);
           progress = true;
           continue;
         }
@@ -121,9 +123,9 @@ class IrDocumentBuilder {
           t.scType,
           t.attrs.map((a) => ({ name: a.name, isVar: a.isVar })),
         );
-        pending.splice(i, 1);
         progress = true;
       }
+      pending = nextPending;
     }
 
     this.ensureDeclaredNodes();
@@ -159,6 +161,9 @@ class IrDocumentBuilder {
           points: CONTOUR_PLACEHOLDER.map((p) => ({ ...p })),
         });
         this.contourIdByIrId.set(c.irId, contour.id);
+        if (c.name !== undefined) {
+          this.checkNamedContourDeclaredType(c.parentScopeIrId, c.name);
+        }
         created.add(c.irId);
         progress = true;
       }
@@ -217,14 +222,27 @@ class IrDocumentBuilder {
 
   /* ---------------------------------------------------------------- nodes */
 
+  private checkNamedContourDeclaredType(scopeIrId: string, name: string): void {
+    const declared = this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ?? this.ir.declaredTypesAny.get(name);
+    if (declared === undefined) return;
+    if (ScType.NodeStructure.combine(ScType.from(declared)) !== null) return;
+    const warnKey = `${name}\0${declared}`;
+    if (this.warnedContourTypeConflicts.has(warnKey)) return;
+    this.warnedContourTypeConflicts.add(warnKey);
+    this.warnings.push(
+      `Contour "${name}": declared type 0x${declared.toString(16)} is incompatible with sc_node_structure; kept sc_node_structure`,
+    );
+  }
+
   private nodeTypeForSymbol(scopeIrId: string, name: string): { scType: number; inferredScType?: number } {
     const constBit = isScsIdtfConst(name) ? ScType.Const.value : ScType.Var.value;
+    if (this.ir.namedContoursAny.has(name)) {
+      this.checkNamedContourDeclaredType(scopeIrId, name);
+      return { scType: ScType.ConstNodeStructure.value };
+    }
     const declared = this.ir.declaredTypesByScope.get(`${scopeIrId}\0${name}`) ?? this.ir.declaredTypesAny.get(name);
     if (declared !== undefined) {
       return { scType: declared | constBit };
-    }
-    if (this.ir.namedContoursAny.has(name)) {
-      return { scType: ScType.ConstNodeStructure.value };
     }
 
     const baseType = SC_TYPE_NODE | constBit;
@@ -274,7 +292,7 @@ class IrDocumentBuilder {
 
     const node = createNode(this.doc, {
       scType,
-      ...(inferredScType !== undefined ? { inferredScType } : {}),
+      ...copyInferredScType({ inferredScType }),
       ...(forceFresh && canonical !== undefined ? { visualAliasOfId: canonical.id } : {}),
       systemIdtf: name,
       parentId: this.scopeOf(scopeIrId),
@@ -306,8 +324,10 @@ class IrDocumentBuilder {
       case 'anon': {
         const existing = this.sharedNodes.get(ref.key);
         if (existing !== undefined) return existing.id;
+        const constBit = ref.isVar ? ScType.Var.value : ScType.Const.value;
+        const declared = this.ir.anonDeclaredScType.get(ref.key);
         const node = createNode(this.doc, {
-          scType: ref.isVar ? ScType.VarNode.value : ScType.ConstNode.value,
+          scType: (declared ?? SC_TYPE_NODE) | constBit,
           parentId: this.scopeOf(scopeIrId),
         });
         this.sharedNodes.set(ref.key, node);
@@ -394,6 +414,11 @@ class IrDocumentBuilder {
     }
     for (const entry of this.ir.declaredInlineLinks) {
       if (!this.sharedLinks.has(entry.ref.key)) {
+        this.resolveRef(entry.ref, entry.scopeIrId);
+      }
+    }
+    for (const entry of this.ir.declaredAnons) {
+      if (!this.sharedNodes.has(entry.ref.key)) {
         this.resolveRef(entry.ref, entry.scopeIrId);
       }
     }

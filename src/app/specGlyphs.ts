@@ -7,12 +7,14 @@
 
 import { ScType } from '../core/types.ts';
 
+/** Specification glyph descriptor mapping a Markdown placeholder ID to a live `ScgGlyph` preview. */
 export interface SpecGlyphDef {
   readonly kind: 'node' | 'pair' | 'link';
   readonly scType: number;
   readonly label: string;
 }
 
+/** Lookup table from `glyphs/<id>.svg` IDs in `docs/ostis-0.10-spec.md` to OSTIS 0.10 `ScType` definitions. */
 export const SPEC_GLYPH_MAP: Readonly<Record<string, SpecGlyphDef>> = {
   // Nodes and sc-links
   node_general: { kind: 'node', scType: ScType.ConstNode.value, label: 'ConstNode' },

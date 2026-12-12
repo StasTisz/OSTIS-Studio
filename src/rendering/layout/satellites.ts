@@ -11,6 +11,7 @@ import { addToList, proxyInScope, resolveBus } from './context.ts';
 import type { LayoutContext } from './types.ts';
 import type { EdgeSatellite, LinkTag, Satellites } from './types.ts';
 
+/** Identifies edge-attribute and link-language satellite nodes in `scopeId` so they stay out of Sugiyama layering. */
 export function extractSatellites(ctx: LayoutContext, scopeId: string, scopeNodes: readonly ScgNode[]): Satellites {
   const edgeSatellitesByPair = new Map<string, EdgeSatellite[]>();
   const linkTagsByLinkId = new Map<string, LinkTag[]>();
