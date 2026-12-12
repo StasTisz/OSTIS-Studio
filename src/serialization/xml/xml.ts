@@ -53,10 +53,6 @@ const PREDEFINED_ENTITIES: Record<string, string> = {
   quot: '"',
 };
 
-/** Characters XML 1.0 does not allow even as character references. */
-// eslint-disable-next-line no-control-regex -- the rule exists to catch accidental control chars; here they are the subject
-const INVALID_XML_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
-
 type Fail = (message: string, at: number) => never;
 
 function decodeEntities(raw: string, fail: Fail): string {
@@ -262,9 +258,29 @@ export function parseXml(source: string): XmlDocument {
 
 /* -------------------------------------------------------------- writer */
 
+function isInvalidXmlCodeUnit(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    code === 0x0b ||
+    code === 0x0c ||
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0xfffe ||
+    code === 0xffff
+  );
+}
+
 /** Removes characters XML 1.0 forbids (control characters, non-characters). */
 export function stripInvalidXmlChars(text: string): string {
-  return text.replace(INVALID_XML_CHARS, '');
+  let out = '';
+  let segmentStart = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (isInvalidXmlCodeUnit(text.charCodeAt(i))) {
+      if (i > segmentStart) out += text.slice(segmentStart, i);
+      segmentStart = i + 1;
+    }
+  }
+  if (segmentStart === 0) return text;
+  return segmentStart < text.length ? out + text.slice(segmentStart) : out;
 }
 
 /**

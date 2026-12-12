@@ -5,7 +5,14 @@
  */
 
 import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
-import type { Point, ScgContour, ScgDocument, ScgNode, ScgPair } from '../../core/model.ts';
+import {
+  copyInferredScType,
+  type Point,
+  type ScgContour,
+  type ScgDocument,
+  type ScgNode,
+  type ScgPair,
+} from '../../core/model.ts';
 import type { Box, LayoutOptions, LayoutSnapshot } from './types.ts';
 
 type LayoutRunner = (doc: ScgDocument, options: LayoutOptions) => LayoutSnapshot;
@@ -171,7 +178,7 @@ export function layoutIncremental(
     const tempParent = freeSet.has(n.parentId) ? (origToTemp.get(n.parentId) ?? NO_PARENT) : NO_PARENT;
     const cloned = createNode(tempDoc, {
       scType: n.scType,
-      ...(n.inferredScType !== undefined ? { inferredScType: n.inferredScType } : {}),
+      ...copyInferredScType(n),
       systemIdtf: n.systemIdtf,
       mainIdtfs: { ...n.mainIdtfs },
       content: { ...n.content },

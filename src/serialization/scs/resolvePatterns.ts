@@ -6,7 +6,7 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import { topoSort } from '../../core/graph.ts';
-import { isLegacyTemporalFuzzyPair, type ScgDocument } from '../../core/model.ts';
+import { hasLegacyTypeHint, type ScgDocument } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
 import { mapPairToScs } from './mapping.ts';
 import { collectElementMainIdtfs, type MutablePair, type ResolvedNode } from './resolveTypes.ts';
@@ -50,7 +50,7 @@ export function resolvePairs(
       warnings.push(`Pair "${element.id}": unresolved begin/end "${missing}", skipped`);
       continue;
     }
-    const mapped = mapPairToScs(element.scType, isLegacyTemporalFuzzyPair(element));
+    const mapped = mapPairToScs(element.scType, hasLegacyTypeHint(element));
     if (mapped.warning !== undefined) warnings.push(`Pair "${element.id}": ${mapped.warning}`);
     const mainIdtfs = collectElementMainIdtfs(element, `Pair "${element.id}"`, warnings);
     if (element.systemIdtf !== '' && !mainIdtfs.some((entry) => entry.text === element.systemIdtf)) {
@@ -114,7 +114,7 @@ export function resolvePairs(
     const isAttrArc =
       (attrPair.element.scType === ScType.ConstPermPosArc.value ||
         attrPair.element.scType === ScType.VarPermPosArc.value) &&
-      !isLegacyTemporalFuzzyPair(attrPair.element);
+      !hasLegacyTypeHint(attrPair.element);
     if (!isAttrArc) continue;
     if ((incomingRefCount.get(attrPair.element.id) ?? 0) !== 0) continue;
     if (attrPair.mainIdtfs.length > 0) continue;

@@ -6,7 +6,7 @@
  */
 
 import { NO_PARENT, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
-import type { ScgDocument, ScgNode } from '../../core/model.ts';
+import { copyInferredScType, type ScgDocument, type ScgNode } from '../../core/model.ts';
 import { SC_TYPE_NODE, ScType, isMembershipArcScType } from '../../core/types.ts';
 import { splitSemanticHubAliases } from './builderAliasing.ts';
 import {
@@ -289,7 +289,7 @@ class IrDocumentBuilder {
 
     const node = createNode(this.doc, {
       scType,
-      ...(inferredScType !== undefined ? { inferredScType } : {}),
+      ...copyInferredScType({ inferredScType }),
       ...(forceFresh && canonical !== undefined ? { visualAliasOfId: canonical.id } : {}),
       systemIdtf: name,
       parentId: this.scopeOf(scopeIrId),

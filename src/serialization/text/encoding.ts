@@ -1,4 +1,5 @@
-import type { ByteEncodingName } from '../../core/model.ts';
+/** Byte encodings OSTIS Studio can decode and encode without platform-specific help. */
+export type ByteEncodingName = 'utf-8' | 'windows-1251';
 
 /** A charset OSTIS Studio can decode and encode without platform-specific help. */
 export interface ByteEncoding {

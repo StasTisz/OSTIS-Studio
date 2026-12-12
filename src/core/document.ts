@@ -1,14 +1,15 @@
-import type {
-  GwfDocumentMeta,
-  Point,
-  ScgBus,
-  ScgContour,
-  ScgDocument,
-  ScgElement,
-  ScgElementByKind,
-  ElementKind,
-  ScgNode,
-  ScgPair,
+import {
+  copyInferredScType,
+  type GwfDocumentMeta,
+  type Point,
+  type ScgBus,
+  type ScgContour,
+  type ScgDocument,
+  type ScgElement,
+  type ScgElementByKind,
+  type ElementKind,
+  type ScgNode,
+  type ScgPair,
 } from './model.ts';
 import { isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from './types.ts';
 
@@ -128,7 +129,7 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
     shapeColor: init.shapeColor ?? 0,
     text: { font: 'Arial', fontSize: 12 },
     scType,
-    ...(init.inferredScType !== undefined ? { inferredScType: init.inferredScType } : {}),
+    ...copyInferredScType(init),
     ...(init.visualAliasOfId !== undefined ? { visualAliasOfId: init.visualAliasOfId } : {}),
     pos: init.pos !== undefined ? { x: init.pos.x, y: init.pos.y } : { x: 0, y: 0 },
     content: {

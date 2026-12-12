@@ -1,8 +1,6 @@
 import { addElement, createDocument } from '../../core/document.ts';
 import {
-  GWF_LEGACY_TYPE_KEY,
   classifyLegacyIdtf,
-  type GwfVersion,
   type Point,
   type ScgBus,
   type ScgContour,
@@ -21,9 +19,11 @@ import {
   CONTENT_EXTRA_PREFIX,
   CONTENT_KIND_BY_GWF,
   GWF_IDTF_POS_KEY,
+  GWF_LEGACY_TYPE_KEY,
   GWF_VERSIONS,
   NODE_ATTRS,
   PAIR_ATTRS,
+  type GwfVersion,
 } from './format.ts';
 
 export class GwfError extends Error {

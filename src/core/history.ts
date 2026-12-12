@@ -3,7 +3,7 @@
  * pure-ES2023 cloning for SCg elements.
  */
 
-import type { ScgDocument, ScgElement } from './model.ts';
+import { copyInferredScType, type ScgDocument, type ScgElement } from './model.ts';
 
 export interface ScgCommand {
   readonly label: string;
@@ -35,7 +35,7 @@ export function cloneElement<T extends ScgElement>(element: T): T {
         ...base,
         kind: 'node',
         scType: element.scType,
-        ...(element.inferredScType !== undefined ? { inferredScType: element.inferredScType } : {}),
+        ...copyInferredScType(element),
         ...(element.visualAliasOfId !== undefined ? { visualAliasOfId: element.visualAliasOfId } : {}),
         pos: { ...element.pos },
         content: { ...element.content },

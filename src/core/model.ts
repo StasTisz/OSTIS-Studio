@@ -5,13 +5,9 @@ export interface Point {
 
 export type ElementKind = 'node' | 'pair' | 'bus' | 'contour';
 
-/** Byte encodings OSTIS Studio can read and write. GWF files use both. */
-export type ByteEncodingName = 'utf-8' | 'windows-1251';
-
 /**
- * Label font and metrics exactly as GWF stores them. Every field is optional: files written
- * by different KBE versions carry different subsets, and a missing field means "renderer's
- * default".
+ * Label font and metrics stored by serialization adapters. Every field is optional: missing
+ * fields mean "renderer's default".
  */
 export interface ScgText {
   /** Left edge of the identifier's bounding box, in the owner's local coordinates. */
@@ -39,8 +35,8 @@ interface ScgObjectBase {
   shapeColor: number;
   text: ScgText;
   /**
-   * GWF attributes the model does not interpret, kept verbatim (keys of `<content>`
-   * attributes are prefixed with `content/`) so that saving never drops them.
+   * Opaque serialization-format attributes the core model does not interpret, kept verbatim
+   * so lossless format round-trips never drop adapter metadata.
    */
   extra?: Record<string, string>;
   /** Optional `sc-memory` address assigned by `src/ostis/` during live server sync (Phase 2). */
@@ -49,7 +45,7 @@ interface ScgObjectBase {
 
 export type ScgContentKind = 'empty' | 'string' | 'int' | 'real' | 'data' | 'url';
 
-/** Payload attached to a node (GWF `<content>` or SCs `[...]` / `"..."`). */
+/** Payload attached to a node (`sc-link` content or URL). */
 export interface ScgContent {
   kind: ScgContentKind;
   mimeType: string;
@@ -72,11 +68,92 @@ export interface ScgNode extends ScgObjectBase {
   content: ScgContent;
 }
 
-/** Key in `ScgPair.extra` preserving legacy GWF temporal-fuzzy arc dialect for GWF round-trips. */
-export const GWF_LEGACY_TYPE_KEY = 'gwf:legacyType';
+/**
+ * Suffix for adapter-owned legacy type hints stored in `ScgObjectBase.extra`
+ * (e.g. `<format>:legacyType` for pre-0.10 arc dialects without an exact 0.10 bitmask).
+ */
+export const LEGACY_TYPE_HINT_SUFFIX = ':legacyType';
 
-export function isLegacyTemporalFuzzyPair(pair: Pick<ScgPair, 'extra'>): boolean {
-  return pair.extra?.[GWF_LEGACY_TYPE_KEY] !== undefined;
+/** True when an element carries an adapter-owned legacy type hint in `extra`. */
+export function hasLegacyTypeHint(el: Pick<ScgObjectBase, 'extra'>): boolean {
+  if (el.extra === undefined) return false;
+  for (const key of Object.keys(el.extra)) {
+    if (key.endsWith(LEGACY_TYPE_HINT_SUFFIX)) return true;
+  }
+  return false;
+}
+
+/**
+ * Removes all adapter-owned legacy type hints (`*:legacyType`) from `el.extra`,
+ * returning the removed key/value pairs so commands can restore them cleanly on undo.
+ */
+export function clearLegacyFormatHints(el: Pick<ScgObjectBase, 'extra'>): Record<string, string> | undefined {
+  if (el.extra === undefined) return undefined;
+  let removed: Record<string, string> | undefined;
+  for (const key of Object.keys(el.extra)) {
+    if (!key.endsWith(LEGACY_TYPE_HINT_SUFFIX)) continue;
+    removed ??= {};
+    removed[key] = el.extra[key]!;
+    delete el.extra[key];
+  }
+  if (removed !== undefined && Object.keys(el.extra).length === 0) {
+    delete el.extra;
+  }
+  return removed;
+}
+
+/** Restores previously cleared legacy format hints onto `el.extra` (used by undo). */
+export function restoreLegacyFormatHints(
+  el: Pick<ScgObjectBase, 'extra'>,
+  hints: Readonly<Record<string, string>> | undefined,
+): void {
+  clearLegacyFormatHints(el);
+  if (hints === undefined) return;
+  const entries = Object.entries(hints);
+  if (entries.length === 0) return;
+  el.extra ??= {};
+  for (const [key, value] of entries) {
+    el.extra[key] = value;
+  }
+}
+
+/**
+ * Returns the effective visual OSTIS 0.10 ScType mask for an element:
+ * uses prefix-inferred `inferredScType` when present on a node, otherwise its canonical `scType`.
+ */
+export function getEffectiveScType(el: Pick<ScgNode, 'scType' | 'inferredScType'> | Pick<ScgPair, 'scType'>): number {
+  return 'inferredScType' in el && el.inferredScType !== undefined ? el.inferredScType : el.scType;
+}
+
+/** Returns the optional prefix-inferred visual ScType hint on a node, if present. */
+export function getInferredScType(node: Pick<ScgNode, 'inferredScType'>): number | undefined {
+  return node.inferredScType;
+}
+
+/** True when a node carries a prefix-inferred visual ScType hint distinct from its canonical `scType`. */
+export function hasInferredScType(node: Pick<ScgNode, 'inferredScType'>): boolean {
+  return node.inferredScType !== undefined;
+}
+
+/** Sets or clears the optional prefix-inferred visual ScType hint on a node. */
+export function setInferredScType(node: Pick<ScgNode, 'inferredScType'>, scType: number | undefined): void {
+  if (scType !== undefined) {
+    node.inferredScType = scType;
+  } else {
+    delete node.inferredScType;
+  }
+}
+
+/** Clears `inferredScType` from a node and returns the previous value (if any) for undo snapshots. */
+export function clearInferredScType(node: Pick<ScgNode, 'inferredScType'>): number | undefined {
+  const prev = node.inferredScType;
+  delete node.inferredScType;
+  return prev;
+}
+
+/** Returns a spreadable property fragment copying `inferredScType` only when defined. */
+export function copyInferredScType(source: Pick<ScgNode, 'inferredScType'>): { inferredScType?: number } {
+  return source.inferredScType !== undefined ? { inferredScType: source.inferredScType } : {};
 }
 
 export interface ScgPair extends ScgObjectBase {
@@ -115,11 +192,12 @@ export interface ScgElementByKind {
   contour: ScgContour;
 }
 
+/** Source-format dialect and encoding metadata attached by legacy XML document importers. */
 export interface GwfDocumentMeta {
-  /** GWF dialect label. "2.0" is written by current KBE builds, "1.6" by older ones. */
-  version: GwfVersion;
-  /** Encoding the document was read from; the default when it is saved back. */
-  encoding: ByteEncodingName;
+  /** Dialect version tag (`'1.6'` or `'2.0'`). */
+  version: '1.6' | '2.0';
+  /** Source byte-encoding tag preserved as the default save charset. */
+  encoding: 'utf-8' | 'windows-1251';
 }
 
 /**
@@ -127,13 +205,11 @@ export interface GwfDocumentMeta {
  * contour is expressed only through `parentId`, never through coordinate nesting.
  */
 export interface ScgDocument {
-  /** Present only when imported from legacy GWF 1.6/2.0 to preserve dialect & encoding defaults. */
+  /** Present only when imported from legacy 1.6/2.0 XML documents to preserve dialect & encoding defaults. */
   gwf?: GwfDocumentMeta;
   /** All elements by id, in file order. */
   elements: Map<string, ScgElement>;
 }
-
-export type GwfVersion = '1.6' | '2.0';
 
 /**
  * True when `idtf` can be a system identifier in SCs 0.10: the `ID_SYSTEM` alphabet is
@@ -284,7 +360,7 @@ export function findRedundantDictionaryNodeIds(doc: ScgDocument): Set<string> {
 }
 
 /**
- * Splits a legacy single-string identifier (GWF `idtf` or quick-edit input) into
+ * Splits a legacy single-string identifier (imported `idtf` or quick-edit input) into
  * OSTIS 0.10 `systemIdtf` vs `mainIdtfs` (`lang_ru` for Cyrillic, `lang_en` otherwise).
  */
 export function classifyLegacyIdtf(raw: string): { systemIdtf: string; mainIdtfs: Record<string, string> } {

@@ -3,7 +3,15 @@
  */
 
 import type { ScgCommand } from '../history.ts';
-import { GWF_LEGACY_TYPE_KEY, isValidSystemIdtf, type ScgContent, type ScgDocument } from '../model.ts';
+import {
+  clearInferredScType,
+  clearLegacyFormatHints,
+  isValidSystemIdtf,
+  restoreLegacyFormatHints,
+  setInferredScType,
+  type ScgContent,
+  type ScgDocument,
+} from '../model.ts';
 import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from '../types.ts';
 import { requireElement, requireNode, requirePair } from './shared.ts';
 
@@ -120,10 +128,11 @@ export class SetNodeTypeCommand implements ScgCommand {
     const node = requireNode(doc, this.id);
     if (this.prevType === undefined) {
       this.prevType = node.scType;
-      this.prevInferredType = node.inferredScType;
+      this.prevInferredType = clearInferredScType(node);
+    } else {
+      clearInferredScType(node);
     }
     node.scType = this.newType;
-    delete node.inferredScType;
   }
 
   undo(doc: ScgDocument): void {
@@ -132,11 +141,7 @@ export class SetNodeTypeCommand implements ScgCommand {
     }
     const node = requireNode(doc, this.id);
     node.scType = this.prevType;
-    if (this.prevInferredType !== undefined) {
-      node.inferredScType = this.prevInferredType;
-    } else {
-      delete node.inferredScType;
-    }
+    setInferredScType(node, this.prevInferredType);
   }
 }
 
@@ -145,7 +150,7 @@ export class SetPairTypeCommand implements ScgCommand {
   private readonly id: string;
   private readonly newType: number;
   private prevType: number | undefined;
-  private prevLegacyType: string | undefined;
+  private prevLegacyHints: Record<string, string> | undefined;
 
   constructor(id: string, newType: number) {
     if (!isValidPairScType(newType)) {
@@ -159,13 +164,11 @@ export class SetPairTypeCommand implements ScgCommand {
     const pair = requirePair(doc, this.id);
     if (this.prevType === undefined) {
       this.prevType = pair.scType;
-      this.prevLegacyType = pair.extra?.[GWF_LEGACY_TYPE_KEY];
+      this.prevLegacyHints = clearLegacyFormatHints(pair);
+    } else {
+      clearLegacyFormatHints(pair);
     }
     pair.scType = this.newType;
-    if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
-      delete pair.extra[GWF_LEGACY_TYPE_KEY];
-      if (Object.keys(pair.extra).length === 0) delete pair.extra;
-    }
   }
 
   undo(doc: ScgDocument): void {
@@ -174,13 +177,7 @@ export class SetPairTypeCommand implements ScgCommand {
     }
     const pair = requirePair(doc, this.id);
     pair.scType = this.prevType;
-    if (this.prevLegacyType !== undefined) {
-      pair.extra ??= {};
-      pair.extra[GWF_LEGACY_TYPE_KEY] = this.prevLegacyType;
-    } else if (pair.extra !== undefined && Object.hasOwn(pair.extra, GWF_LEGACY_TYPE_KEY)) {
-      delete pair.extra[GWF_LEGACY_TYPE_KEY];
-      if (Object.keys(pair.extra).length === 0) delete pair.extra;
-    }
+    restoreLegacyFormatHints(pair, this.prevLegacyHints);
   }
 }
 

@@ -53,12 +53,25 @@ export interface ScMemorySyncReport {
   readonly warnings: readonly string[];
 }
 
+/** Incoming change callback invoked by a live `sc-memory` bridge when remote `ScEvent`s occur. */
+export type ScMemoryDeltaListener = (delta: ScMemoryDelta) => void;
+
+export type ScMemoryEventKind = 'element_created' | 'element_updated' | 'element_deleted' | 'content_changed';
+
+export interface ScMemoryEvent {
+  readonly kind: ScMemoryEventKind;
+  readonly scAddr: ScAddr;
+  readonly delta: ScMemoryDelta;
+}
+
 export interface ScMemorySyncPort {
   readonly status: ScConnectionStatus;
   connect(endpointUrl: string): Promise<void>;
   disconnect(): Promise<void>;
   pushProjection(projection: SemanticDocumentProjection): Promise<ScMemorySyncReport>;
   applyDelta(delta: ScMemoryDelta): Promise<ScMemorySyncReport>;
+  /** Optional live subscription hook for Stage 2 incoming `ScEvent` deltas. */
+  subscribeDelta?(listener: ScMemoryDeltaListener): () => void;
 }
 
 /** Resolves `visualAliasOfId` chains safely (cycles collapse deterministically to the smallest id in the cycle). */
@@ -184,4 +197,73 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
   }
 
   return { elements, canonicalIdByElementId, busOwnerByBusId };
+}
+
+function recordEquals(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.hasOwn(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function contentEquals(a: ScgContent | undefined, b: ScgContent | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.kind === b.kind &&
+    a.mimeType === b.mimeType &&
+    a.fileName === b.fileName &&
+    a.visible === b.visible &&
+    a.data === b.data
+  );
+}
+
+function projectionElementEquals(a: SemanticElementProjection, b: SemanticElementProjection): boolean {
+  return (
+    a.kind === b.kind &&
+    a.scType === b.scType &&
+    a.systemIdtf === b.systemIdtf &&
+    a.parentId === b.parentId &&
+    a.scAddr === b.scAddr &&
+    a.beginId === b.beginId &&
+    a.endId === b.endId &&
+    recordEquals(a.mainIdtfs, b.mainIdtfs) &&
+    contentEquals(a.content, b.content)
+  );
+}
+
+/**
+ * Computes a deterministic `ScMemoryDelta` between two `SemanticDocumentProjection` snapshots.
+ * Pure semantic diff (ignores graphical-only properties like coordinates, bends, and visual aliases).
+ */
+export function computeSemanticDelta(
+  previous: SemanticDocumentProjection,
+  current: SemanticDocumentProjection,
+): ScMemoryDelta {
+  const created: SemanticElementProjection[] = [];
+  const updated: SemanticElementProjection[] = [];
+  const deletedIds: string[] = [];
+
+  for (const [id, nextEl] of current.elements) {
+    const prevEl = previous.elements.get(id);
+    if (prevEl === undefined) {
+      created.push(nextEl);
+    } else if (prevEl.kind !== nextEl.kind) {
+      deletedIds.push(id);
+      created.push(nextEl);
+    } else if (!projectionElementEquals(prevEl, nextEl)) {
+      updated.push(nextEl);
+    }
+  }
+
+  for (const id of previous.elements.keys()) {
+    if (!current.elements.has(id)) {
+      deletedIds.push(id);
+    }
+  }
+
+  return { created, updated, deletedIds };
 }

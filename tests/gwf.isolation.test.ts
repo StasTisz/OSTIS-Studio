@@ -3,9 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { byKind, createDocument, createNode, createPair } from '../src/core/document.ts';
-import { GWF_LEGACY_TYPE_KEY, isLegacyTemporalFuzzyPair } from '../src/core/model.ts';
+import {
+  clearInferredScType,
+  clearLegacyFormatHints,
+  getEffectiveScType,
+  getInferredScType,
+  hasInferredScType,
+  hasLegacyTypeHint,
+  restoreLegacyFormatHints,
+  setInferredScType,
+} from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
-import { GWF_IDTF_POS_KEY } from '../src/serialization/gwf/format.ts';
+import { GWF_IDTF_POS_KEY, GWF_LEGACY_TYPE_KEY, isLegacyTemporalFuzzyPair } from '../src/serialization/gwf/format.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
 import { writeGwf, writeGwfWithWarnings } from '../src/serialization/gwf/write.ts';
 import { UTF_8 } from '../src/serialization/text/encoding.ts';
@@ -108,4 +117,53 @@ test('architectural boundary: nothing in src/ outside src/serialization/gwf/ imp
     }
   }
   assert.deepEqual(offenders, []);
+});
+
+test('architectural boundary: encoding.ts has zero core imports and src/core/ has zero GWF_LEGACY_TYPE_KEY references', () => {
+  const srcRoot = path.resolve(import.meta.dirname, '../src');
+  const encodingSrc = fs.readFileSync(path.join(srcRoot, 'serialization', 'text', 'encoding.ts'), 'utf8');
+  assert.doesNotMatch(encodingSrc, /from\s+['"][^'"]*core\//);
+
+  const coreFiles = collectSourceFiles(path.join(srcRoot, 'core'));
+  for (const file of coreFiles) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /\bGWF_LEGACY_TYPE_KEY\b/, path.relative(srcRoot, file));
+    assert.doesNotMatch(text, /'gwf:legacyType'/, path.relative(srcRoot, file));
+    assert.doesNotMatch(text, /\bByteEncodingName\b/, path.relative(srcRoot, file));
+  }
+  const semanticCmdSrc = fs.readFileSync(path.join(srcRoot, 'core', 'commands', 'semanticCommands.ts'), 'utf8');
+  assert.doesNotMatch(semanticCmdSrc, /\bgwf\b/i);
+});
+
+test('core domain helpers encapsulate inferredScType and opaque legacy format hints cleanly', () => {
+  const doc = createDocument();
+  const node = createNode(doc, { scType: ScType.ConstNode.value });
+  assert.equal(hasInferredScType(node), false);
+  assert.equal(getInferredScType(node), undefined);
+  assert.equal(getEffectiveScType(node), ScType.ConstNode.value);
+
+  setInferredScType(node, ScType.ConstNodeClass.value);
+  assert.equal(hasInferredScType(node), true);
+  assert.equal(getEffectiveScType(node), ScType.ConstNodeClass.value);
+
+  const cleared = clearInferredScType(node);
+  assert.equal(cleared, ScType.ConstNodeClass.value);
+  assert.equal(hasInferredScType(node), false);
+  assert.equal(getEffectiveScType(node), ScType.ConstNode.value);
+
+  const pair = createPair(doc, {
+    scType: ScType.ConstFuzArc.value,
+    beginId: node.id,
+    endId: node.id,
+    extra: { [GWF_LEGACY_TYPE_KEY]: 'arc/const/fuz/temp', customAttr: 'keep' },
+  });
+  assert.equal(hasLegacyTypeHint(pair), true);
+  const removed = clearLegacyFormatHints(pair);
+  assert.deepEqual(removed, { [GWF_LEGACY_TYPE_KEY]: 'arc/const/fuz/temp' });
+  assert.equal(hasLegacyTypeHint(pair), false);
+  assert.deepEqual(pair.extra, { customAttr: 'keep' });
+
+  restoreLegacyFormatHints(pair, removed);
+  assert.equal(hasLegacyTypeHint(pair), true);
+  assert.deepEqual(pair.extra, { customAttr: 'keep', [GWF_LEGACY_TYPE_KEY]: 'arc/const/fuz/temp' });
 });

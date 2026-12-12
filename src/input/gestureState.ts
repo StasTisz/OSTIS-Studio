@@ -9,7 +9,9 @@ import type { ScgCommand } from '../core/history.ts';
 import type { SceneGeometry } from '../rendering/geometry.ts';
 import type { PointerKind } from '../core/pointer.ts';
 import type { HitResult } from '../rendering/hitTest.ts';
+import type { PairPreview, RenderOverlayState, StrokePreview } from '../rendering/renderer.ts';
 import type { Viewport } from '../rendering/viewport.ts';
+import { extractPairBendPoints } from './simplify.ts';
 import type { EditorTool, TouchMode } from './types.ts';
 
 export type ActiveGesture =
@@ -105,3 +107,42 @@ export interface GestureHost {
 export const MULTI_TAP_MAX_DURATION_MS = 300;
 export const MULTI_TAP_MAX_MOVE_PX = 12;
 export const DRAG_THRESHOLD_PX = 5;
+
+/** Builds the transient `RenderOverlayState` for the current gesture, selection, and hover target. */
+export function buildRenderOverlay(
+  gesture: ActiveGesture | null,
+  selectedIds: ReadonlySet<string>,
+  hoveredId: string | null,
+  activePairType: number,
+  zoom: number,
+): RenderOverlayState {
+  let snapTarget: HitResult | null = null;
+  let pairPreview: PairPreview | null = null;
+  let strokePreview: StrokePreview | null = null;
+  let selectedOverride: ReadonlySet<string> | undefined;
+
+  if (gesture?.mode === 'pair') {
+    snapTarget = gesture.endSnap ?? gesture.beginSnap;
+    const startPt = gesture.beginSnap ? gesture.beginSnap.point : gesture.beginRawScene;
+    const endPt = gesture.endSnap ? gesture.endSnap.point : gesture.lastScene;
+    const bends = extractPairBendPoints(gesture.strokeScene, startPt, endPt, 6 / zoom);
+    pairPreview = {
+      scType: activePairType,
+      points: [startPt, ...bends, endPt],
+    };
+  } else if (gesture?.mode === 'bus') {
+    strokePreview = { points: gesture.strokeScene, closed: false };
+  } else if (gesture?.mode === 'contour') {
+    strokePreview = { points: gesture.strokeScene, closed: true };
+  } else if (gesture?.mode === 'eraser') {
+    selectedOverride = new Set([...selectedIds, ...gesture.hitIds]);
+  }
+
+  return {
+    selectedIds: selectedOverride ?? selectedIds,
+    hoveredId,
+    snapTarget,
+    pairPreview,
+    strokePreview,
+  };
+}
