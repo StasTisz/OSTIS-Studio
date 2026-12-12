@@ -961,3 +961,262 @@ test('applyExternalDelta handles scAddr swaps, content+scType updates, contour i
   assert.equal(replaceSession.undo(), true);
   assert.equal(prevDoc.elements.get('1')?.kind, 'node');
 });
+
+test('applyExternalDelta handles recycled scAddrs, reserved IDs, invalid created langs, and contour moves across deleted parents', () => {
+  // 1. Reserved/empty IDs and invalid language keys on created elements warn cleanly without throwing.
+  const guardDoc = createDocument();
+  const guardStore = new DocumentSessionStore(guardDoc);
+  const guardRes = guardStore.applyExternalDelta({
+    created: [
+      { id: NO_PARENT, kind: 'node', scType: ScType.ConstNode.value, systemIdtf: 'bad0', mainIdtfs: {}, parentId: '0' },
+      { id: '', kind: 'node', scType: ScType.ConstNode.value, systemIdtf: 'empty', mainIdtfs: {}, parentId: '0' },
+      {
+        id: 'n_lang',
+        kind: 'node',
+        scType: ScType.ConstNode.value,
+        systemIdtf: 'ok',
+        mainIdtfs: { 'bad lang': 'skip', lang_ru: 'Узел' },
+        parentId: NO_PARENT,
+      },
+    ],
+    updated: [],
+    deletedIds: [],
+  });
+  assert.deepEqual(guardRes.createdIds, ['n_lang']);
+  assert.deepEqual(guardDoc.elements.get('n_lang')?.mainIdtfs, { lang_ru: 'Узел' });
+  assert.equal(guardRes.warnings.length, 3);
+
+  // 2. Recycled scAddr from explicit delete AND from cascade-deleted pair creates the new element instead of dropping it.
+  const recDoc = createDocument();
+  const cOld = createContour(recDoc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+    systemIdtf: 'old_c',
+  });
+  cOld.scAddr = 200;
+  const nDead = createNode(recDoc, { scType: ScType.ConstNode.value, systemIdtf: 'dead' });
+  const nKeep = createNode(recDoc, { scType: ScType.ConstNode.value, systemIdtf: 'keep' });
+  const pDoomed = createPair(recDoc, { scType: ScType.ConstPermPosArc.value, beginId: nDead.id, endId: nKeep.id });
+  pDoomed.scAddr = 300;
+  const recStore = new DocumentSessionStore(recDoc);
+  const recRes = recStore.applyExternalDelta(
+    {
+      created: [
+        {
+          id: 'c_new',
+          kind: 'contour',
+          scType: CONTOUR_SC_TYPE,
+          systemIdtf: 'new_c',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 200,
+        },
+        {
+          id: 'n_recycled',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'recycled',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          scAddr: 300,
+        },
+      ],
+      updated: [],
+      deletedIds: [cOld.id, nDead.id],
+    },
+    { recordInHistory: true },
+  );
+  assert.equal(recRes.warnings.length, 0);
+  assert.deepEqual(recRes.createdIds, ['c_new', 'n_recycled']);
+  assert.equal(recStore.getElementIdByScAddr(200), 'c_new');
+  assert.equal(recStore.getElementIdByScAddr(300), 'n_recycled');
+  assert.equal(recDoc.elements.has(pDoomed.id), false);
+  assert.deepEqual(validateDocument(recDoc), []);
+  assert.equal(recStore.undo(), true);
+  assert.equal(recStore.getElementIdByScAddr(200), cOld.id);
+  assert.equal(recStore.getElementIdByScAddr(300), pDoomed.id);
+
+  // 3. Acyclic and cyclic contour reparenting across an intermediate deleted contour (`c2 -> cDel -> c1`).
+  const makeChain = () => {
+    const d = createDocument();
+    const c2 = createContour(d, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+      ],
+    });
+    const cDel = createContour(d, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 80, y: 0 },
+        { x: 80, y: 80 },
+      ],
+      parentId: c2.id,
+    });
+    const c1 = createContour(d, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 50, y: 0 },
+        { x: 50, y: 50 },
+      ],
+      parentId: cDel.id,
+    });
+    return { d, c2, cDel, c1, s: new DocumentSessionStore(d) };
+  };
+
+  const acyclic = makeChain();
+  const acRes = acyclic.s.applyExternalDelta(
+    {
+      created: [],
+      updated: [
+        {
+          id: acyclic.c2.id,
+          kind: 'contour',
+          scType: CONTOUR_SC_TYPE,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: acyclic.c1.id,
+        },
+        {
+          id: acyclic.c1.id,
+          kind: 'contour',
+          scType: CONTOUR_SC_TYPE,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+      ],
+      deletedIds: [acyclic.cDel.id],
+    },
+    { recordInHistory: true },
+  );
+  assert.equal(acRes.warnings.length, 0);
+  assert.equal(acyclic.c1.parentId, NO_PARENT);
+  assert.equal(acyclic.c2.parentId, acyclic.c1.id);
+  assert.deepEqual(validateDocument(acyclic.d), []);
+  assert.equal(acyclic.s.undo(), true);
+  assert.deepEqual(validateDocument(acyclic.d), []);
+
+  const cyclic = makeChain();
+  const cycRes = cyclic.s.applyExternalDelta(
+    {
+      created: [],
+      updated: [
+        {
+          id: cyclic.c2.id,
+          kind: 'contour',
+          scType: CONTOUR_SC_TYPE,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: cyclic.c1.id,
+        },
+      ],
+      deletedIds: [cyclic.cDel.id],
+    },
+    { recordInHistory: true },
+  );
+  assert.equal(cycRes.warnings.filter((w) => /cycle/i.test(w)).length, 1);
+  assert.equal(cyclic.c2.parentId, NO_PARENT);
+  assert.equal(cyclic.c1.parentId, cyclic.c2.id);
+  assert.deepEqual(validateDocument(cyclic.d), []);
+  assert.equal(cyclic.s.undo(), true);
+  assert.deepEqual(validateDocument(cyclic.d), []);
+});
+
+test('applyExternalDelta disjoint pre/final cascade deletes, pair rescue on recreate, and session/selection invariants', () => {
+  // 1. Pair connecting a recreated contour (Phase 1) and a deleted node (Phase 4) + pair inside deleted contour.
+  const doc = createDocument();
+  const cOuter = createContour(doc, {
+    points: [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 200 },
+    ],
+  });
+  const cDel = createContour(doc, {
+    points: [
+      { x: 10, y: 10 },
+      { x: 190, y: 10 },
+      { x: 190, y: 190 },
+    ],
+    parentId: cOuter.id,
+  });
+  const cRec = createContour(doc, {
+    points: [
+      { x: 20, y: 20 },
+      { x: 80, y: 20 },
+      { x: 80, y: 80 },
+    ],
+    parentId: cDel.id,
+  });
+  const nDead = createNode(doc, { scType: ScType.ConstNode.value, parentId: cDel.id });
+  const nSurv = createNode(doc, { scType: ScType.ConstNode.value, parentId: cDel.id });
+  const nTarget = createNode(doc, { scType: ScType.ConstNode.value });
+  const pShared = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: cRec.id,
+    endId: nDead.id,
+    parentId: cDel.id,
+  });
+  const pRescued = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: cRec.id, endId: nTarget.id });
+
+  const store = new DocumentSessionStore(doc);
+  const res = store.applyExternalDelta(
+    {
+      created: [
+        {
+          id: cRec.id,
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'rec_root',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+      ],
+      updated: [
+        {
+          id: pRescued.id,
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: nSurv.id,
+          endId: nTarget.id,
+        },
+      ],
+      deletedIds: [cRec.id, nDead.id, cDel.id],
+    },
+    { recordInHistory: true },
+  );
+  assert.equal(res.warnings.length, 0);
+  assert.equal(doc.elements.get(cRec.id)?.kind, 'node');
+  assert.equal(doc.elements.get(cRec.id)?.parentId, NO_PARENT);
+  assert.equal(doc.elements.has(pShared.id), false);
+  assert.equal(doc.elements.has(pRescued.id), true);
+  assert.equal(pRescued.beginId, nSurv.id);
+  assert.equal(nSurv.parentId, cOuter.id);
+  assert.deepEqual(validateDocument(doc), []);
+  assert.equal(store.undo(), true);
+  assert.equal(doc.elements.get(cRec.id)?.kind, 'contour');
+  assert.equal(doc.elements.has(pShared.id), true);
+  assert.equal(pRescued.beginId, cRec.id);
+  assert.deepEqual(validateDocument(doc), []);
+
+  // 2. Duplicate scAddr on load maintains 1-to-1 bijection in index; toggleSelection ignores ghost IDs.
+  const dupDoc = createDocument();
+  const a = createNode(dupDoc, { scType: ScType.ConstNode.value });
+  const b = createNode(dupDoc, { scType: ScType.ConstNode.value });
+  a.scAddr = 900;
+  b.scAddr = 900;
+  const ctrl = new EditorController(dupDoc);
+  assert.equal(ctrl.getSession().getElementIdByScAddr(900), b.id);
+  assert.equal(ctrl.getSession().getScAddrByElementId(a.id), undefined);
+  assert.equal(ctrl.getSession().getScAddrByElementId(b.id), 900);
+  ctrl.toggleSelection('ghost_id');
+  assert.equal(ctrl.getSelectedIds().size, 0);
+});

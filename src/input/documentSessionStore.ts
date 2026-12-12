@@ -182,6 +182,10 @@ export class DocumentSessionStore {
     this.scAddrByElementId.clear();
     for (const el of this.doc.elements.values()) {
       if (el.scAddr === undefined) continue;
+      const prevOwner = this.elementIdByScAddr.get(el.scAddr);
+      if (prevOwner !== undefined && prevOwner !== el.id) {
+        this.scAddrByElementId.delete(prevOwner);
+      }
       this.scAddrByElementId.set(el.id, el.scAddr);
       this.elementIdByScAddr.set(el.scAddr, el.id);
     }

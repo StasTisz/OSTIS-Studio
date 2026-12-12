@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
- * Synchronize upstream `ostis-ai/sc-machine` contract artifacts (`scs.g4` and
- * `sc_types.h` bit constants check) with `standards/upstream.lock.json`.
+ * Synchronize upstream `ostis-ai/sc-machine` grammar (`scs.g4`), pinned Docker image tag,
+ * and `docker/docker-compose.ostis.yml` default image with `standards/upstream.lock.json`.
  *
  * Usage:
  *   npm run sync:upstream

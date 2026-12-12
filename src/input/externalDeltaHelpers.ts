@@ -253,23 +253,24 @@ export function appendDeleteCommands(
   effectiveParentById: ReadonlyMap<string, string>,
   commands: ScgCommand[],
   reparentedTo?: Map<string, string>,
+  skipIds?: ReadonlySet<string>,
 ): void {
   if (deleteSet.size === 0) return;
 
   const survivingAncestorOf = (parentId: string): string => {
     let cur = parentId;
     const visited = new Set<string>();
-    while (cur !== NO_PARENT && deleteSet.has(cur) && !visited.has(cur)) {
+    while (cur !== NO_PARENT && (deleteSet.has(cur) || skipIds?.has(cur)) && !visited.has(cur)) {
       visited.add(cur);
       const next = effectiveParentById.get(cur) ?? doc.elements.get(cur)?.parentId;
       if (next === undefined) return NO_PARENT;
       cur = next;
     }
-    return deleteSet.has(cur) ? NO_PARENT : cur;
+    return deleteSet.has(cur) || skipIds?.has(cur) ? NO_PARENT : cur;
   };
 
   for (const el of doc.elements.values()) {
-    if (deleteSet.has(el.id)) continue;
+    if (deleteSet.has(el.id) || skipIds?.has(el.id)) continue;
     const effParent = effectiveParentById.get(el.id) ?? el.parentId;
     if (deleteSet.has(effParent)) {
       const nextParent = survivingAncestorOf(effParent);
@@ -280,7 +281,7 @@ export function appendDeleteCommands(
 
   for (const kind of DELETE_ORDER) {
     for (const el of doc.elements.values()) {
-      if (el.kind === kind && deleteSet.has(el.id)) {
+      if (el.kind === kind && deleteSet.has(el.id) && !skipIds?.has(el.id)) {
         commands.push(new RemoveElementCommand(el.id));
       }
     }

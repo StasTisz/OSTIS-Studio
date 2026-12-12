@@ -42,13 +42,20 @@ export interface InspectorIdtfSectionProps {
   readonly element: ScgElement;
 }
 
+let nextIdtfFocusSession = 0;
+
 /** Renders coalescing `system_idtf` and multilingual `nrel_main_idtf` inputs for any SCg element. */
 export function InspectorIdtfSection({ controller, element }: InspectorIdtfSectionProps) {
-  // Focus sessions: typing inside one session coalesces into a single undo step.
-  const [idtfSession, setIdtfSession] = useState(0);
+  // Focus sessions: typing inside one session coalesces into a single undo step,
+  // while switching elements and returning always allocates a fresh monotonic merge key.
+  const [idtfSession, setIdtfSession] = useState(() => ++nextIdtfFocusSession);
   const sysIdtfMergeKey = `sys-idtf-${idtfSession}`;
   const ruIdtfMergeKey = `main-ru-${idtfSession}`;
   const enIdtfMergeKey = `main-en-${idtfSession}`;
+
+  const bumpFocusSession = useCallback(() => {
+    setIdtfSession(++nextIdtfFocusSession);
+  }, []);
 
   const setSystemIdtf = useCallback(
     (id: string, value: string) => controller.executeCommand(new SetSystemIdtfCommand(id, value, sysIdtfMergeKey)),
@@ -82,7 +89,7 @@ export function InspectorIdtfSection({ controller, element }: InspectorIdtfSecti
           type="text"
           value={element.systemIdtf}
           placeholder="Например: concept_threat"
-          onFocus={() => setIdtfSession((s) => s + 1)}
+          onFocus={bumpFocusSession}
           onChange={(e) => setSystemIdtf(element.id, e.target.value)}
         />
         {systemIdtfError !== null && <span className="field-error">{systemIdtfError}</span>}
@@ -105,7 +112,7 @@ export function InspectorIdtfSection({ controller, element }: InspectorIdtfSecti
           type="text"
           value={element.mainIdtfs['lang_ru'] ?? ''}
           placeholder="Например: Угроза"
-          onFocus={() => setIdtfSession((s) => s + 1)}
+          onFocus={bumpFocusSession}
           onChange={(e) => setMainIdtf(element.id, 'lang_ru', e.target.value, ruIdtfMergeKey)}
         />
       </label>
@@ -119,7 +126,7 @@ export function InspectorIdtfSection({ controller, element }: InspectorIdtfSecti
           type="text"
           value={element.mainIdtfs['lang_en'] ?? ''}
           placeholder="Например: Threat"
-          onFocus={() => setIdtfSession((s) => s + 1)}
+          onFocus={bumpFocusSession}
           onChange={(e) => setMainIdtf(element.id, 'lang_en', e.target.value, enIdtfMergeKey)}
         />
       </label>
@@ -133,7 +140,7 @@ export function InspectorIdtfSection({ controller, element }: InspectorIdtfSecti
           <input
             type="text"
             value={element.mainIdtfs[lang] ?? ''}
-            onFocus={() => setIdtfSession((s) => s + 1)}
+            onFocus={bumpFocusSession}
             onChange={(e) => setMainIdtf(element.id, lang, e.target.value, `main-${lang}-${idtfSession}`)}
           />
         </label>

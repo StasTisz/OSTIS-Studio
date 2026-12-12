@@ -7,7 +7,7 @@
 import { AddElementCommand, buildContour, buildNode, buildPair } from '../core/commands.ts';
 import { NO_PARENT } from '../core/document.ts';
 import type { ScgCommand } from '../core/history.ts';
-import type { ScgDocument } from '../core/model.ts';
+import { isValidSystemIdtf, type ScgDocument } from '../core/model.ts';
 import type { SemanticElementProjection } from '../core/ostisBoundary.ts';
 import { isValidNodeScType, isValidPairScType } from '../core/types.ts';
 import type { ScAddrClaimTracker } from './externalDeltaHelpers.ts';
@@ -53,6 +53,23 @@ export function resolveParentId(
   return NO_PARENT;
 }
 
+function sanitizeMainIdtfs(
+  elementId: string,
+  mainIdtfs: Readonly<Record<string, string>>,
+  warnings: string[],
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [lang, value] of Object.entries(mainIdtfs)) {
+    if (value.length === 0) continue;
+    if (!isValidSystemIdtf(lang)) {
+      warnings.push(`External delta "${elementId}": skipped invalid language idtf "${lang}"`);
+      continue;
+    }
+    clean[lang] = value;
+  }
+  return clean;
+}
+
 function collectUniqueByKind(
   items: readonly SemanticElementProjection[],
   kind: SemanticElementProjection['kind'],
@@ -63,6 +80,10 @@ function collectUniqueByKind(
   const seen = new Set<string>();
   for (const proj of items) {
     if (proj.kind !== kind) continue;
+    if (proj.id.length === 0 || proj.id === NO_PARENT) {
+      warnings.push(`External delta: reserved or empty element id "${proj.id}", skipped`);
+      continue;
+    }
     if (knownElementIds.has(proj.id) || seen.has(proj.id)) {
       warnings.push(`External delta: duplicate element id "${proj.id}", skipped`);
       continue;
@@ -84,7 +105,7 @@ export function planCreatedContours(items: readonly SemanticElementProjection[],
       ctx.doc,
       {
         systemIdtf: proj.systemIdtf,
-        mainIdtfs: proj.mainIdtfs,
+        mainIdtfs: sanitizeMainIdtfs(proj.id, proj.mainIdtfs, ctx.warnings),
         parentId,
         points: DEFAULT_CONTOUR_POINTS.map((p) => ({ ...p })),
       },
@@ -146,7 +167,7 @@ export function planCreatedNodes(items: readonly SemanticElementProjection[], ct
       {
         scType: proj.scType,
         systemIdtf: proj.systemIdtf,
-        mainIdtfs: proj.mainIdtfs,
+        mainIdtfs: sanitizeMainIdtfs(proj.id, proj.mainIdtfs, ctx.warnings),
         parentId,
         ...(proj.content !== undefined ? { content: proj.content } : {}),
       },
@@ -156,6 +177,7 @@ export function planCreatedNodes(items: readonly SemanticElementProjection[], ct
     ctx.commands.push(new AddElementCommand(node));
     ctx.createdIds.push(node.id);
     ctx.knownElementIds.add(node.id);
+    ctx.effectiveParentById.set(node.id, parentId);
   }
 }
 
@@ -192,7 +214,7 @@ export function planCreatedPairs(items: readonly SemanticElementProjection[], ct
           beginId,
           endId,
           systemIdtf: proj.systemIdtf,
-          mainIdtfs: proj.mainIdtfs,
+          mainIdtfs: sanitizeMainIdtfs(proj.id, proj.mainIdtfs, ctx.warnings),
           parentId,
         },
         proj.id,
@@ -201,6 +223,7 @@ export function planCreatedPairs(items: readonly SemanticElementProjection[], ct
       ctx.commands.push(new AddElementCommand(pair));
       ctx.createdIds.push(pair.id);
       ctx.knownElementIds.add(pair.id);
+      ctx.effectiveParentById.set(pair.id, parentId);
       placed.add(proj.id);
       progress = true;
     }

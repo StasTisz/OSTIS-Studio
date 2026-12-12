@@ -171,7 +171,8 @@ export class EditorController implements PointerRouterHost {
     this.selection.remove(id);
   }
   toggleSelection(id: string): void {
-    this.selection.toggle(id);
+    if (this.selection.getSelectedIds().has(id)) this.selection.remove(id);
+    else if (this.session.getDocument().elements.has(id)) this.selection.add(id);
   }
   clearSelection(): void {
     if (this.selection.clear()) this.notify();

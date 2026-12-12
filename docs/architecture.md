@@ -1,6 +1,6 @@
 # Как устроен OSTIS Studio изнутри
 
-> Архитектурный и алгоритмический учебный гайд по кодовой базе **OSTIS Studio `v0.1.4`** (`112` модулей `src/*.{ts,tsx}`, все `<= 456` LOC, `269` тестов, `0` внешних зависимостей в headless-слоях).
+> Архитектурный и алгоритмический учебный гайд по кодовой базе **OSTIS Studio `v0.1.4`** (`112` модулей `src/*.{ts,tsx}`, все `<= 456` LOC, `271` тест, `0` внешних зависимостей в headless-слоях).
 >
 > Этот документ объясняет не только _где что лежит_, но и _почему система спроектирована именно так_, какие инварианты защищаются компилятором и линтером, и как шаг за шагом работают компилятор SCs, автоукладка Sugiyama, 1:1 SVG-рендеринг и подготовка к живому подключению `sc-server` (Этап 2). Для справочника по синтаксису SCs и типам OSTIS 0.10 см. [`docs/ostis-0.10-spec.md`](ostis-0.10-spec.md).
 
@@ -25,7 +25,7 @@ OSTIS Studio построен как **строго ациклический г�
 ```mermaid
 flowchart TB
   APP["src/app/<br/>React 19 + Vite UI, documentIoService,<br/>imageExport (браузер / DOM)"]
-  INPUT["src/input/<br/>EditorController, сторы, PointerRouter,<br/>жесты, RDP, ExternalDeltaPlanner (ES2023)"]
+  INPUT["src/input/<br/>EditorController, сторы, PointerRouter,<br/>жесты, RDP, externalDeltaPlanner (ES2023)"]
   RENDER["src/rendering/<br/>Canvas2DContext, SvgCanvas2DContext,<br/>геометрия, hitTest, Sugiyama layout (ES2023)"]
   SCS["src/serialization/scs/<br/>Лексер, LL(2)-парсер scs.g4, IR,<br/>resolve, humanize, writeScs, layout:v1"]
   GWF["src/serialization/gwf/<br/>Legacy GWF 1.6/2.0 адаптер<br/>(изолированный gwf/types.ts)"]
@@ -160,7 +160,7 @@ flowchart LR
 
 1. **Лексер ([`lexer.ts`](../src/serialization/scs/lexer.ts)):** класс `ScsScanner` сканирует комментарии (`//`, `/* ... */`), границы контуров (`[*`, `*]`) и внутренних блоков (`(*`, `*)`), контент `sc-link` (`[...]`, `_[...]`, неэкранированный `![...]!`), URL-литералы (`"..."`), атрибуты (`:` / `::`), `@alias` и `ID_SYSTEM` (`[a-zA-Z0-9_.]`). Коннекторы распознаются по правилу **maximal munch** из отсортированного по убыванию длины массива `SCS_ALL_CONNECTORS_BY_LENGTH` ([`connectorTable.ts`](../src/serialization/scs/connectorTable.ts)), чтобы длинные токены вроде `_~|>` никогда не распадались на короткие префиксы.
 2. **LL(2)-парсер и семантика ([`parser.ts`](../src/serialization/scs/parser.ts), [`parserSemantics.ts`](../src/serialization/scs/parserSemantics.ts)):** рекурсивный спуск покрывает уровни 1–4 SCs: `sentence_lvl1` (`sc_node#a | sc_arc_main#e | sc_node#b;;`), `sentence_lvl_common` с цепочками `;`, присваивания (`x = [* ... *]`, `x = [...]`), множества `{ a; rrel_1: b }`, вложенные `(* ... *)` и ссылки на пары через `@alias`.
-   - **Сворачивание структурных ключевых узлов (`sc_node_*`):** `ParserSemantics.tryFoldTypeDeclaration` распознаёт декларации типов (`sc_node_class -> X;;`, `X <- sc_node_tuple;;`, `sc_link_class -> [text];;`) как на верхнем уровне, так и **внутри вложенных блоков `(* ... *)` на анонимных узлах `...`** (исправлено в `v0.1.4` по реальному `ostis-metasystem-components-specification.scs`), накапливая `ScType` в `declaredTypesByScope`, `linkDeclaredScType` и `anonDeclaredScType`. Если же зарезервированный ключевой узел сам является объектом метаописания (например, имеет `nrel_main_idtf` или нестандартный коннектор), парсер не теряет его, а сохраняет явным узлом.
+   - **Сворачивание структурных ключевых узлов (`sc_node_*`):** `ParserSemantics.emitTriple` распознаёт декларации типов (`sc_node_class -> X;;`, `X <- sc_node_tuple;;`, `sc_link_class -> [text];;`) как на верхнем уровне, так и **внутри вложенных блоков `(* ... *)` на анонимных узлах `...`** (исправлено в `v0.1.4` по реальному `ostis-metasystem-components-specification.scs`), накапливая `ScType` в `declaredTypesByScope`, `linkDeclaredScType` и `anonDeclaredScType`. Если же зарезервированный ключевой узел сам является объектом метаописания (например, имеет `nrel_main_idtf` или нестандартный коннектор), парсер не теряет его, а сохраняет явным узлом.
 3. **Промежуточное представление ([`ir.ts`](../src/serialization/scs/ir.ts)):** `ScsIr` фиксирует _что написано в тексте_ (триплеты `IrTriple`, контуры `IrContour`, именованные ссылки, декларации типов) до принятия каких-либо графических решений.
 4. **Построение документа ([`builder.ts`](../src/serialization/scs/builder.ts), [`builderFolding.ts`](../src/serialization/scs/builderFolding.ts), [`builderAliasing.ts`](../src/serialization/scs/builderAliasing.ts)):**
    - `analyzeFoldableMainIdtfs` сворачивает чистые конструкции `X => nrel_main_idtf: [Имя] (* <- lang_ru;; *);;` прямо в `element.mainIdtfs['lang_ru']`, убирая по 4–5 служебных элементов на каждую подпись (отключается в режиме «Подробный импорт» или при наличии ссылок, явно сохранённых в `@ostis-studio-layout:v1`).
@@ -270,7 +270,7 @@ flowchart TD
 
 ### 6.1. Модульный `EditorController`
 
-В `v0.1.4` монолитный контроллер (`447` LOC) декомпозирован в тонкий фасад [`EditorController`](../src/input/controller.ts) (`259` LOC) над 5 специализированными headless-коллабораторами:
+В `v0.1.4` монолитный контроллер (`447` LOC) декомпозирован в тонкий фасад [`EditorController`](../src/input/controller.ts) (`260` LOC) над 5 специализированными headless-коллабораторами:
 
 ```mermaid
 flowchart TB
@@ -327,7 +327,7 @@ OSTIS Studio придерживается принципа **Zero-Backend-Fork**
   - базовый Docker-образ (`"scMachineImage": "ostis/sc-machine:0.10.2"`, совпадающий с `ostis-ai/ostis-metasystem/docker-compose.yaml`);
   - коммит и SHA-256 официальной грамматики `standards/scs-grammar/scs.g4` (`105` активных + `8` deprecated коннекторов);
   - закреплённые коммиты `ostis-ai/ostis-metasystem`, `ostis-ai/ims.ostis.kb` и `ostis-ai/ostis-standard`.
-- **[`standards/keynodes.lock.json`](../standards/keynodes.lock.json)** — компактный зафиксированный в git реестр канонических ключевых узлов (`ostisStandard`, `scComponentManager`, `scMachineAction` для Этапа 2). Благодаря ему [`tests/scs.strict-grammar.test.ts`](../tests/scs.strict-grammar.test.ts) проверяет `STANDARD_KEYNODE_SYSTEM_IDS` **безусловно в каждом CI-прогоне**, а не только при локально склонированном `ostis-standard`.
+- **[`standards/keynodes.lock.json`](../standards/keynodes.lock.json)** — компактный зафиксированный в git реестр канонических ключевых узлов (`ostisStandard`, `componentManager`, `scMachineActionsAndEvents` для Этапа 2). Благодаря ему [`tests/scs.strict-grammar.test.ts`](../tests/scs.strict-grammar.test.ts) проверяет `STANDARD_KEYNODE_SYSTEM_IDS` **безусловно в каждом CI-прогоне**, а не только при локально склонированном `ostis-standard`.
 - **[`docker/docker-compose.ostis.yml`](../docker/docker-compose.ostis.yml)** и оба скрипта проверки читают образ из `upstream.lock.json` с возможностью переопределения через переменную окружения `SC_MACHINE_IMAGE`.
 
 ### 7.2. Двухуровневый CI-контракт ([`.github/workflows/upstream-contract.yml`](../.github/workflows/upstream-contract.yml))
@@ -349,11 +349,11 @@ OSTIS Studio придерживается принципа **Zero-Backend-Fork**
 # 1. Пробный прогон против нового образа без изменения lock-файла:
 SC_MACHINE_IMAGE=ostis/sc-machine:0.10.5 npm run check:upstream
 
-# 2. Обновление scs.g4, проверка sc_types.h и синхронизация lock + docker-compose:
+# 2. Обновление scs.g4 и синхронизация lock + docker-compose:
 npm run sync:upstream -- --ref 0.11.0 --image 0.11.0
 
-# 3. Проверка локальных и корпусных гейтов:
+# 3. Проверка локальных и корпусных гейтов (включая сверку ScType с ts-sc-client):
 npm run check:quiet && npm run check:upstream
 ```
 
-Если в `0.11` изменятся коннекторы в `scs.g4` или биты в `sc_types.h`, контрактные тесты (`tests/scs.grammar-sync.test.ts` и `sync-upstream.mjs`) мгновенно укажут точную дельту для обновления `connectorTable.ts` и `scTypeConstants.ts`.
+Если в `0.11` изменятся коннекторы в `scs.g4` или биты `ScType` в новой версии `ts-sc-client`, контрактные тесты (`tests/scs.grammar-sync.test.ts`, `tests/core.scType.test.ts` и `sync-upstream.mjs`) мгновенно укажут точную дельту для обновления `connectorTable.ts` и `scTypeConstants.ts`.

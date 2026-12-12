@@ -14,6 +14,7 @@ import {
   SetParentCommand,
   SetSystemIdtfCommand,
 } from '../core/commands.ts';
+import { NO_PARENT } from '../core/document.ts';
 import type { ScgCommand } from '../core/history.ts';
 import { isValidSystemIdtf, type ScgContent, type ScgDocument, type ScgElement } from '../core/model.ts';
 import type { ScAddr, ScMemoryDelta, SemanticElementProjection } from '../core/ostisBoundary.ts';
@@ -171,6 +172,38 @@ function planElementUpdate(
   }
 }
 
+function buildPlannedPairEndpoints(
+  doc: ScgDocument,
+  entries: Iterable<UpdateEntry>,
+  projectionIdToLocalId: ReadonlyMap<string, string>,
+  staticDeletes: ReadonlySet<string>,
+  potentialCreatedIds: ReadonlySet<string>,
+): Map<string, PlannedPairEndpoints> {
+  const planned = new Map<string, PlannedPairEndpoints>();
+  for (const { target, proj } of entries) {
+    if (target.kind !== 'pair') continue;
+    const mapEnd = (raw: string, incoming: string | undefined): string => {
+      if (incoming === undefined) return raw;
+      const mapped = mapProjId(incoming, projectionIdToLocalId);
+      if (!staticDeletes.has(raw) && resolveSemanticEndpointId(doc, raw) === mapped) return raw;
+      const targetExists = (doc.elements.has(mapped) && !staticDeletes.has(mapped)) || potentialCreatedIds.has(mapped);
+      return targetExists ? mapped : raw;
+    };
+    planned.set(target.id, {
+      beginId: mapEnd(target.beginId, proj.beginId),
+      endId: mapEnd(target.endId, proj.endId),
+    });
+  }
+  return planned;
+}
+
+function isCreatableProjection(proj: SemanticElementProjection): boolean {
+  if (proj.id.length === 0 || proj.id === NO_PARENT) return false;
+  if (proj.kind === 'node') return isValidNodeScType(proj.scType);
+  if (proj.kind === 'pair') return isValidPairScType(proj.scType);
+  return true;
+}
+
 function classifyDeltaItems(
   doc: ScgDocument,
   elementIdByScAddr: ReadonlyMap<ScAddr, string>,
@@ -188,12 +221,29 @@ function classifyDeltaItems(
   for (const id of delta.deletedIds) {
     if (doc.elements.has(id)) explicitDeleteIds.add(id);
   }
-  const recreatedIds = new Set<string>();
-  for (const proj of delta.created) {
-    if (explicitDeleteIds.has(proj.id)) recreatedIds.add(proj.id);
-  }
-  const preDeleteSet = computeCascadeDeleteSet(doc, recreatedIds, new Map());
+  const staticExplicitDeletes = computeNodeAndBusDeleteSet(doc, explicitDeleteIds);
 
+  // Preliminary pass over `delta.updated` so pair reconnections rescue pairs from cascade-delete
+  // before we decide whether a `delta.created` item is recycling a doomed element's `scAddr`.
+  const candidateCreatedIds = new Set<string>(delta.created.filter((p) => isCreatableProjection(p)).map((p) => p.id));
+  const prelimProjToLocal = new Map<string, string>();
+  const prelimUpdates: UpdateEntry[] = [];
+  for (const proj of delta.updated) {
+    const existing = resolveTargetByIdOrAddr(doc, elementIdByScAddr, proj.id, proj.scAddr);
+    if (existing === undefined || staticExplicitDeletes.has(existing.id) || existing.kind !== proj.kind) continue;
+    if (proj.id !== existing.id) prelimProjToLocal.set(proj.id, existing.id);
+    prelimUpdates.push({ target: existing, proj });
+  }
+  const prelimPairEndpoints = buildPlannedPairEndpoints(
+    doc,
+    prelimUpdates,
+    prelimProjToLocal,
+    staticExplicitDeletes,
+    candidateCreatedIds,
+  );
+  const prelimCascadeDeletes = computeCascadeDeleteSet(doc, explicitDeleteIds, prelimPairEndpoints);
+
+  const recreatedIds = new Set<string>();
   const projectionIdToLocalId = new Map<string, string>();
   const toCreate: SemanticElementProjection[] = [];
   const updateMap = new Map<string, UpdateEntry>();
@@ -209,51 +259,46 @@ function classifyDeltaItems(
   };
 
   for (const proj of delta.created) {
-    if (recreatedIds.has(proj.id)) {
+    if (prelimCascadeDeletes.has(proj.id)) {
+      recreatedIds.add(proj.id);
       toCreate.push(proj);
       continue;
     }
     const existing = resolveTargetByIdOrAddr(doc, elementIdByScAddr, proj.id, proj.scAddr);
-    if (existing !== undefined && !preDeleteSet.has(existing.id)) {
-      if (!explicitDeleteIds.has(existing.id)) registerUpdate(existing, proj);
+    if (existing !== undefined && !prelimCascadeDeletes.has(existing.id)) {
+      registerUpdate(existing, proj);
     } else {
       toCreate.push(proj);
     }
   }
   for (const proj of delta.updated) {
     const existing = resolveTargetByIdOrAddr(doc, elementIdByScAddr, proj.id, proj.scAddr);
-    if (existing === undefined || preDeleteSet.has(existing.id)) {
+    if (existing === undefined) {
       warnings.push(`External delta update skipped: element "${proj.id}" not found`);
-    } else if (!explicitDeleteIds.has(existing.id)) {
+    } else if (!staticExplicitDeletes.has(existing.id)) {
       registerUpdate(existing, proj);
     }
   }
 
-  const potentialCreatedIds = new Set<string>(toCreate.map((p) => p.id));
+  const potentialCreatedIds = new Set<string>(toCreate.filter((p) => isCreatableProjection(p)).map((p) => p.id));
+  const plannedPairEndpoints = buildPlannedPairEndpoints(
+    doc,
+    updateMap.values(),
+    projectionIdToLocalId,
+    staticExplicitDeletes,
+    potentialCreatedIds,
+  );
+
+  const preDeleteSet = computeCascadeDeleteSet(doc, recreatedIds, plannedPairEndpoints);
   const deferredDeleteSeeds = new Set<string>();
   for (const id of explicitDeleteIds) {
     if (!preDeleteSet.has(id)) deferredDeleteSeeds.add(id);
   }
-  const staticDeferredDeletes = computeNodeAndBusDeleteSet(doc, deferredDeleteSeeds);
-  const plannedPairEndpoints = new Map<string, PlannedPairEndpoints>();
-  for (const { target, proj } of updateMap.values()) {
-    if (target.kind !== 'pair') continue;
-    const mapEnd = (raw: string, incoming: string | undefined): string => {
-      if (incoming === undefined) return raw;
-      const mapped = mapProjId(incoming, projectionIdToLocalId);
-      if (!staticDeferredDeletes.has(raw) && !preDeleteSet.has(raw) && resolveSemanticEndpointId(doc, raw) === mapped) {
-        return raw;
-      }
-      const targetExists = (doc.elements.has(mapped) && !preDeleteSet.has(mapped)) || potentialCreatedIds.has(mapped);
-      return targetExists ? mapped : raw;
-    };
-    plannedPairEndpoints.set(target.id, {
-      beginId: mapEnd(target.beginId, proj.beginId),
-      endId: mapEnd(target.endId, proj.endId),
-    });
+  const rawFinalDeleteSet = computeCascadeDeleteSet(doc, deferredDeleteSeeds, plannedPairEndpoints);
+  const finalDeleteSet = new Set<string>();
+  for (const id of rawFinalDeleteSet) {
+    if (!preDeleteSet.has(id)) finalDeleteSet.add(id);
   }
-
-  const finalDeleteSet = computeCascadeDeleteSet(doc, deferredDeleteSeeds, plannedPairEndpoints);
   const allDeletedIds = new Set<string>([...preDeleteSet, ...finalDeleteSet]);
   return { preDeleteSet, finalDeleteSet, allDeletedIds, toCreate, updateMap, projectionIdToLocalId };
 }
@@ -278,13 +323,15 @@ export function planExternalDeltaCommands(
   const effectiveParentById = new Map<string, string>();
   const currentContourParents = new Map<string, string>();
   for (const el of doc.elements.values()) {
+    // Contours in `finalDeleteSet` are still live in `doc` during Phase 3, so `currentContourParents`
+    // must include them to keep intermediate cycle checks accurate while planning contour moves.
+    if (!preDeleteSet.has(el.id) && el.kind === 'contour') {
+      currentContourParents.set(el.id, el.parentId);
+    }
     if (allDeletedIds.has(el.id)) continue;
     knownElementIds.add(el.id);
     effectiveParentById.set(el.id, el.parentId);
-    if (el.kind === 'contour') {
-      validContours.add(el.id);
-      currentContourParents.set(el.id, el.parentId);
-    }
+    if (el.kind === 'contour') validContours.add(el.id);
   }
 
   // 1. Pre-delete replaced IDs (if any) so recreated elements never collide on id.
@@ -341,7 +388,12 @@ export function planExternalDeltaCommands(
   }
 
   // 4. Final deletes: reparent only remaining orphans whose post-update parent is deleted, then remove.
-  appendDeleteCommands(doc, finalDeleteSet, effectiveParentById, commands);
+  const createdIdSet = new Set(createdIds);
+  const removedInPhase1 = new Set<string>();
+  for (const id of preDeleteSet) {
+    if (!createdIdSet.has(id)) removedInPhase1.add(id);
+  }
+  appendDeleteCommands(doc, finalDeleteSet, effectiveParentById, commands, undefined, removedInPhase1);
 
   return { commands, createdIds, updatedIds: [...updatedIdSet], deletedIds: [...allDeletedIds], warnings };
 }
