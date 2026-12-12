@@ -7,6 +7,7 @@ import type { Point } from '../core/model.ts';
 import type { Rect } from '../rendering/geometry.ts';
 import { createViewport, fitBounds, panBy, screenToScene, zoomAt, type Viewport } from '../rendering/viewport.ts';
 
+/** Headless camera store holding the active `Viewport` transform and canvas surface dimensions. */
 export class ViewportStore {
   private viewport: Viewport;
   private surfaceWidth: number;

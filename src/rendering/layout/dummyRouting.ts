@@ -7,13 +7,17 @@ import type { Point } from '../../core/model.ts';
 import type { StepEdge } from './crossing.ts';
 import type { ExtentBox, PrimaryEdge } from './types.ts';
 
+/** Synthetic ID prefix assigned to intermediate dummy routing nodes. */
 export const DUMMY_PREFIX = '__layout_dummy_';
+/** Compact bounding extent reserved for each dummy routing node during layer placement. */
 export const DUMMY_EXTENT: ExtentBox = { left: 4, right: 4, top: 10, bottom: 10 };
 
+/** True when `id` denotes a synthetic dummy routing vertex. */
 export function isDummyId(id: string): boolean {
   return id.startsWith(DUMMY_PREFIX);
 }
 
+/** Result of subdividing multi-layer forward edges into unit-span dummy node chains. */
 export interface DummySubdivision {
   readonly layers: string[][];
   readonly layerOf: Map<string, number>;

@@ -6,6 +6,7 @@
  * `invalid` marker for counter-examples.
  */
 
+/** Inline AST node parsed inside headings, paragraphs, list items, and table cells. */
 export type InlineNode =
   | { readonly kind: 'text'; readonly value: string }
   | { readonly kind: 'code'; readonly value: string }
@@ -13,12 +14,14 @@ export type InlineNode =
   | { readonly kind: 'link'; readonly label: string; readonly href: string }
   | { readonly kind: 'glyph'; readonly glyphId: string; readonly alt: string };
 
+/** Table-of-contents heading entry extracted from `docs/ostis-0.10-spec.md`. */
 export interface SpecHeading {
   readonly level: 1 | 2 | 3;
   readonly text: string;
   readonly slug: string;
 }
 
+/** Extracted fenced `scs` code snippet, flagging intentional `invalid` counter-examples. */
 export interface ScsCodeBlock {
   readonly index: number;
   readonly lang: string;
@@ -26,6 +29,7 @@ export interface ScsCodeBlock {
   readonly code: string;
 }
 
+/** Block-level AST node produced by `parseSpecMarkdown`. */
 export type MarkdownBlock =
   | {
       readonly kind: 'heading';
@@ -49,11 +53,13 @@ export type MarkdownBlock =
       readonly index: number;
     };
 
+/** Complete parsed specification document containing headings for TOC navigation and renderable blocks. */
 export interface ParsedMarkdown {
   readonly headings: readonly SpecHeading[];
   readonly blocks: readonly MarkdownBlock[];
 }
 
+/** Converts a Markdown heading string into a stable URL/scroll anchor slug. */
 export function slugifyHeading(text: string): string {
   const cleaned = text
     .toLowerCase()
@@ -208,6 +214,7 @@ function isListLine(line: string): { ordered: boolean; content: string } | null 
   return null;
 }
 
+/** Parses Markdown specification text into XSS-safe block/inline AST nodes and deduplicated heading slugs. */
 export function parseSpecMarkdown(source: string): ParsedMarkdown {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const headings: SpecHeading[] = [];
@@ -322,6 +329,7 @@ export function parseSpecMarkdown(source: string): ParsedMarkdown {
   return { headings, blocks };
 }
 
+/** Extracts every fenced `scs` code block from a parsed specification for testing or live loading. */
 export function extractScsCodeBlocks(parsed: ParsedMarkdown): ScsCodeBlock[] {
   const out: ScsCodeBlock[] = [];
   for (const block of parsed.blocks) {
@@ -332,6 +340,7 @@ export function extractScsCodeBlocks(parsed: ParsedMarkdown): ScsCodeBlock[] {
   return out;
 }
 
+/** Collects every referenced `glyphs/<id>.svg` identifier across a parsed specification for contract validation. */
 export function extractGlyphIds(parsed: ParsedMarkdown): string[] {
   const ids: string[] = [];
   const collectInlines = (inlines: readonly InlineNode[]): void => {

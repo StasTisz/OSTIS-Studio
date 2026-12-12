@@ -9,6 +9,7 @@ import type { ScgDocument } from '../core/model.ts';
 import type { ScAddr, ScMemoryDelta } from '../core/ostisBoundary.ts';
 import { planExternalDeltaCommands } from './externalDeltaPlanner.ts';
 
+/** Options controlling how incoming Stage 2 external deltas interact with `CommandHistory`. */
 export interface ApplyExternalDeltaOptions {
   /**
    * When `true`, pushes the delta onto `CommandHistory` so it participates in local undo/redo.
@@ -17,6 +18,7 @@ export interface ApplyExternalDeltaOptions {
   readonly recordInHistory?: boolean;
 }
 
+/** Outcome summary returned by `DocumentSessionStore.applyExternalDelta`. */
 export interface ExternalDeltaResult {
   readonly createdIds: readonly string[];
   readonly updatedIds: readonly string[];
@@ -25,6 +27,10 @@ export interface ExternalDeltaResult {
   readonly changed: boolean;
 }
 
+/**
+ * Headless session store owning `ScgDocument`, `CommandHistory`, a monotonic revision counter,
+ * a 1-to-1 `ScAddr <-> elementId` index, and Stage 2 live-sync delta application.
+ */
 export class DocumentSessionStore {
   private doc: ScgDocument;
   private history: CommandHistory;

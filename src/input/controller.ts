@@ -25,6 +25,10 @@ import { SelectionStore } from './selectionStore.ts';
 import type { EditorControllerOptions, EditorTool, KeySample, PointerSample, TouchMode, WheelSample } from './types.ts';
 import { ViewportStore } from './viewportStore.ts';
 
+/**
+ * Headless Facade/Coordinator orchestrating document editing, undo/redo, selection,
+ * viewport transforms, geometry caching, pointer/touch/keyboard gestures, and Stage 2 live deltas.
+ */
 export class EditorController implements PointerRouterHost {
   private readonly session: DocumentSessionStore;
   private readonly selection = new SelectionStore();

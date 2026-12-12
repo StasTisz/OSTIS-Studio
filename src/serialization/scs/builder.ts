@@ -20,6 +20,7 @@ import { ScsParseError } from './error.ts';
 import type { IrRef, ScsIr } from './ir.ts';
 import { isScsIdtfConst } from './mapping.ts';
 
+/** Semantic folding, hub-bus, and layout-preservation options for `buildDocumentFromIr`. */
 export interface BuildOptions {
   /** Clone repeated attribute/tag nodes locally beside their arrows/links. Default: true. */
   readonly cloneHighDegreeAttrs?: boolean;
@@ -33,6 +34,7 @@ export interface BuildOptions {
   readonly preservedLinkCounts?: ReadonlyMap<string, number>;
 }
 
+/** Constructed `ScgDocument` and combined parser/builder warnings from `buildDocumentFromIr`. */
 export interface BuildResult {
   readonly document: ScgDocument;
   /** Parser warnings plus the builder's own (unresolved pair references). */
@@ -47,6 +49,7 @@ const CONTOUR_PLACEHOLDER = [
   { x: 0, y: 100 },
 ];
 
+/** Materializes a parsed `ScsIr` intermediate representation into a full `ScgDocument`. */
 export function buildDocumentFromIr(ir: ScsIr, options: BuildOptions = {}): BuildResult {
   return new IrDocumentBuilder(ir, options).build();
 }

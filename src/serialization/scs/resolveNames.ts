@@ -120,6 +120,7 @@ export function buildCanonicalNodeMap(
   return resolvedMap;
 }
 
+/** Validates contour parent chains (breaking cycles to root) and initializes empty `ScopePlan` buckets. */
 export function resolveScopes(
   doc: ScgDocument,
   warnings: string[],
@@ -176,6 +177,7 @@ export function resolveScopes(
   return { contourIds, scopeOfElement, scopePlans };
 }
 
+/** Assigns collision-free SCs system IDs (`..node_N`, `..contour_N`, etc.) and collects `mainIdtfs` per node/contour. */
 export function resolveNodesAndContours(
   doc: ScgDocument,
   canonicalNodeMap: ReadonlyMap<string, string>,

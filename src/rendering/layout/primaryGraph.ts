@@ -8,6 +8,7 @@ import type { ScgContour, ScgNode } from '../../core/model.ts';
 import { ancestorChainOf, nodeExtent, proxyInScope, resolveBus } from './context.ts';
 import type { EdgeSatellite, ExtentBox, LayoutContext, LinkTag, PrimaryEdge, PrimaryGraph } from './types.ts';
 
+/** Extracts the primary items (non-satellite nodes + child contours), inter-item edges, and extents for `scopeId`. */
 export function buildPrimaryGraph(
   ctx: LayoutContext,
   scopeId: string,

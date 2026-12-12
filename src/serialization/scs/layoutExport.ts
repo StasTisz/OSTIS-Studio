@@ -397,6 +397,7 @@ function buildEdgeAndAttrEntries(
   return edges;
 }
 
+/** Captures manual positions, bends, buses, contours, and visual aliases into a non-destructive `@ostis-studio-layout:v1` block. */
 export function buildScsLayoutBlock(
   doc: ScgDocument,
   resolved: ResolvedScsDocument,

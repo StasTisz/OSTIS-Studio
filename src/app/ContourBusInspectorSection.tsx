@@ -6,12 +6,14 @@ import { childrenOf } from '../core/document.ts';
 import type { ScgBus, ScgContour, ScgDocument } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 
+/** Props for `ContourBusInspectorSection`. */
 export interface ContourBusInspectorSectionProps {
   readonly controller: EditorController;
   readonly doc: ScgDocument;
   readonly element: ScgBus | ScgContour;
 }
 
+/** Renders contextual metadata and navigation actions for a selected `ScgBus` or `ScgContour`. */
 export function ContourBusInspectorSection({ controller, doc, element }: ContourBusInspectorSectionProps) {
   if (element.kind === 'bus') {
     const ownerExists = doc.elements.has(element.ownerId);

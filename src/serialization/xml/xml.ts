@@ -7,11 +7,13 @@
  * attributes as an ordered list and text verbatim, which is what lossless round-trips need.
  */
 
+/** Ordered name/value attribute entry on an `XmlElement` or XML declaration. */
 export interface XmlAttribute {
   name: string;
   value: string;
 }
 
+/** DOM-free XML element node preserving attribute order and direct text/CDATA content. */
 export interface XmlElement {
   name: string;
   attrs: XmlAttribute[];
@@ -22,12 +24,14 @@ export interface XmlElement {
   offset: number;
 }
 
+/** Parsed XML document consisting of an optional `<?xml ...?>` declaration and `root` element. */
 export interface XmlDocument {
   /** Attributes of the `<?xml … ?>` declaration, when present. */
   declaration: XmlAttribute[];
   root: XmlElement;
 }
 
+/** Positioned syntax error thrown by `parseXml` with 1-based `line` and `column`. */
 export class XmlError extends Error {
   readonly line: number;
   readonly column: number;
@@ -40,6 +44,7 @@ export class XmlError extends Error {
   }
 }
 
+/** Looks up the first attribute named `name` on `element`, or `undefined` if absent. */
 export function xmlAttr(element: XmlElement, name: string): string | undefined {
   return element.attrs.find((attr) => attr.name === name)?.value;
 }

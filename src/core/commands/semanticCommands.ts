@@ -15,6 +15,7 @@ import {
 import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from '../types.ts';
 import { requireElement, requireNode, requirePair } from './shared.ts';
 
+/** Updates an element's SCs `systemIdtf` with optional coalescing via `mergeKey`. */
 export class SetSystemIdtfCommand implements ScgCommand {
   readonly label = 'Edit system identifier';
   private readonly id: string;
@@ -55,6 +56,7 @@ export class SetSystemIdtfCommand implements ScgCommand {
   }
 }
 
+/** Sets or removes (when empty) an element's `nrel_main_idtf` entry for a given language id. */
 export class SetMainIdtfCommand implements ScgCommand {
   readonly label = 'Edit main identifier';
   private readonly id: string;
@@ -109,6 +111,7 @@ export class SetMainIdtfCommand implements ScgCommand {
   }
 }
 
+/** Changes a node's canonical OSTIS 0.10 `scType` bitmask and clears any heuristic `inferredScType`. */
 export class SetNodeTypeCommand implements ScgCommand {
   readonly label = 'Change node type';
   private readonly id: string;
@@ -145,6 +148,7 @@ export class SetNodeTypeCommand implements ScgCommand {
   }
 }
 
+/** Changes a pair's canonical OSTIS 0.10 `scType` bitmask and clears stale legacy format hints. */
 export class SetPairTypeCommand implements ScgCommand {
   readonly label = 'Change pair type';
   private readonly id: string;
@@ -181,6 +185,7 @@ export class SetPairTypeCommand implements ScgCommand {
   }
 }
 
+/** Updates a node's `sc-link` content payload and keeps its `SC_TYPE_NODE_LINK` bit in sync. */
 export class SetContentCommand implements ScgCommand {
   readonly label = 'Change node content';
   private readonly id: string;
@@ -229,6 +234,7 @@ export class SetContentCommand implements ScgCommand {
   }
 }
 
+/** Partial endpoint update payload for `ReconnectPairCommand`. */
 export interface ReconnectPairPatch {
   readonly beginId?: string;
   readonly endId?: string;
@@ -236,6 +242,7 @@ export interface ReconnectPairPatch {
   readonly endDot?: number;
 }
 
+/** Reattaches a pair's begin/end element references and/or polyline attachment `dot` offsets. */
 export class ReconnectPairCommand implements ScgCommand {
   readonly label = 'Reconnect pair';
   private readonly id: string;
@@ -279,6 +286,7 @@ export class ReconnectPairCommand implements ScgCommand {
   }
 }
 
+/** Reverses a pair's direction (`beginId`/`endId`, `beginDot`/`endDot`, and bend point order). */
 export class ReversePairCommand implements ScgCommand {
   readonly label = 'Reverse pair';
   private readonly id: string;

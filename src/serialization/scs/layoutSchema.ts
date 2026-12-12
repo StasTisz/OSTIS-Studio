@@ -4,26 +4,32 @@
  * dependencies; silently degrades to `undefined` on malformed JSON or unknown layout versions.
  */
 
+/** Header token identifying an embedded OSTIS Studio visual projection block comment. */
 export const OSTIS_LAYOUT_MARKER = '@ostis-studio-layout:v1';
+/** Schema version number of `ScsLayoutBlockV1`. */
 export const OSTIS_LAYOUT_VERSION = 1;
 
+/** Rounded 2D scene point serialized inside `@ostis-studio-layout:v1`. */
 export interface LayoutPoint {
   readonly x: number;
   readonly y: number;
 }
 
+/** Saved coordinates for a canonical node plus any visual layout clone positions. */
 export interface LayoutNodeEntry {
   readonly x: number;
   readonly y: number;
   readonly aliases?: readonly LayoutPoint[];
 }
 
+/** Saved `ScgBus` polyline owned by a canonical node or specific visual alias clone. */
 export interface LayoutBusEntry {
   readonly owner: string;
   readonly aliasIndex?: number;
   readonly points: readonly LayoutPoint[];
 }
 
+/** Saved bend points, endpoint `dot` offsets, and alias/bus attachments for one pair. */
 export interface LayoutEdgeEntry {
   readonly points?: readonly LayoutPoint[];
   readonly beginDot?: number;
@@ -34,10 +40,12 @@ export interface LayoutEdgeEntry {
   readonly endBus?: number;
 }
 
+/** Saved closed polygon vertices for one `ScgContour`. */
 export interface LayoutContourEntry {
   readonly points: readonly LayoutPoint[];
 }
 
+/** Top-level JSON payload embedded inside `/* @ostis-studio-layout:v1 ... *\/`. */
 export interface ScsLayoutBlockV1 {
   readonly version: 1;
   readonly foldMainIdtf?: boolean;
@@ -47,15 +55,18 @@ export interface ScsLayoutBlockV1 {
   readonly contours?: Readonly<Record<string, LayoutContourEntry>>;
 }
 
+/** Rounds a coordinate to 2 decimal places while normalizing `-0` to `0`. */
 export function roundCoord(n: number): number {
   const r = Math.round(n * 100) / 100;
   return Object.is(r, -0) ? 0 : r;
 }
 
+/** Returns a rounded copy of a `LayoutPoint`. */
 export function roundPoint(pt: LayoutPoint): LayoutPoint {
   return { x: roundCoord(pt.x), y: roundCoord(pt.y) };
 }
 
+/** Computes a deterministic 32-bit FNV-1a hash formatted as 8 lowercase hex digits. */
 export function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -65,22 +76,27 @@ export function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/** Prepends `scopeKey::` when the element resides inside a contour scope. */
 export function buildScopedKey(scopeKey: string, localKey: string): string {
   return scopeKey.length > 0 ? `${scopeKey}::${localKey}` : localKey;
 }
 
+/** Builds a stable content-hashed local layout key for an inline `sc-link` or URL node. */
 export function buildLinkLocalKey(isUrl: boolean, isConst: boolean, data: string): string {
   return `link:${isUrl ? 'u' : 't'}:${isConst ? 'c' : 'v'}:${fnv1aHex(data)}`;
 }
 
+/** Builds a stable structural hash key for an anonymous set node from its sorted member keys. */
 export function buildSetLocalKey(sortedMemberKeys: readonly string[]): string {
   return `set:${fnv1aHex(sortedMemberKeys.join('\0'))}`;
 }
 
+/** Builds a stable neighborhood-hashed layout key for an anonymous non-set node. */
 export function buildAnonLocalKey(scType: number, sortedIncidentTokens: readonly string[]): string {
   return `anon:0x${scType.toString(16)}:${fnv1aHex(sortedIncidentTokens.join('|'))}`;
 }
 
+/** Builds a deterministic semantic lookup key for a primary edge occurrence. */
 export function buildEdgeSemanticKey(
   scopeKey: string,
   srcKey: string,
@@ -92,10 +108,12 @@ export function buildEdgeSemanticKey(
   return `${scopeKey}|${srcKey}|${dstKey}|0x${scType.toString(16)}|${sortedAttrs.join(',')}|${occ}`;
 }
 
+/** Builds a deterministic semantic lookup key for an attribute arc targeting `targetEdgeKey`. */
 export function buildAttrEdgeKey(targetEdgeKey: string, attrNodeKey: string, occ: number): string {
   return `attr:${targetEdgeKey}|${attrNodeKey}|${occ}`;
 }
 
+/** Disambiguates duplicate layout keys by appending `#2`, `#3`, ... on subsequent allocations. */
 export function allocUniqueKey(counts: Map<string, number>, baseKey: string): string {
   const n = (counts.get(baseKey) ?? 0) + 1;
   counts.set(baseKey, n);
@@ -117,6 +135,7 @@ function sortRecord<T>(record: Readonly<Record<string, T>>): Record<string, T> {
   return sorted;
 }
 
+/** Serializes `block` with deterministically sorted keys into a single-line SCs block comment. */
 export function formatScsLayoutComment(block: ScsLayoutBlockV1): string {
   const ordered: Record<string, unknown> = {
     version: block.version,
@@ -323,6 +342,7 @@ function collectBlockComments(input: string): string[] {
   return comments;
 }
 
+/** Extracts and validates the last `@ostis-studio-layout:v1` block comment from SCs text, or `undefined` if absent/invalid. */
 export function extractScsLayoutBlock(input: string): ScsLayoutBlockV1 | undefined {
   const comments = collectBlockComments(input);
   for (let i = comments.length - 1; i >= 0; i--) {

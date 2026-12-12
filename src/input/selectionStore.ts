@@ -2,6 +2,7 @@
  * Headless selection and hover state store for `EditorController`.
  */
 
+/** Headless store tracking selected element IDs and the passive hover highlight target. */
 export class SelectionStore {
   private readonly selectedIds = new Set<string>();
   private hoveredId: string | null = null;

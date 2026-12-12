@@ -14,17 +14,20 @@ import type { IrTriple, ScsIr } from './ir.ts';
 import { buildLinkLocalKey, buildScopedKey } from './layoutSchema.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf } from './mapping.ts';
 
+/** Single folded `nrel_main_idtf` entry extracted from an SCs sentence into `element.mainIdtfs`. */
 export interface FoldedMainIdtf {
   readonly lang: string;
   readonly text: string;
 }
 
+/** Plan of `nrel_main_idtf` triples, language-tag triples, and service nodes eligible for folding. */
 export interface MainIdtfFoldPlan {
   readonly foldedMainTriples: ReadonlyMap<string, FoldedMainIdtf>;
   readonly foldedTagTripleIds: ReadonlySet<string>;
   readonly foldedServiceNames: ReadonlySet<string>;
 }
 
+/** Empty fold plan used when `foldMainIdtf` is disabled. */
 export const EMPTY_MAIN_IDTF_FOLD_PLAN: MainIdtfFoldPlan = {
   foldedMainTriples: new Map(),
   foldedTagTripleIds: new Set(),

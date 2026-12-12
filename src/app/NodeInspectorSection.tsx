@@ -18,6 +18,7 @@ const LINK_TYPE_OPTIONS: readonly number[] = [
   ScType.VarNodeLinkClass.value,
 ];
 
+/** Props for `NodeInspectorBanners`. */
 export interface NodeInspectorBannersProps {
   readonly controller: EditorController;
   readonly node: ScgNode;
@@ -54,12 +55,14 @@ export function NodeInspectorBanners({ controller, node }: NodeInspectorBannersP
   );
 }
 
+/** Props for `NodeInspectorSection`. */
 export interface NodeInspectorSectionProps {
   readonly controller: EditorController;
   readonly node: ScgNode;
   readonly onToast: (msg: string) => void;
 }
 
+/** Renders the OSTIS 0.10 node/link type selector and embedded `MediaContentEditor` for a selected node. */
 export function NodeInspectorSection({ controller, node, onToast }: NodeInspectorSectionProps) {
   const nodeTypeOptions = useMemo(() => {
     const base =

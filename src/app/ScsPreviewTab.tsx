@@ -16,6 +16,7 @@ interface ScsPreviewTabProps {
   readonly onToast: (msg: string) => void;
 }
 
+/** Right-panel tab displaying live OSTIS 0.10 SCs output, warnings, and copy/download controls. */
 export function ScsPreviewTab({
   doc,
   revision,

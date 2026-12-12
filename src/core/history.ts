@@ -5,6 +5,7 @@
 
 import { copyInferredScType, type ScgDocument, type ScgElement } from './model.ts';
 
+/** Reversible atomic or composite mutation operating on an `ScgDocument`. */
 export interface ScgCommand {
   readonly label: string;
   execute(doc: ScgDocument): void;
@@ -99,6 +100,7 @@ export class CompositeCommand implements ScgCommand {
   }
 }
 
+/** Configuration options for `CommandHistory`. */
 export interface CommandHistoryOptions {
   /** Maximum number of undo steps to retain. Default: 200. Must be >= 1. */
   maxSize?: number;

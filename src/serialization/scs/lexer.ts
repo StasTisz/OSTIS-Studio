@@ -9,6 +9,7 @@
 import { ScsParseError } from './error.ts';
 import { SCS_ALL_CONNECTORS_BY_LENGTH, unescapeScsContent } from './mapping.ts';
 
+/** Discriminator of lexical tokens produced by `tokenizeScs` according to `scs.g4`. */
 export type TokenKind =
   | 'CONTOUR_BEGIN'
   | 'CONTOUR_END'
@@ -33,6 +34,7 @@ export type TokenKind =
   | 'ID_SYSTEM'
   | 'EOF';
 
+/** Positioned SCs lexical token with 1-based line and column coordinates. */
 export interface Token {
   readonly kind: TokenKind;
   readonly value: string;
@@ -280,6 +282,7 @@ class ScsScanner {
   }
 }
 
+/** Tokenizes SCs 0.10 source text into a stream ending with `EOF`, throwing `ScsParseError` on lexical errors. */
 export function tokenizeScs(input: string): Token[] {
   return new ScsScanner(input).tokenizeAll();
 }

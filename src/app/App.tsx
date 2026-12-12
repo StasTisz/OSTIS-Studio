@@ -27,6 +27,7 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
+/** Root OSTIS Studio web shell wiring `EditorController`, canvas, menus, dock, and side panels. */
 export function App() {
   const controller = useMemo(() => new EditorController(createDocument()), []);
   const [, setTick] = useState(0);

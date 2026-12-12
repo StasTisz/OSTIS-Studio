@@ -127,6 +127,10 @@ function snapshotBounds(tempDoc: ScgDocument, snap: LayoutSnapshot, filter: (ori
   return Number.isFinite(box.minX) ? box : { minX: 0, minY: 0, maxX: 120, maxY: 80 };
 }
 
+/**
+ * Incrementally lays out only unpinned elements while keeping `pinnedIds` (e.g. elements restored
+ * from `@ostis-studio-layout:v1`) fixed in place, positioning new satellites and free subgraphs nearby.
+ */
 export function layoutIncremental(
   doc: ScgDocument,
   pinnedIds: ReadonlySet<string>,

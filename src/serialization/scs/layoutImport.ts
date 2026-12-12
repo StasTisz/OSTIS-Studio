@@ -210,6 +210,7 @@ function restoreEdgesAndAttrArcs(
   }
 }
 
+/** Restores saved positions, bends, buses, visual aliases, and contours from `@ostis-studio-layout:v1`, returning the restored element IDs. */
 export function applyScsLayout(doc: ScgDocument, layout: ScsLayoutBlockV1): Set<string> {
   const restoredIds = new Set<string>();
   const contourKeyById = computeContourKeys(doc);

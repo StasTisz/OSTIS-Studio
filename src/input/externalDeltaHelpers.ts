@@ -114,6 +114,7 @@ export function resolveSemanticEndpointId(doc: ScgDocument, rawId: string): stri
   }
 }
 
+/** Resolved post-update begin and end element IDs for a pair during cascade-delete planning. */
 export interface PlannedPairEndpoints {
   readonly beginId: string;
   readonly endId: string;
@@ -286,6 +287,7 @@ export function appendDeleteCommands(
   }
 }
 
+/** Finds an existing document element by local `projId`, falling back to its bound `projAddr`. */
 export function resolveTargetByIdOrAddr(
   doc: ScgDocument,
   elementIdByScAddr: ReadonlyMap<ScAddr, string>,

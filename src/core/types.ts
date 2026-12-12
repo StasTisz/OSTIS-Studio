@@ -67,22 +67,27 @@ export const CANONICAL_PAIR_TYPES_010: readonly number[] = [
 
 const LINK_SUBTYPE_BIT = SC_TYPE_NODE_LINK & ~SC_TYPE_NODE;
 
+/** True when `bits` is a consistent OSTIS 0.10 sc-node (or sc-link) type mask. */
 export function isValidNodeScType(bits: number): boolean {
   return isValidScTypeBits(bits) && ScType.from(bits).isNode();
 }
 
+/** True when `bits` is a consistent OSTIS 0.10 sc-connector (edge/arc) type mask. */
 export function isValidPairScType(bits: number): boolean {
   return isValidScTypeBits(bits) && ScType.from(bits).isConnector();
 }
 
+/** True when `bits` carries the variable constancy flag (`SC_TYPE_VAR`). */
 export function isVarNodeScType(bits: number): boolean {
   return ScType.from(bits).isVar();
 }
 
+/** True when `bits` is a bare node with neither constancy nor semantic subtype (`not_define`). */
 export function isNotDefineNodeScType(bits: number): boolean {
   return (bits & ~LINK_SUBTYPE_BIT) === SC_TYPE_NODE;
 }
 
+/** True when `bits` denotes a membership (accessory) arc rather than a common edge/arc. */
 export function isMembershipArcScType(bits: number): boolean {
   return ScType.from(bits).isMembershipArc();
 }

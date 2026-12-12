@@ -22,10 +22,12 @@ import { tokenizeScs } from './lexer.ts';
 import { mapScsKeynodeToScType, SCS_RESERVED_KEYNODES } from './mapping.ts';
 import { ParserSemantics, scsLevel1ConnectorToScType } from './parserSemantics.ts';
 
+/** True when `t` is an SCs connector token (including deprecated `<` / `>` tokens). */
 export function isConnectorToken(t: Token): boolean {
   return t.kind === 'CONNECTOR' || t.kind === 'LT' || t.kind === 'GT';
 }
 
+/** Recursive-descent LL(2) parser implementing `standards/scs-grammar/scs.g4` into `ScsIr`. */
 export class ScsParser {
   private readonly tokens: readonly Token[];
   private readonly sem = new ParserSemantics();

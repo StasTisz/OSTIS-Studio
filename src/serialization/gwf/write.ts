@@ -22,6 +22,7 @@ import {
 } from './format.ts';
 import { GwfError } from './read.ts';
 
+/** Dialect version and byte encoding overrides accepted by `writeGwf` / `writeGwfWithWarnings`. */
 export interface GwfWriteOptions {
   /** Dialect label to write; defaults to the one the document was read with. */
   version?: GwfVersion;
@@ -29,6 +30,7 @@ export interface GwfWriteOptions {
   encoding?: ByteEncodingName;
 }
 
+/** Encoded GWF bytes plus any OSTIS 0.10-to-GWF downgrade warnings from `writeGwfWithWarnings`. */
 export interface GwfWriteResult {
   readonly bytes: Uint8Array;
   readonly warnings: string[];

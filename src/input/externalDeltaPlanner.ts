@@ -37,6 +37,7 @@ import {
   type PlannedPairEndpoints,
 } from './externalDeltaHelpers.ts';
 
+/** Planned atomic command batch and diagnostics produced from an incoming `ScMemoryDelta`. */
 export interface PlannedExternalDelta {
   readonly commands: readonly ScgCommand[];
   readonly createdIds: readonly string[];

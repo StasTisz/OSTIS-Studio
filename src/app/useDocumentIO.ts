@@ -35,6 +35,7 @@ function triggerDownload(bytes: Uint8Array | string | Blob, fileName: string, mi
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Public React I/O controller interface exposed by `useDocumentIO` to `TopBar` and `App`. */
 export interface DocumentIO {
   readonly docName: string;
   readonly saveEncoding: ByteEncodingName;
@@ -53,6 +54,7 @@ export interface DocumentIO {
   readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
+/** Thin React hook binding browser file inputs, downloads, and toasts to `documentIoService.ts`. */
 export function useDocumentIO(
   controller: EditorController,
   showToast: (message: string) => void,

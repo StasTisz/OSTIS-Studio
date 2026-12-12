@@ -19,6 +19,7 @@ const DEFAULT_CONTOUR_POINTS = [
   { x: 0, y: 100 },
 ] as const;
 
+/** Mutable scratch context threaded through external-delta element creation passes. */
 export interface DeltaCreateContext {
   readonly doc: ScgDocument;
   readonly knownElementIds: Set<string>;
@@ -32,10 +33,12 @@ export interface DeltaCreateContext {
   readonly warnings: string[];
 }
 
+/** Translates a projection element id to its local document id when remapped via `scAddr`. */
 export function mapProjId(id: string, projectionIdToLocalId: ReadonlyMap<string, string>): string {
   return projectionIdToLocalId.get(id) ?? id;
 }
 
+/** Resolves a projection `parentId` to an existing non-self contour id, falling back to `NO_PARENT`. */
 export function resolveParentId(
   rawParentId: string,
   projectionIdToLocalId: ReadonlyMap<string, string>,
@@ -70,6 +73,7 @@ function collectUniqueByKind(
   return result;
 }
 
+/** Plans `AddElementCommand`s for newly created contours in parent-before-child topological order. */
 export function planCreatedContours(items: readonly SemanticElementProjection[], ctx: DeltaCreateContext): void {
   const pending = collectUniqueByKind(items, 'contour', ctx.knownElementIds, ctx.warnings);
   const placed = new Set<string>();
@@ -121,6 +125,7 @@ export function planCreatedContours(items: readonly SemanticElementProjection[],
   }
 }
 
+/** Plans `AddElementCommand`s for newly created nodes, validating OSTIS 0.10 `scType` masks. */
 export function planCreatedNodes(items: readonly SemanticElementProjection[], ctx: DeltaCreateContext): void {
   const pending = collectUniqueByKind(items, 'node', ctx.knownElementIds, ctx.warnings);
   for (const proj of pending) {
@@ -154,6 +159,7 @@ export function planCreatedNodes(items: readonly SemanticElementProjection[], ct
   }
 }
 
+/** Plans `AddElementCommand`s for newly created pairs iteratively so pair-on-pair chains resolve cleanly. */
 export function planCreatedPairs(items: readonly SemanticElementProjection[], ctx: DeltaCreateContext): void {
   const pending = collectUniqueByKind(items, 'pair', ctx.knownElementIds, ctx.warnings);
   const placed = new Set<string>();

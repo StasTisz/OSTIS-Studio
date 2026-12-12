@@ -9,11 +9,13 @@ import { CANONICAL_PAIR_TYPES_010 } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { getPairTypeLabel } from './labels.ts';
 
+/** Props for `PairInspectorSection`. */
 export interface PairInspectorSectionProps {
   readonly controller: EditorController;
   readonly pair: ScgPair;
 }
 
+/** Renders the OSTIS 0.10 connector type selector and direction reversal button for a selected pair. */
 export function PairInspectorSection({ controller, pair }: PairInspectorSectionProps) {
   return (
     <>

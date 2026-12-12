@@ -17,6 +17,7 @@ const REVERSE_CONNECTOR: Readonly<Record<string, string>> = {
   '->': '<-',
 };
 
+/** Callback seam injected by `humanize.ts` so subordinate-block folding reuses core cycle and commit helpers. */
 export interface SubordinateFoldHelpers {
   hasAliasedIncident(state: HumanizeState, nodeId: string): boolean;
   activeIncidentEdges(state: HumanizeState, nodeId: string): { incoming: VirtualEdge[]; outgoing: VirtualEdge[] };

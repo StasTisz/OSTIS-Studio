@@ -26,6 +26,7 @@ interface ArrowSegment {
   readonly b: Point;
 }
 
+/** Descriptor for a role/non-role attribute satellite node to place along a host pair polyline. */
 export interface SatelliteTarget {
   readonly node: ScgNode;
   readonly attrPairId: string;
@@ -39,6 +40,7 @@ const SAT_MARGIN_X = 6;
 const SAT_MARGIN_Y = 5;
 const TIER_DISTANCES = [40, 72, 104, 136] as const;
 
+/** Samples point, unit tangent `(ux, uy)`, and KBE `dot` offset at fraction `t` along segment `segIndex`. */
 export function sampleSegment(
   polyline: readonly Point[],
   segIndex: number,
@@ -69,6 +71,7 @@ function findFreeBox(box: BoxRect, placed: readonly BoxRect[]): BoxRect | undefi
   return placed.find((other) => boxesOverlap(box, other, SAT_MARGIN_X, SAT_MARGIN_Y));
 }
 
+/** True when open segments `a1-a2` and `b1-b2` strictly cross away from their endpoints. */
 export function segmentsStrictlyIntersect(a1: Point, a2: Point, b1: Point, b2: Point): boolean {
   const dax = a2.x - a1.x;
   const day = a2.y - a1.y;
@@ -88,6 +91,7 @@ export function segmentsStrictlyIntersect(a1: Point, a2: Point, b1: Point, b2: P
   return true;
 }
 
+/** True when segment `a-b` intersects an axis-aligned `box` inflated by `pad` scene units. */
 export function boxIntersectsSegment(box: BoxRect, a: Point, b: Point, pad = 2): boolean {
   const minX = box.minX - pad;
   const maxX = box.maxX + pad;
@@ -345,6 +349,7 @@ export function placeAndResolveSatellites(
   }
 }
 
+/** Computes the axis-aligned bounding box of a laid-out connected component (nodes, links, buses, pairs, contours). */
 export function computeGroupBounds(
   primaryIds: readonly string[],
   nodeIds: readonly string[],

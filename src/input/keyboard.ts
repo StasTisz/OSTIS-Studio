@@ -51,6 +51,7 @@ export function handleKeyDown(host: GestureHost & SpaceState, sample: KeySample)
   return false;
 }
 
+/** Releases transient modifier state (currently Space-bar panning) on key-up. */
 export function handleKeyUp(host: SpaceState, sample: KeySample): void {
   if (sample.code === 'Space' || sample.key === ' ') {
     host.setSpacePressed(false);

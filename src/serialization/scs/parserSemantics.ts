@@ -41,6 +41,7 @@ export function scsLevel1ConnectorToScType(prefix: string, name: string | undefi
   }
 }
 
+/** Semantic accumulator driven by `ScsParser` to resolve aliases, fold structural keynode declarations, and emit `ScsIr`. */
 export class ParserSemantics {
   private readonly warnings: string[] = [];
   private counter = 0;

@@ -12,6 +12,7 @@
 import { foldNamedSubordinateBlocks } from './humanizeSubordinates.ts';
 import type { ResolvedPairAttr, ResolvedScsDocument } from './resolve.ts';
 
+/** Structured inline SCs rendering target folded onto a host edge (`[...]`, `{ ... }`, or `(* ... *)`). */
 export type InlineTarget =
   | {
       readonly kind: 'link';
@@ -29,12 +30,14 @@ export type InlineTarget =
       readonly predicates: readonly VirtualEdge[];
     };
 
+/** One member entry inside an inlined SCs set literal (`{ attr: target; ... }`). */
 export interface SetMember {
   readonly attrs: readonly ResolvedPairAttr[];
   readonly targetId: string;
   readonly inlineTarget?: InlineTarget;
 }
 
+/** Mutable export edge representation rewritten during SCs humanization passes. */
 export interface VirtualEdge {
   readonly pairId: string;
   readonly scopeId: string;
@@ -45,6 +48,7 @@ export interface VirtualEdge {
   inlineTarget?: InlineTarget;
 }
 
+/** Output of `humanizeResolvedScs`: rewritten virtual edges plus IDs of inlined nodes and consumed pairs. */
 export interface HumanizedScsPlan {
   readonly edgesByPairId: ReadonlyMap<string, VirtualEdge>;
   readonly inlinedNodeIds: ReadonlySet<string>;
@@ -298,6 +302,7 @@ function inlineAnonymousHelpers(state: HumanizeState): void {
   }
 }
 
+/** Runs the four SCs humanization passes (inline links, sets, anonymous helpers, named subordinate blocks). */
 export function humanizeResolvedScs(resolved: ResolvedScsDocument): HumanizedScsPlan {
   const state = buildInitialState(resolved);
   inlineAnonymousLinks(state);

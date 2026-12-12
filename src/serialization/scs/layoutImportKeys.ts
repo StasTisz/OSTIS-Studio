@@ -16,6 +16,7 @@ import {
   type ScsLayoutBlockV1,
 } from './layoutSchema.ts';
 
+/** Document pairs split into primary edges vs attribute arcs attached to those edges. */
 export interface PartitionedPairs {
   readonly primaryPairs: ScgPair[];
   readonly attrArcs: ScgPair[];
@@ -29,6 +30,7 @@ function isImportedAttrArc(doc: ScgDocument, pair: ScgPair): boolean {
   return endEl?.kind === 'pair' && beginEl?.kind === 'node';
 }
 
+/** Computes deterministic hierarchical slash-separated keys for all contours in `doc`. */
 export function computeContourKeys(doc: ScgDocument): Map<string, string> {
   const contoursById = new Map<string, ScgContour>();
   for (const el of doc.elements.values()) {
@@ -58,6 +60,7 @@ export function computeContourKeys(doc: ScgDocument): Map<string, string> {
   return keyById;
 }
 
+/** Separates primary edges from attribute membership arcs targeting other pairs. */
 export function partitionPairsAndAttrs(doc: ScgDocument): PartitionedPairs {
   const primaryPairs: ScgPair[] = [];
   const attrArcs: ScgPair[] = [];

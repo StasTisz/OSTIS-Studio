@@ -391,15 +391,18 @@ export class ScType {
 
 /* ------------------------------------------- pure UI/render decomposers */
 
+/** Orthogonal semantic class of an OSTIS 0.10 sc-node (used by renderers and inspectors). */
 export type ScNodeSemantic =
   'general' | 'tuple' | 'structure' | 'role' | 'non_role' | 'class' | 'superclass' | 'material';
 
+/** Unpacked orthogonal axes of a node `ScType` bitmask. */
 export interface DecomposedNodeScType {
   readonly constancy: 'const' | 'var' | 'unspecified';
   readonly semantic: ScNodeSemantic;
   readonly isLink: boolean;
 }
 
+/** Unpacked orthogonal axes of a connector `ScType` bitmask. */
 export interface DecomposedConnectorScType {
   readonly kind: 'common_edge' | 'common_arc' | 'membership_arc' | 'arc' | 'connector';
   readonly constancy: 'const' | 'var' | 'unspecified';
@@ -408,6 +411,7 @@ export interface DecomposedConnectorScType {
   readonly actuality: 'actual' | 'inactual' | 'unspecified';
 }
 
+/** Decomposes a node `ScType` bitmask into constancy, semantic class, and link flag. */
 export function decomposeNodeScType(bits: number): DecomposedNodeScType {
   const t = ScType.from(bits);
   const constancy = t.isConst() ? 'const' : t.isVar() ? 'var' : 'unspecified';
@@ -429,6 +433,7 @@ export function decomposeNodeScType(bits: number): DecomposedNodeScType {
   return { constancy, semantic, isLink: t.isLink() };
 }
 
+/** Decomposes a connector `ScType` bitmask into structural kind, constancy, and arc axes. */
 export function decomposeConnectorScType(bits: number): DecomposedConnectorScType {
   const t = ScType.from(bits);
   const kind = t.isCommonEdge()

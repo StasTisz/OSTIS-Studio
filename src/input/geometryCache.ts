@@ -6,6 +6,7 @@
 import type { ScgDocument } from '../core/model.ts';
 import { buildSceneGeometry, type SceneGeometry } from '../rendering/geometry.ts';
 
+/** Revision-keyed lazy cache avoiding redundant `buildSceneGeometry` recomputations between frames. */
 export class GeometryCache {
   private cachedDoc: ScgDocument | null = null;
   private cachedRevision = -1;

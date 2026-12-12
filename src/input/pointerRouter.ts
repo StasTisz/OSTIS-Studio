@@ -13,8 +13,13 @@ import { continueToolGesture, finishToolGesture, startToolGesture } from './tool
 import { TouchTracker, type TouchHost } from './touch.ts';
 import type { PointerSample, TouchMode } from './types.ts';
 
+/** Combined host contract required by `PointerRouter` (tool gestures + Space pan state). */
 export type PointerRouterHost = GestureHost & SpaceState;
 
+/**
+ * Routes pointer, touch, and hover events with stylus-priority palm rejection, delegating
+ * touch bursts to `TouchTracker` and single-pointer strokes to `toolGestures.ts`.
+ */
 export class PointerRouter implements TouchHost {
   private readonly host: PointerRouterHost;
   private readonly selection: SelectionStore;

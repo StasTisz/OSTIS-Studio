@@ -37,6 +37,7 @@ export interface TouchHost {
   finishToolGesture(sample: PointerSample): void;
 }
 
+/** Tracks active touch points for single-finger pan/draw, two-finger pinch-zoom, and 2/3-finger undo/redo taps. */
 export class TouchTracker {
   private readonly host: TouchHost;
   private readonly activeTouches = new Map<number, TouchEntry>();

@@ -8,11 +8,13 @@ import type { HumanizedScsPlan, InlineTarget, VirtualEdge } from './humanize.ts'
 import { escapeScsContent, formatScsContent } from './mapping.ts';
 import type { ResolvedMainIdtf, ResolvedNode, ResolvedPair, ResolvedPairAttr, ResolvedScsDocument } from './resolve.ts';
 
+/** Formatted connector/attribute header paired with a lazy indented target renderer. */
 export interface PredicateEntry {
   readonly header: string;
   readonly renderTarget: (targetPad: string) => string;
 }
 
+/** Shared formatting state passed across SCs statement, link, and inline block renderers. */
 export interface ScsFormatContext {
   readonly resolved: ResolvedScsDocument;
   readonly indent: string;
@@ -22,6 +24,7 @@ export interface ScsFormatContext {
   readonly refOf: (targetId: string) => string;
 }
 
+/** Builds the deduplication key preventing duplicate `=> nrel_main_idtf:` sentences in one scope. */
 export function mainIdtfKey(scopeId: string, scsId: string, text: string, lang = ''): string {
   return `${scopeId}\0${scsId}\0${text}\0${lang}`;
 }
@@ -135,11 +138,13 @@ export function collectPreEmittedMainIdtfs(
   return emittedMainIdtf;
 }
 
+/** Formats level-4 attribute tokens (` attr1: attr2::`) appended after an SCs connector. */
 export function formatAttrSuffix(attrs: readonly ResolvedPairAttr[], refOf: (targetId: string) => string): string {
   if (attrs.length === 0) return '';
   return ' ' + attrs.map((a) => `${refOf(a.attrNodeId)}${a.isVar ? '::' : ':'}`).join(' ');
 }
 
+/** Formats a resolved `sc-link` node's payload literal, emitting any downgrade warning at most once per node. */
 export function formatLinkContent(ctx: ScsFormatContext, node: ResolvedNode): string {
   const { literal, warning } = formatScsContent(node.element.content, node.constancy);
   if (warning !== undefined && !ctx.emittedLinkIds.has(node.element.id)) {
@@ -149,6 +154,7 @@ export function formatLinkContent(ctx: ScsFormatContext, node: ResolvedNode): st
   return literal;
 }
 
+/** Renders an inlined `sc-link`, `{ ... }` set, or `(* ... *)` internal sentence block at `targetPad`. */
 export function renderInline(ctx: ScsFormatContext, inline: InlineTarget, targetPad: string): string {
   if (inline.kind === 'link') {
     const linkNode = ctx.resolved.nodes.get(inline.nodeId)!;
@@ -182,6 +188,7 @@ export function renderInline(ctx: ScsFormatContext, inline: InlineTarget, target
   return `${prefix}\n${targetPad}(*\n${bodyLines.join('\n')}\n${targetPad}*)`;
 }
 
+/** Converts a humanized `VirtualEdge` into a grouped `PredicateEntry`. */
 export function edgeToPredicate(ctx: ScsFormatContext, edge: VirtualEdge): PredicateEntry {
   return {
     header: `${edge.connector}${formatAttrSuffix(edge.attrs, ctx.refOf)}`,
@@ -234,6 +241,7 @@ export function formatPredicatesBody(predicates: readonly PredicateEntry[], pad:
   return out;
 }
 
+/** Emits one multi-predicate SCs sentence (`subject header target; ...;;`) into `lines`. */
 export function emitSubjectStatement(
   subject: string,
   predicates: readonly PredicateEntry[],
@@ -275,6 +283,7 @@ export function emitSubjectStatement(
   }
 }
 
+/** Builds deduplicated `=> nrel_main_idtf:` predicate entries for a node or contour. */
 export function buildMainIdtfPredicates(
   ctx: ScsFormatContext,
   scopeId: string,
@@ -293,6 +302,7 @@ export function buildMainIdtfPredicates(
   return result;
 }
 
+/** True when `inline` recursively references any pair ID (requiring prior `@pair_N` alias emission). */
 export function inlineContainsPairAlias(resolved: ResolvedScsDocument, inline: InlineTarget | undefined): boolean {
   if (inline === undefined || inline.kind === 'link') return false;
   if (inline.kind === 'set') {
@@ -305,6 +315,7 @@ export function inlineContainsPairAlias(resolved: ResolvedScsDocument, inline: I
   );
 }
 
+/** True when `edge` or its inlined subtree references a pair alias and must be emitted after aliased pairs. */
 export function edgeDependsOnPairAlias(resolved: ResolvedScsDocument, edge: VirtualEdge): boolean {
   return (
     resolved.pairs.has(edge.beginId) ||

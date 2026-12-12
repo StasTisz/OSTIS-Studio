@@ -135,6 +135,7 @@ function drawNodeInnerMark(
   }
 }
 
+/** Draws an `ScgNode` as either a visible `sc-link` card (text/image/file) or a canonical SCg node glyph. */
 export function drawNode(
   ctx: Canvas2DContext,
   node: ScgNode,

@@ -12,6 +12,7 @@ import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { isScsIdtfConst } from '../serialization/scs/mapping.ts';
 
+/** Anchored state of the inline quick-identifier popover opened on element tap. */
 export interface QuickIdtfState {
   readonly elementId: string;
   readonly x: number;
@@ -70,6 +71,7 @@ function describeQuickClassification(
   return { label: '→ основной idtf (lang_en)', warn: false };
 }
 
+/** Floating inline identifier editor that classifies input into `system_idtf` or `nrel_main_idtf`. */
 export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickIdtfProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 

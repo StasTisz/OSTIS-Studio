@@ -13,10 +13,13 @@ import { CONTOUR_SC_TYPE } from './types.ts';
 /** Numeric address of an sc-element in `sc-memory`. */
 export type ScAddr = number;
 
+/** Connection lifecycle state of a live Stage 2 `sc-server` bridge. */
 export type ScConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
+/** Element kinds present in the semantic projection (purely graphical buses are excluded). */
 export type SemanticElementKind = 'node' | 'pair' | 'contour';
 
+/** Pure OSTIS 0.10 semantic record for one node, pair, or contour ready for `sc-memory` sync. */
 export interface SemanticElementProjection {
   readonly id: string;
   readonly kind: SemanticElementKind;
@@ -33,6 +36,7 @@ export interface SemanticElementProjection {
   readonly visualAliasIds?: readonly string[];
 }
 
+/** Complete semantic projection of an `ScgDocument`, with alias and bus resolution maps. */
 export interface SemanticDocumentProjection {
   readonly elements: ReadonlyMap<string, SemanticElementProjection>;
   /** Maps every non-bus element id (including collapsed aliases) to its canonical projected id. */
@@ -41,12 +45,14 @@ export interface SemanticDocumentProjection {
   readonly busOwnerByBusId: ReadonlyMap<string, string>;
 }
 
+/** Semantic diff batch describing created, updated, and deleted elements between revisions. */
 export interface ScMemoryDelta {
   readonly created: readonly SemanticElementProjection[];
   readonly updated: readonly SemanticElementProjection[];
   readonly deletedIds: readonly string[];
 }
 
+/** Summary returned by `ScMemorySyncPort` after pushing a projection or applying a delta. */
 export interface ScMemorySyncReport {
   readonly syncedCount: number;
   readonly assignedAddrs: ReadonlyMap<string, ScAddr>;
@@ -56,14 +62,17 @@ export interface ScMemorySyncReport {
 /** Incoming change callback invoked by a live `sc-memory` bridge when remote `ScEvent`s occur. */
 export type ScMemoryDeltaListener = (delta: ScMemoryDelta) => void;
 
+/** Classification of an incoming live `sc-memory` server notification. */
 export type ScMemoryEventKind = 'element_created' | 'element_updated' | 'element_deleted' | 'content_changed';
 
+/** Live server event wrapping an affected `scAddr` and its translated `ScMemoryDelta`. */
 export interface ScMemoryEvent {
   readonly kind: ScMemoryEventKind;
   readonly scAddr: ScAddr;
   readonly delta: ScMemoryDelta;
 }
 
+/** Hexagonal port implemented by `src/ostis/` (Stage 2) to synchronize projections with `sc-server`. */
 export interface ScMemorySyncPort {
   readonly status: ScConnectionStatus;
   connect(endpointUrl: string): Promise<void>;

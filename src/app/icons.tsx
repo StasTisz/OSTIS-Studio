@@ -4,6 +4,7 @@
  * `currentColor`.
  */
 
+/** Inline SVG icon representing one of the six interactive `EditorTool` modes. */
 export function ToolIcon({ tool }: { readonly tool: 'select' | 'node' | 'pair' | 'bus' | 'contour' | 'eraser' }) {
   switch (tool) {
     case 'select':
@@ -47,6 +48,7 @@ export function ToolIcon({ tool }: { readonly tool: 'select' | 'node' | 'pair' |
   }
 }
 
+/** Inline SVG icon for the Undo toolbar action. */
 export function UndoIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -56,6 +58,7 @@ export function UndoIcon() {
   );
 }
 
+/** Inline SVG icon for the Redo toolbar action. */
 export function RedoIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -65,6 +68,7 @@ export function RedoIcon() {
   );
 }
 
+/** Inline SVG icon for the Properties inspector panel tab. */
 export function PropertiesIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -74,6 +78,7 @@ export function PropertiesIcon() {
   );
 }
 
+/** Inline SVG icon for the live SCs code panel tab. */
 export function CodeIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -82,6 +87,7 @@ export function CodeIcon() {
   );
 }
 
+/** Inline SVG icon for the View & Settings menu button. */
 export function SettingsIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -90,6 +96,7 @@ export function SettingsIcon() {
   );
 }
 
+/** Inline SVG downward chevron for dropdown menu buttons. */
 export function ChevronIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
@@ -98,6 +105,7 @@ export function ChevronIcon() {
   );
 }
 
+/** Inline SVG icon for entering fullscreen mode. */
 export function FullscreenEnterIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -106,6 +114,7 @@ export function FullscreenEnterIcon() {
   );
 }
 
+/** Inline SVG icon for exiting fullscreen mode. */
 export function FullscreenExitIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -114,6 +123,7 @@ export function FullscreenExitIcon() {
   );
 }
 
+/** Inline SVG book icon for the OSTIS 0.10 specification tab. */
 export function BookIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">

@@ -22,6 +22,7 @@ import { TopBarFileMenu } from './TopBarFileMenu.tsx';
 import { TopBarViewMenu } from './TopBarViewMenu.tsx';
 import type { DocumentIO } from './useDocumentIO.ts';
 
+/** Element kind totals displayed in the View menu status readout. */
 export interface ElementCounts {
   readonly nodes: number;
   readonly pairs: number;
@@ -29,6 +30,7 @@ export interface ElementCounts {
   readonly contours: number;
 }
 
+/** Alias of `RightPanelTab` re-exported for top-level `App` wiring. */
 export type PanelTab = RightPanelTab;
 
 interface TopBarProps {
@@ -56,6 +58,7 @@ interface TopBarProps {
   readonly showToast: (message: string) => void;
 }
 
+/** Top toolbar coordinating file/view menus, undo/redo, delete, side-panel tabs, and fullscreen. */
 export function TopBar(props: TopBarProps) {
   const { controller, io } = props;
   const [openMenu, setOpenMenu] = useState<'file' | 'settings' | null>(null);

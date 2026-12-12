@@ -11,6 +11,7 @@ import { ScType } from '../../core/types.ts';
 import { mapPairToScs } from './mapping.ts';
 import { collectElementMainIdtfs, type MutablePair, type ResolvedNode } from './resolveTypes.ts';
 
+/** Builds the dependency adjacency map among pairs whose begin/end targets are themselves pairs. */
 export function buildPairDeps(pairRecords: ReadonlyMap<string, MutablePair>): Map<string, Set<string>> {
   const depsOf = new Map<string, Set<string>>();
   for (const record of pairRecords.values()) {
@@ -22,6 +23,7 @@ export function buildPairDeps(pairRecords: ReadonlyMap<string, MutablePair>): Ma
   return depsOf;
 }
 
+/** Resolves pair endpoints through buses/aliases, folds level-4 attributes, deduplicates parallel pairs, and assigns `@pair_N` aliases. */
 export function resolvePairs(
   doc: ScgDocument,
   nodes: ReadonlyMap<string, ResolvedNode>,

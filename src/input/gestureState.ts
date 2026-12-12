@@ -14,6 +14,7 @@ import type { Viewport } from '../rendering/viewport.ts';
 import { extractPairBendPoints } from './simplify.ts';
 import type { EditorTool, TouchMode } from './types.ts';
 
+/** Discriminated state machine of an in-progress single-pointer interaction gesture. */
 export type ActiveGesture =
   | { readonly mode: 'pan'; readonly pointerId: number; lastScreen: Point }
   | {
@@ -104,8 +105,11 @@ export interface GestureHost {
   deleteSelection(): boolean;
 }
 
+/** Maximum duration (ms) of a 2- or 3-finger tap recognized as undo/redo. */
 export const MULTI_TAP_MAX_DURATION_MS = 300;
+/** Maximum travel (screen px) per finger for a multi-finger tap gesture. */
 export const MULTI_TAP_MAX_MOVE_PX = 12;
+/** Minimum pointer displacement (screen px) before a press promotes to an element drag. */
 export const DRAG_THRESHOLD_PX = 5;
 
 /** Builds the transient `RenderOverlayState` for the current gesture, selection, and hover target. */

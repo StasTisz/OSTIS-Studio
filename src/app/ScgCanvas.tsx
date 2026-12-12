@@ -54,6 +54,7 @@ function toPointerSample(
   };
 }
 
+/** Interactive HiDPI HTML5 Canvas 2D surface bound to `EditorController` via Pointer Events API. */
 export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sizeRef = useRef<{ width: number; height: number; dpr: number }>({ width: 0, height: 0, dpr: 1 });

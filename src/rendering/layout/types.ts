@@ -4,6 +4,7 @@
 
 import type { Point, ScgContour, ScgDocument, ScgElement, ScgNode, ScgPair } from '../../core/model.ts';
 
+/** Optional spacing parameters and pinned-element set for SCg auto-layout. */
 export interface LayoutOptions {
   readonly layerGapX?: number;
   readonly rowGapY?: number;
@@ -13,6 +14,7 @@ export interface LayoutOptions {
   readonly pinnedIds?: ReadonlySet<string>;
 }
 
+/** Fully defaulted numeric spacing options used internally across layout passes. */
 export interface ResolvedLayoutOptions {
   readonly layerGapX: number;
   readonly rowGapY: number;
@@ -20,13 +22,20 @@ export interface ResolvedLayoutOptions {
   readonly contourPadding: number;
 }
 
+/** Default horizontal gap (scene px) between consecutive Sugiyama layers. */
 export const DEFAULT_LAYER_GAP_X = 120;
+/** Default vertical gap (scene px) between adjacent rows within a layer. */
 export const DEFAULT_ROW_GAP_Y = 38;
+/** Default spacing (scene px) between packed disconnected components. */
 export const DEFAULT_COMPONENT_GAP = 72;
+/** Default inner padding (scene px) between contour borders and enclosed elements. */
 export const DEFAULT_CONTOUR_PADDING = 36;
+/** Approximate horizontal width (scene px) per character for layout label extents. */
 export const CHAR_WIDTH_PX = 7.2;
+/** Cap (scene px) on estimated label width during layout extent reservations. */
 export const MAX_LABEL_EXTENT_PX = 300;
 
+/** Output of `layoutComponentSugiyama`: node centers, layer assignments, and routed edge bend points. */
 export interface SugiyamaResult {
   readonly centers: Map<string, Point>;
   readonly layerOf: Map<string, number>;
@@ -34,6 +43,7 @@ export interface SugiyamaResult {
   readonly backEdgeIds: ReadonlySet<string>;
 }
 
+/** Mutable routed geometry of one pair (intermediate bends plus KBE endpoint dot offsets). */
 export interface PairShape {
   points: Point[];
   beginDot: number;
@@ -83,12 +93,14 @@ export interface LinkTag {
   readonly pair: ScgPair;
 }
 
+/** Extracted edge-attribute and link-tag satellite maps for one contour scope. */
 export interface Satellites {
   readonly edgeSatellitesByPair: Map<string, EdgeSatellite[]>;
   readonly linkTagsByLinkId: Map<string, LinkTag[]>;
   readonly satelliteNodeIds: Set<string>;
 }
 
+/** Reduced primary graph of one contour scope fed into component splitting and Sugiyama layering. */
 export interface PrimaryGraph {
   readonly primaryIds: string[];
   readonly primaryEdges: PrimaryEdge[];

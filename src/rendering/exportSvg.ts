@@ -11,12 +11,14 @@ import { DARK_THEME, LIGHT_THEME, labelAnchorForElement, renderScene, type GridS
 import { SvgCanvas2DContext } from './svgContext.ts';
 import type { Viewport } from './viewport.ts';
 
+/** Options controlling tight export bounding-box computation in `computeExportBounds`. */
 export interface ExportBoundsOptions {
   readonly hiddenIds?: ReadonlySet<string>;
   readonly padding?: number;
   readonly measureLabelWidth?: (text: string, font: string) => number;
 }
 
+/** Computes tight scene bounds covering all visible elements and their rendered labels plus `padding`. */
 export function computeExportBounds(
   doc: ScgDocument,
   geometry: SceneGeometry,
@@ -90,6 +92,7 @@ export function computeExportBounds(
   };
 }
 
+/** Options for pure-ES2023 vector SVG export via `renderSceneToSvg`. */
 export interface SvgExportOptions {
   readonly theme?: RenderTheme;
   readonly gridStyle?: GridStyle;
@@ -98,6 +101,7 @@ export interface SvgExportOptions {
   readonly measureText?: (text: string, font: string) => number;
 }
 
+/** Renders a document to a standalone SVG string using `renderScene` + `SvgCanvas2DContext` with 1:1 visual parity. */
 export function renderSceneToSvg(
   doc: ScgDocument,
   geometry: SceneGeometry,

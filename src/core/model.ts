@@ -1,8 +1,10 @@
+/** 2D Cartesian point in scene (or screen) pixel coordinates. */
 export interface Point {
   x: number;
   y: number;
 }
 
+/** Discriminator for the four structural SCg element kinds. */
 export type ElementKind = 'node' | 'pair' | 'bus' | 'contour';
 
 /**
@@ -43,6 +45,7 @@ interface ScgObjectBase {
   scAddr?: number;
 }
 
+/** Storage kind of a node's `sc-link` payload (`empty` means plain sc-node without content). */
 export type ScgContentKind = 'empty' | 'string' | 'int' | 'real' | 'data' | 'url';
 
 /** Payload attached to a node (`sc-link` content or URL). */
@@ -55,6 +58,7 @@ export interface ScgContent {
   data: string;
 }
 
+/** Vertex element representing an OSTIS 0.10 sc-node or sc-link (when `content.kind !== 'empty'`). */
 export interface ScgNode extends ScgObjectBase {
   kind: 'node';
   /** Canonical 16-bit OSTIS 0.10 ScType mask. */
@@ -156,6 +160,7 @@ export function copyInferredScType(source: Pick<ScgNode, 'inferredScType'>): { i
   return source.inferredScType !== undefined ? { inferredScType: source.inferredScType } : {};
 }
 
+/** Binary connector element (edge, common arc, or membership arc) linking two SCg elements. */
 export interface ScgPair extends ScgObjectBase {
   kind: 'pair';
   /** Canonical 16-bit OSTIS 0.10 ScType mask. */
@@ -169,6 +174,7 @@ export interface ScgPair extends ScgObjectBase {
   points: Point[];
 }
 
+/** Purely graphical bus trunk extending a node so multiple arcs can attach along its polyline. */
 export interface ScgBus extends ScgObjectBase {
   kind: 'bus';
   /** Id of the node the bus belongs to. */
@@ -177,14 +183,17 @@ export interface ScgBus extends ScgObjectBase {
   points: Point[];
 }
 
+/** Closed polygonal contour grouping elements into a semantic `sc_node_structure`. */
 export interface ScgContour extends ScgObjectBase {
   kind: 'contour';
   /** Closed polygon in scene coordinates (the last point is not a repeat of the first). */
   points: Point[];
 }
 
+/** Discriminated union of all SCg element records stored in `ScgDocument.elements`. */
 export type ScgElement = ScgNode | ScgPair | ScgBus | ScgContour;
 
+/** Type-level map from `ElementKind` literal to its corresponding `ScgElement` interface. */
 export interface ScgElementByKind {
   node: ScgNode;
   pair: ScgPair;
@@ -272,6 +281,7 @@ export function isSyntheticSetIdtf(idtf: string): boolean {
   return /^\.\._?set_\d+$/.test(idtf);
 }
 
+/** Options controlling label visibility in `buildDisplayLabelResolver`. */
 export interface DisplayLabelOptions {
   readonly hideSyntheticSets?: boolean;
 }

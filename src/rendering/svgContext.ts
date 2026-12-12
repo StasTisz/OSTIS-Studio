@@ -107,6 +107,10 @@ function svgDominantBaseline(baseline: SvgState['textBaseline']): string {
   return 'alphabetic';
 }
 
+/**
+ * Pure-ES2023 `Canvas2DContext` implementation recording draw calls into standalone SVG 1.1 markup
+ * (matrix stack, paths, split 180° circle arcs, `<clipPath>` defs, dashes, labels, and `<image>`).
+ */
 export class SvgCanvas2DContext implements Canvas2DContext {
   private readonly defs: string[] = [];
   private readonly body: string[] = [];

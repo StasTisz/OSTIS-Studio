@@ -14,6 +14,7 @@ export interface ByteEncoding {
   decode(bytes: Uint8Array): string;
 }
 
+/** Thrown when encoding text containing code points unrepresentable in the chosen `ByteEncoding`. */
 export class EncodingError extends Error {
   constructor(encoding: ByteEncodingName, text: string) {
     super(`Text "${text.length > 40 ? `${text.slice(0, 39)}…` : text}" cannot be written in ${encoding}`);
@@ -50,6 +51,7 @@ function utf8Encoder(): { encode(text: string): Uint8Array } {
 const isUtf8Char = (codePoint: number): boolean =>
   codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff);
 
+/** Strict UTF-8 `ByteEncoding` implementation rejecting lone surrogates. */
 export const UTF_8: ByteEncoding = {
   name: 'utf-8',
   xmlLabel: 'UTF-8',
@@ -81,6 +83,7 @@ for (let i = 0; i < 128; i++) CP1251_BYTE_BY_CHAR.set(CP1251_HIGH.charCodeAt(i),
 
 const canEncodeCp1251 = (codePoint: number): boolean => codePoint < 0x80 || CP1251_BYTE_BY_CHAR.has(codePoint);
 
+/** Self-contained pure-JS Windows-1251 (CP1251) `ByteEncoding` for legacy KBE GWF files. */
 export const WINDOWS_1251: ByteEncoding = {
   name: 'windows-1251',
   xmlLabel: 'windows-1251',
@@ -103,6 +106,7 @@ export const WINDOWS_1251: ByteEncoding = {
   },
 };
 
+/** Returns the `ByteEncoding` instance matching `name` (`UTF_8` or `WINDOWS_1251`). */
 export function byteEncoding(name: ByteEncodingName): ByteEncoding {
   return name === 'windows-1251' ? WINDOWS_1251 : UTF_8;
 }
@@ -110,6 +114,7 @@ export function byteEncoding(name: ByteEncodingName): ByteEncoding {
 /** Byte labels (lower-cased) that mean windows-1251 in an XML declaration. */
 const CP1251_LABELS = new Set(['windows-1251', 'cp1251', 'cp-1251', '1251']);
 
+/** Result of `decodeXmlBytes`: decoded UTF-16 JS string and normalized save-charset name. */
 export interface DecodedText {
   text: string;
   /**

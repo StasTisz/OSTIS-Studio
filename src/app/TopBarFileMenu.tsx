@@ -8,6 +8,7 @@ import { ChevronIcon } from './icons.tsx';
 import { BUILTIN_SAMPLES } from './samples.ts';
 import type { DocumentIO } from './useDocumentIO.ts';
 
+/** Props for `TopBarFileMenu`. */
 export interface TopBarFileMenuProps {
   readonly io: DocumentIO;
   readonly isOpen: boolean;
@@ -18,6 +19,7 @@ export interface TopBarFileMenuProps {
   readonly showToast: (message: string) => void;
 }
 
+/** File menu popover for document creation, `.gwf`/`.scs` open/save, SVG/PNG export, and samples. */
 export function TopBarFileMenu({
   io,
   isOpen,

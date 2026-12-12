@@ -15,6 +15,7 @@ export const CONTENT_KIND_BY_GWF: Record<string, ScgContentKind> = {
   '4': 'data',
 };
 
+/** Reverse lookup mapping `ScgContentKind` back to GWF `<content type="...">` numeric codes. */
 export const CONTENT_GWF_BY_KIND: Record<ScgContentKind, string> = {
   empty: '0',
   string: '1',
@@ -53,6 +54,7 @@ export const NODE_ATTRS: ReadonlySet<string> = new Set([
   'idtf_pos',
   'show_content',
 ]);
+/** Interpreted XML attributes on `<pair>` / `<arc>` tags (all others go to `extra`). */
 export const PAIR_ATTRS: ReadonlySet<string> = new Set([
   ...OBJECT_ATTRS,
   'id_b',
@@ -64,8 +66,11 @@ export const PAIR_ATTRS: ReadonlySet<string> = new Set([
   'dotBBalance',
   'dotEBalance',
 ]);
+/** Interpreted XML attributes on `<bus>` tags. */
 export const BUS_ATTRS: ReadonlySet<string> = new Set([...OBJECT_ATTRS, 'owner', 'b_x', 'b_y', 'e_x', 'e_y']);
+/** Interpreted XML attributes on `<contour>` tags. */
 export const CONTOUR_ATTRS: ReadonlySet<string> = new Set(OBJECT_ATTRS);
+/** Interpreted XML attributes on `<content>` tags. */
 export const CONTENT_ATTRS: ReadonlySet<string> = new Set(['type', 'mime_type', 'content_visibility', 'file_name']);
 
 /** Key prefix under which unknown `<content>` attributes are kept in `ScgObject.extra`. */

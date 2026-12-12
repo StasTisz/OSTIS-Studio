@@ -10,6 +10,7 @@ import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
 
+/** Validates `el.systemIdtf` against OSTIS 0.10 `ID_SYSTEM`, reserved keynodes, and constancy rules. */
 export function validateSystemIdtfForElement(el: ScgElement): string | null {
   if (el.systemIdtf === '') return null;
   if (/[\u0400-\u04FF]/.test(el.systemIdtf)) {
@@ -35,11 +36,13 @@ export function validateSystemIdtfForElement(el: ScgElement): string | null {
   return null;
 }
 
+/** Props for `InspectorIdtfSection`. */
 export interface InspectorIdtfSectionProps {
   readonly controller: EditorController;
   readonly element: ScgElement;
 }
 
+/** Renders coalescing `system_idtf` and multilingual `nrel_main_idtf` inputs for any SCg element. */
 export function InspectorIdtfSection({ controller, element }: InspectorIdtfSectionProps) {
   // Focus sessions: typing inside one session coalesces into a single undo step.
   const [idtfSession, setIdtfSession] = useState(0);

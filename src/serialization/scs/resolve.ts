@@ -30,6 +30,7 @@ export type {
   ScsResolveOptions,
 } from './resolveTypes.ts';
 
+/** Resolves canonical node IDs, contour scopes, level-4 attributes, and topological pair emission plans for SCs export. */
 export function resolveDocumentForScs(doc: ScgDocument, options: ScsResolveOptions = {}): ResolvedScsDocument {
   const warnings: string[] = [];
 

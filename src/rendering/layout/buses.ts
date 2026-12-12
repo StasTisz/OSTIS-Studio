@@ -13,6 +13,7 @@ const BUS_TAIL_PADDING = 14;
 const BUS_OWNER_CLEARANCE = 22;
 const BUS_MIN_PORT_STEP = 16;
 
+/** Computed bus attachment dot offsets and coordinates for one pair endpoint. */
 export interface BusAttachment {
   readonly beginDot?: number;
   readonly beginPoint?: Point;
@@ -20,6 +21,7 @@ export interface BusAttachment {
   readonly endPoint?: Point;
 }
 
+/** Auto-routed bus IDs and per-pair attachment points for a single laid-out component. */
 export interface RoutedComponentBuses {
   readonly busIds: string[];
   readonly attachments: Map<string, BusAttachment>;

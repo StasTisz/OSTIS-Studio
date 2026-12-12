@@ -8,6 +8,7 @@ import type { GridStyle } from '../rendering/renderer.ts';
 import { SettingsIcon } from './icons.tsx';
 import type { ElementCounts } from './TopBar.tsx';
 
+/** Props for `TopBarViewMenu`. */
 export interface TopBarViewMenuProps {
   readonly controller: EditorController;
   readonly isOpen: boolean;
@@ -28,6 +29,7 @@ export interface TopBarViewMenuProps {
   readonly showToast: (message: string) => void;
 }
 
+/** View & settings popover for camera fit, auto-layout, touch mode, grid, theme, and SCs toggles. */
 export function TopBarViewMenu({
   controller,
   isOpen,

@@ -2,6 +2,7 @@
  * Shared color themes and element draw states for SCg rendering.
  */
 
+/** Palette of semantic CSS colors used by the SCg renderer across light and dark themes. */
 export interface RenderTheme {
   readonly name: 'light' | 'dark';
   readonly background: string;
@@ -23,6 +24,7 @@ export interface RenderTheme {
   readonly previewStroke: string;
 }
 
+/** Default light-mode SCg canvas palette. */
 export const LIGHT_THEME: RenderTheme = {
   name: 'light',
   background: '#faf9f5',
@@ -44,6 +46,7 @@ export const LIGHT_THEME: RenderTheme = {
   previewStroke: '#0f6cbd',
 };
 
+/** Default dark-mode SCg canvas palette. */
 export const DARK_THEME: RenderTheme = {
   name: 'dark',
   background: '#212830',
@@ -65,11 +68,13 @@ export const DARK_THEME: RenderTheme = {
   previewStroke: '#3898ff',
 };
 
+/** Per-element interactive highlight flags passed to glyph drawing functions. */
 export interface ElementDrawState {
   readonly selected?: boolean;
   readonly hovered?: boolean;
 }
 
+/** Converts a 24-bit `0xRRGGBB` element `shapeColor` to `#rrggbb`, falling back to `theme.defaultStroke` when `0`. */
 export function resolveElementColor(shapeColor: number, theme: RenderTheme): string {
   if (!Number.isFinite(shapeColor) || shapeColor === 0) return theme.defaultStroke;
   const rgb = Math.trunc(shapeColor) & 0xffffff;

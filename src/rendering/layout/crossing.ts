@@ -3,6 +3,7 @@
  * alternating forward/backward barycenter sweeps paired with local adjacent transpositions.
  */
 
+/** Directed unit-span edge between two adjacent Sugiyama layers. */
 export interface StepEdge {
   readonly from: string;
   readonly to: string;

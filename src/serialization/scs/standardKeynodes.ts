@@ -82,6 +82,7 @@ export const STANDARD_KEYNODE_SYSTEM_IDS: readonly string[] = [
   ...new Set([...STANDARD_KEYNODE_ENTRIES.values()].map((entry) => entry.scsId)),
 ].sort((a, b) => a.localeCompare(b));
 
+/** Matches a constant anonymous node's `lang_ru`/`lang_en` main identifier against canonical `ostis-standard` keynodes. */
 export function lookupStandardKeynode(
   node: Pick<ScgNode, 'scType' | 'systemIdtf' | 'mainIdtfs' | 'content'>,
 ): string | undefined {
@@ -100,6 +101,7 @@ export function lookupStandardKeynode(
   return undefined;
 }
 
+/** Builds a map from node ID to canonical `ostis-standard` keynode system ID across `doc`. */
 export function collectMappedStandardKeynodes(doc: ScgDocument): Map<string, string> {
   const mapped = new Map<string, string>();
   for (const el of doc.elements.values()) {

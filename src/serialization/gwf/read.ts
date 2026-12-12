@@ -26,6 +26,7 @@ import {
   type GwfVersion,
 } from './format.ts';
 
+/** Fatal structural error thrown by `readGwf` / `writeGwf` on malformed or unsupported GWF inputs. */
 export class GwfError extends Error {
   constructor(message: string) {
     super(message);
@@ -33,6 +34,7 @@ export class GwfError extends Error {
   }
 }
 
+/** Decoded `ScgDocument` and non-fatal import warnings returned by `readGwf`. */
 export interface GwfReadResult {
   document: ScgDocument;
   /** Non-fatal oddities noticed while reading. */

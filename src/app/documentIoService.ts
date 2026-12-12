@@ -13,8 +13,10 @@ import { readScs, type ScsReadOptions } from '../serialization/scs/read.ts';
 import { writeScs } from '../serialization/scs/write.ts';
 import { UTF_8, type ByteEncodingName } from '../serialization/text/encoding.ts';
 
+/** Supported knowledge-base document file formats (`scs` native 0.10 or legacy `gwf`). */
 export type DocumentFormat = 'scs' | 'gwf';
 
+/** Decoded document, detected format metadata, warnings, and status toast from `loadDocumentBytes`. */
 export interface LoadedDocumentResult {
   readonly document: ScgDocument;
   readonly fileName: string;
@@ -24,6 +26,7 @@ export interface LoadedDocumentResult {
   readonly toastMessage: string;
 }
 
+/** Serialized legacy GWF byte buffer and export metadata from `encodeDocumentToGwf`. */
 export interface EncodedGwfFile {
   readonly bytes: Uint8Array;
   readonly fileName: string;
@@ -32,6 +35,7 @@ export interface EncodedGwfFile {
   readonly toastMessage: string;
 }
 
+/** Serialized OSTIS 0.10 SCs text and export metadata from `encodeDocumentToScs`. */
 export interface EncodedScsFile {
   readonly text: string;
   readonly fileName: string;

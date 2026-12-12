@@ -21,6 +21,7 @@ interface CachedImageEntry {
   status: 'loading' | 'ready' | 'error';
 }
 
+/** Asynchronous `HTMLImageElement` cache for rendering embedded `image/*` `sc-link` cards on Canvas 2D. */
 export interface CanvasImageCache {
   draw(rawCtx: CanvasRenderingContext2D, dataUrl: string, x: number, y: number, w: number, h: number): boolean;
   preload(dataUrls: Iterable<string>): Promise<void>;
@@ -44,6 +45,7 @@ function drawContainedImage(
   rawCtx.drawImage(img, drawX, drawY, drawW, drawH);
 }
 
+/** Creates a browser `CanvasImageCache`, invoking `onLoad` whenever a newly decoded image finishes loading. */
 export function createCanvasImageCache(onLoad?: () => void): CanvasImageCache {
   const cache = new Map<string, CachedImageEntry>();
 
@@ -92,6 +94,7 @@ export function createCanvasImageCache(onLoad?: () => void): CanvasImageCache {
   };
 }
 
+/** Attaches `drawDataImage` backed by `cache` onto a browser `CanvasRenderingContext2D` to satisfy `Canvas2DContext`. */
 export function wrapCanvas2DContext(rawCtx: CanvasRenderingContext2D, cache: CanvasImageCache): Canvas2DContext {
   const ctx = rawCtx as unknown as Canvas2DContext;
   ctx.drawDataImage = (dataUrl, x, y, w, h) => cache.draw(rawCtx, dataUrl, x, y, w, h);
@@ -125,6 +128,7 @@ function collectVisibleImageUrls(doc: ScgDocument, hiddenIds?: ReadonlySet<strin
   return urls;
 }
 
+/** Theme, grid, visibility, and supersampling options for browser SVG/PNG export. */
 export interface GraphicExportOptions {
   readonly theme: RenderTheme;
   readonly gridStyle?: GridStyle;
@@ -132,6 +136,7 @@ export interface GraphicExportOptions {
   readonly preferredScale?: number;
 }
 
+/** Exports the scene as standalone 1:1 SVG XML using browser canvas font metrics for tight label bounds. */
 export function exportSceneToSvgText(
   doc: ScgDocument,
   geometry: SceneGeometry,
@@ -146,6 +151,7 @@ export function exportSceneToSvgText(
   });
 }
 
+/** Preloads embedded images and renders the scene to a HiDPI PNG `Blob` (up to 4x, safely clamped to GPU limits). */
 export async function exportSceneToPngBlob(
   doc: ScgDocument,
   geometry: SceneGeometry,

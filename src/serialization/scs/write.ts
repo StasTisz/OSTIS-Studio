@@ -28,6 +28,7 @@ import {
 /** Default setting for substituting standard OSTIS keynodes on SCs export (false keeps exact systemIds). */
 export const DEFAULT_MAP_STANDARD_KEYNODES = false;
 
+/** Formatting, keynode-mapping, and `@ostis-studio-layout:v1` options for `writeScs`. */
 export interface ScsWriteOptions {
   /** Emit `=> nrel_main_idtf: [...];;` for elements carrying `mainIdtfs` or fallback identifiers. Default: true. */
   emitMainIdtf?: boolean;
@@ -39,6 +40,7 @@ export interface ScsWriteOptions {
   includeLayout?: boolean;
 }
 
+/** Generated SCs 0.10 text and non-fatal export warnings returned by `writeScs`. */
 export interface ScsWriteResult {
   text: string;
   warnings: string[];
@@ -368,6 +370,7 @@ function emitScope(state: ScsWriteState, scopeId: string, depth: number, lines: 
   if (parts.deferredAfterEdges.length > 0) emitEdgeGroups(state, parts.deferredAfterEdges, pad, lines);
 }
 
+/** Serializes an `ScgDocument` into humanized, `sc-builder`-valid SCs 0.10 text with optional trailing layout block. */
 export function writeScs(doc: ScgDocument, options: ScsWriteOptions = {}): ScsWriteResult {
   const emitMainIdtf = options.emitMainIdtf ?? true;
   const mapStandardKeynodes = options.mapStandardKeynodes ?? DEFAULT_MAP_STANDARD_KEYNODES;

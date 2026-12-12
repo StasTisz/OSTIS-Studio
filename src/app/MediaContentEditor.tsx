@@ -85,6 +85,7 @@ function nextMimeForKind(node: ScgNode, nextKind: ScgContentKind): string {
   return node.content.mimeType && node.content.kind !== 'data' ? node.content.mimeType : 'content/term';
 }
 
+/** Inspector editor for `sc-link` content (text, numbers, URLs, and embedded base64 images/audio/files up to 8 MB). */
 export function MediaContentEditor({ controller, node, onToast }: MediaContentEditorProps) {
   const [contentSession, setContentSession] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);

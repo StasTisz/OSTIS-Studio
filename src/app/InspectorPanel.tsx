@@ -16,6 +16,7 @@ import { PairInspectorSection } from './PairInspectorSection.tsx';
 import { ScsPreviewTab } from './ScsPreviewTab.tsx';
 import { SpecTab } from './SpecTab.tsx';
 
+/** Active tab identifier for the resizable right-hand side panel. */
 export type RightPanelTab = 'inspector' | 'scs' | 'spec';
 
 interface InspectorPanelProps {
@@ -33,6 +34,7 @@ interface InspectorPanelProps {
   readonly onToast: (msg: string) => void;
 }
 
+/** Resizable side panel hosting the element property inspector, live SCs preview, and OSTIS 0.10 reference. */
 export function InspectorPanel({
   controller,
   theme,
