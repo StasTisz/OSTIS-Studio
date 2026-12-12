@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  collectCorpusFiles,
+  evaluateKnownIssues,
+  parseBuilderBatchOutput,
+  parseRepoPathFile,
+  type KnownIssueEntry,
+  type MetasystemFailure,
+} from '../scripts/check-metasystem.mjs';
+
+const CHECK_METASYSTEM_SCRIPT = fileURLToPath(new URL('../scripts/check-metasystem.mjs', import.meta.url));
+
+test('collectCorpusFiles honors repo.path includes, nested .path files, comments, and !-exclusions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ostis-metasystem-test-'));
+  try {
+    mkdirSync(join(root, 'sc-models/kb/included'), { recursive: true });
+    mkdirSync(join(root, 'sc-models/kb/excluded/nested'), { recursive: true });
+    mkdirSync(join(root, 'sc-models/extra'), { recursive: true });
+    mkdirSync(join(root, 'ignored-outside'), { recursive: true });
+
+    writeFileSync(join(root, 'sc-models/kb/included/a.scs'), 'a -> b;;\n', 'utf8');
+    writeFileSync(join(root, 'sc-models/kb/included/diagram.gwf'), '<GWF/>', 'utf8');
+    writeFileSync(join(root, 'sc-models/kb/excluded/skip.scs'), 'x -> y;;\n', 'utf8');
+    writeFileSync(join(root, 'sc-models/kb/excluded/nested/skip2.scs'), 'x -> z;;\n', 'utf8');
+    writeFileSync(join(root, 'sc-models/extra/c.scs'), 'c -> d;;\n', 'utf8');
+    writeFileSync(join(root, 'ignored-outside/nope.scs'), 'n -> m;;\n', 'utf8');
+    writeFileSync(join(root, 'extra.path'), '# nested path file\nsc-models/extra\n', 'utf8');
+    writeFileSync(join(root, 'excluded.path'), 'ignored-outside\n', 'utf8');
+    writeFileSync(
+      join(root, 'repo.path'),
+      [
+        '# root repo.path',
+        'sc-models/kb',
+        'extra.path',
+        'excluded.path',
+        '',
+        '!sc-models/kb/excluded',
+        '!excluded.path',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const parsed = parseRepoPathFile(join(root, 'repo.path'));
+    assert.equal(parsed.includes.length, 2);
+    assert.equal(parsed.excludes.length, 2);
+
+    const collected = collectCorpusFiles(root);
+    assert.equal(collected.usedRepoPath, true);
+    assert.deepEqual(
+      collected.files.map((f) => f.relPath),
+      ['sc-models/extra/c.scs', 'sc-models/kb/included/a.scs', 'sc-models/kb/included/diagram.gwf'],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parseBuilderBatchOutput handles single-line and multi-line warning-interrupted sc-builder output', () => {
+  const esc = String.fromCharCode(0x1b);
+  const sample = [
+    `${esc}[34mBuild knowledge base from sources...${esc}[0m`,
+    `${esc}[94m[1/4]: ${esc}[90m/kb-check/staged/c/a.scs - ${esc}[32mok${esc}[0m`,
+    // Real sc-builder prints SC_LOG_WARNING between `<file> - ` and `\nok` / `\nfailed`:
+    `${esc}[94m[2/4]: ${esc}[90m/kb-check/orig/c/warn_ok.scs - ${esc}[37m[12:34:56][Warning]: ${esc}[33mSpecified sc-type class \`sc_node_struct\` is deprecated${esc}[0m`,
+    `${esc}[37m[12:34:56][Warning]: ${esc}[33mSecond warning line${esc}[0m`,
+    `${esc}[32mok${esc}[0m`,
+    `${esc}[94m[3/4]: ${esc}[90m/kb-check/staged/c/b.scs - ${esc}[31mfailed${esc}[0m`,
+    `${esc}[31mExceptionParseError: line 4, 12 unexpected token${esc}[0m`,
+    `${esc}[94m[4/4]: ${esc}[90m/kb-check/staged/c/warn_fail.scs - ${esc}[37m[12:34:57][Warning]: ${esc}[33mDeprecated connector${esc}[0m`,
+    `${esc}[31mfailed${esc}[0m`,
+    `${esc}[31mExceptionInvalidType: type conflict${esc}[0m`,
+    `${esc}[32mClean state...${esc}[0m`,
+  ].join('\n');
+
+  const parsed = parseBuilderBatchOutput(sample);
+  assert.deepEqual(parsed.okPaths, ['/kb-check/staged/c/a.scs', '/kb-check/orig/c/warn_ok.scs']);
+  assert.equal(parsed.failed.length, 2);
+  assert.equal(parsed.failed[0]?.filePath, '/kb-check/staged/c/b.scs');
+  assert.match(parsed.failed[0]?.error ?? '', /ExceptionParseError: line 4, 12/);
+  assert.equal(parsed.failed[1]?.filePath, '/kb-check/staged/c/warn_fail.scs');
+  assert.match(parsed.failed[1]?.error ?? '', /ExceptionInvalidType: type conflict/);
+});
+
+test('evaluateKnownIssues allows listed upstream issues, blocks Studio regressions, and flags stale entries', () => {
+  const knownIssues: Record<string, KnownIssueEntry> = {
+    'ims.ostis.kb/broken_upstream.scs': {
+      stage: 'builder-upstream',
+      reason: 'Upstream file fails unmodified sc-builder',
+    },
+    'ims.ostis.kb/fixed_now.scs': {
+      stage: 'builder-upstream',
+      reason: 'Previously broken upstream',
+    },
+    'ims.ostis.kb/studio_bug.scs': {
+      stage: 'builder-upstream',
+      reason: 'Must never mask a genuine Studio regression',
+    },
+    'other-corpus/ignored.scs': {
+      stage: 'builder-upstream',
+      reason: 'Unscanned corpus must not be flagged stale',
+    },
+  };
+
+  const failures: MetasystemFailure[] = [
+    {
+      key: 'ims.ostis.kb/broken_upstream.scs',
+      corpusName: 'ims.ostis.kb',
+      stage: 'builder',
+      classification: 'upstream-broken',
+      error: 'ExceptionParseError',
+    },
+    {
+      key: 'ims.ostis.kb/studio_bug.scs',
+      corpusName: 'ims.ostis.kb',
+      stage: 'builder',
+      classification: 'studio-regression',
+      error: 'Original passed, Studio export failed',
+    },
+    {
+      key: 'ims.ostis.kb/unlisted_upstream.scs',
+      corpusName: 'ims.ostis.kb',
+      stage: 'builder',
+      classification: 'upstream-broken',
+      error: 'Not in allowlist',
+    },
+  ];
+
+  const evaluated = evaluateKnownIssues(failures, knownIssues, new Set(['ims.ostis.kb']));
+  assert.deepEqual(
+    evaluated.known.map((k) => k.key),
+    ['ims.ostis.kb/broken_upstream.scs'],
+  );
+  assert.deepEqual(
+    evaluated.unexpected.map((u) => u.key),
+    ['ims.ostis.kb/studio_bug.scs', 'ims.ostis.kb/unlisted_upstream.scs'],
+  );
+  // Failing studio_bug.scs must NOT be reported as "now passing" in staleEntries!
+  assert.deepEqual(evaluated.staleEntries, ['ims.ostis.kb/fixed_now.scs']);
+
+  // When sc-builder was skipped (`builderRan: false`), builder-upstream entries must not be flagged stale.
+  const skippedEval = evaluateKnownIssues([], knownIssues, new Set(['ims.ostis.kb']), { builderRan: false });
+  assert.deepEqual(skippedEval.staleEntries, []);
+});
+
+test('check-metasystem.mjs end-to-end executes batched sc-builder, re-queues after mid-batch failure, verifies original, and writes GITHUB_STEP_SUMMARY', () => {
+  const work = mkdtempSync(join(tmpdir(), 'ostis-metasystem-e2e-'));
+  try {
+    const corpusDir = join(work, 'corpus');
+    const stageTmp = join(work, 'tmp');
+    const summaryFile = join(work, 'summary.md');
+    const knownPath = join(work, 'known.json');
+    const mockBin = join(work, 'mock-sc-builder.mjs');
+
+    mkdirSync(join(corpusDir, 'kb'), { recursive: true });
+    writeFileSync(join(corpusDir, 'kb/01_ok.scs'), 'a -> b;;\n', 'utf8');
+    writeFileSync(join(corpusDir, 'kb/02_upstream_broken.scs'), 'upstream_fail_marker -> b;;\n', 'utf8');
+    writeFileSync(join(corpusDir, 'kb/03_batch_conflict.scs'), 'batch_conflict_marker -> b;;\n', 'utf8');
+    writeFileSync(join(corpusDir, 'kb/04_ok_after.scs'), 'c -> d;;\n', 'utf8');
+
+    // Mock sc-builder matching Builder::BuildSources output format (`[k/N]: <path> - ok|failed`, breaking on first fail).
+    writeFileSync(
+      mockBin,
+      `#!${process.execPath}
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+
+const idx = process.argv.indexOf('-i');
+const pathFile = process.argv[idx + 1];
+const baseDir = dirname(pathFile);
+const entries = readFileSync(pathFile, 'utf8')
+  .split(/\\r?\\n/)
+  .map((l) => l.trim())
+  .filter((l) => l.length > 0 && !l.startsWith('#'))
+  .map((l) => resolve(baseDir, l));
+
+for (let i = 0; i < entries.length; i++) {
+  const filePath = entries[i];
+  const content = readFileSync(filePath, 'utf8');
+  if (content.includes('upstream_fail_marker')) {
+    console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - failed\`);
+    console.log('ExceptionParseError: simulated upstream failure');
+    console.log('Clean state...');
+    process.exit(1);
+  }
+  if (content.includes('batch_conflict_marker') && entries.length > 1) {
+    console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - failed\`);
+    console.log('ExceptionInvalidType: simulated cross-file batch conflict');
+    console.log('Clean state...');
+    process.exit(1);
+  }
+  if (content.includes('studio_regression_marker') && !filePath.includes('/orig/')) {
+    console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - failed\`);
+    console.log('ExceptionParseError: simulated Studio export regression');
+    console.log('Clean state...');
+    process.exit(1);
+  }
+  if (content.includes('studio_regression_marker') && filePath.includes('/orig/')) {
+    // Simulate real sc-builder printing SC_LOG_WARNING between '- ' and '\\nok' on original upstream file!
+    console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - [12:00:00][Warning]: Deprecated keynode\`);
+    console.log('ok');
+    continue;
+  }
+  console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - ok\`);
+}
+console.log('Clean state...');
+process.exit(0);
+`,
+      'utf8',
+    );
+    chmodSync(mockBin, 0o755);
+
+    writeFileSync(
+      knownPath,
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          knownIssues: {
+            'demo/kb/02_upstream_broken.scs': {
+              stage: 'builder-upstream',
+              reason: 'Simulated upstream broken file',
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    // 1. Happy path with allowlisted upstream defect + cross-file conflict + re-queued trailing file
+    const passRes = spawnSync(
+      process.execPath,
+      [
+        CHECK_METASYSTEM_SCRIPT,
+        '--require-builder',
+        '--batch-size',
+        '10',
+        '--known-issues',
+        knownPath,
+        '--tmp-dir',
+        stageTmp,
+        '--corpus',
+        `demo=${corpusDir}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, SC_BUILDER_BIN: mockBin, GITHUB_STEP_SUMMARY: summaryFile },
+      },
+    );
+    assert.equal(
+      passRes.status,
+      0,
+      `Expected pass run to exit 0, got stderr=${passRes.stderr} stdout=${passRes.stdout}`,
+    );
+    const summaryText = readFileSync(summaryFile, 'utf8');
+    assert.match(
+      summaryText,
+      /\| `demo` \| 4 \(4 \/ 0\) \| 4\/4 \(100\.0%\) \| 4\/4 \(100\.0%\) \| 3\/4 \(75\.0%\) \(1 batch conflict\) \| 1 \| 0 \|/,
+    );
+    assert.match(summaryText, /02_upstream_broken\.scs/);
+
+    // 2. Genuine Studio regression (original compiles, staged fails) must fail even if allowlisted!
+    writeFileSync(join(corpusDir, 'kb/05_regression.scs'), 'studio_regression_marker -> b;;\n', 'utf8');
+    writeFileSync(
+      knownPath,
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          knownIssues: {
+            'demo/kb/02_upstream_broken.scs': {
+              stage: 'builder-upstream',
+              reason: 'Simulated upstream broken file',
+            },
+            'demo/kb/05_regression.scs': {
+              stage: 'builder-upstream',
+              reason: 'Attempt to mask Studio regression',
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const failRes = spawnSync(
+      process.execPath,
+      [
+        CHECK_METASYSTEM_SCRIPT,
+        '--require-builder',
+        '--batch-size',
+        '10',
+        '--known-issues',
+        knownPath,
+        '--tmp-dir',
+        stageTmp,
+        '--corpus',
+        `demo=${corpusDir}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, SC_BUILDER_BIN: mockBin },
+      },
+    );
+    assert.equal(failRes.status, 1, 'Genuine Studio regression must fail with exit code 1');
+    assert.match(failRes.stderr, /05_regression\.scs.*studio-regression/);
+
+    // 3. CLI guardrails: reject duplicate corpus names and invalid --batch-size values with exit code 2
+    const dupRes = spawnSync(
+      process.execPath,
+      [CHECK_METASYSTEM_SCRIPT, '--skip-builder', '--corpus', `demo=${corpusDir}`, '--corpus', `demo=${corpusDir}`],
+      { encoding: 'utf8' },
+    );
+    assert.equal(dupRes.status, 2);
+    assert.match(dupRes.stderr, /Duplicate corpus name/);
+
+    const badBatchRes = spawnSync(
+      process.execPath,
+      [CHECK_METASYSTEM_SCRIPT, '--skip-builder', '--batch-size=10abc', '--corpus', `demo=${corpusDir}`],
+      { encoding: 'utf8' },
+    );
+    assert.equal(badBatchRes.status, 2);
+    assert.match(badBatchRes.stderr, /Invalid --batch-size/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

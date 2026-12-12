@@ -1,7 +1,7 @@
 services:
   sc-machine:
     platform: linux/amd64
-    image: ostis/sc-machine:0.10.0
+    image: ${SC_MACHINE_IMAGE:-ostis/sc-machine:0.10.2}
     restart: unless-stopped
     ports:
       - '8090:8090'

@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "description": "Explicit allowlist of upstream files in ostis-metasystem or ims.ostis.kb that fail upstream sc-builder as-is. Any failure not listed here fails the metasystem-corpus CI gate.",
+  "knownIssues": {}
+}

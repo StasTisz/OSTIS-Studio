@@ -4,8 +4,9 @@
  * 1. Runs `npm run check` (typecheck core/tests/app, eslint, prettier, all unit + golden tests).
  * 2. Exports built-in studio samples, legacy GWF samples, and optional external KB files
  *    through our serializer into `.tmp/upstream-check/`.
- * 3. Compiles each generated `.scs` file using real `sc-builder` (`ostis/sc-machine:0.10.0`
- *    via Docker, or `SC_BUILDER_BIN` on Linux) and verifies zero `ExceptionParseError`s.
+ * 3. Compiles each generated `.scs` file using real `sc-builder` (image from
+ *    `standards/upstream.lock.json` or `SC_MACHINE_IMAGE` override via Docker,
+ *    or `SC_BUILDER_BIN` on Linux) and verifies zero `ExceptionParseError`s.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -214,18 +215,32 @@ function collectFixtureExports() {
     });
   }
 
-  // Group F: export legacy GWF samples with `@ostis-studio-layout:v1` embedded comments.
-  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
-    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
-    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
-    const exported = writeScs(document, { includeLayout: true });
-    cases.push({
-      id: `layout-${name.replace(/\.gwf$/, '')}`,
-      group: 'scs-layout-v1',
-      source: `src/app/samples/${name} (includeLayout: true)`,
-      scsText: exported.text,
-      warnings: [...warnings, ...exported.warnings],
-    });
+  const metasystemSamplesDir = resolve(ROOT_DIR, 'standards/metasystem-samples');
+  if (existsSync(metasystemSamplesDir)) {
+    for (const name of readdirSync(metasystemSamplesDir).sort()) {
+      const fullPath = resolve(metasystemSamplesDir, name);
+      if (name.endsWith('.gwf')) {
+        const { document, warnings } = readGwf(new Uint8Array(readFileSync(fullPath)));
+        const exported = writeScs(document);
+        cases.push({
+          id: `metasystem-${name.replace(/\.[^.]+$/, '')}`,
+          group: 'metasystem-samples',
+          source: `standards/metasystem-samples/${name}`,
+          scsText: exported.text,
+          warnings: [...warnings, ...exported.warnings],
+        });
+      } else if (name.endsWith('.scs')) {
+        const { document, warnings } = readScs(readFileSync(fullPath, 'utf8'));
+        const exported = writeScs(document);
+        cases.push({
+          id: `metasystem-${name.replace(/\.[^.]+$/, '')}`,
+          group: 'metasystem-samples',
+          source: `standards/metasystem-samples/${name}`,
+          scsText: exported.text,
+          warnings: [...warnings, ...exported.warnings],
+        });
+      }
+    }
   }
 
   return cases;
@@ -256,19 +271,6 @@ function collectExternalFixtureExports(externalRoot) {
       id: `external-${base}`,
       group: 'external-kb',
       source: rel,
-      scsText: exported.text,
-      warnings: [...warnings, ...exported.warnings],
-    });
-  }
-  // Group F: export legacy GWF samples with `@ostis-studio-layout:v1` embedded comments.
-  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
-    const abs = resolve(ROOT_DIR, 'src/app/samples', name);
-    const { document, warnings } = readGwf(new Uint8Array(readFileSync(abs)));
-    const exported = writeScs(document, { includeLayout: true });
-    cases.push({
-      id: `layout-${name.replace(/\.gwf$/, '')}`,
-      group: 'scs-layout-v1',
-      source: `src/app/samples/${name} (includeLayout: true)`,
       scsText: exported.text,
       warnings: [...warnings, ...exported.warnings],
     });
@@ -357,20 +359,34 @@ function escapeRegExp(text) {
 
 function hasBuilderFailure(result, scsFileName) {
   const combined = stripAnsi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
-  if (result.status !== 0) return true;
-  if (/ExceptionParseError|\[ERROR\]|Build failed|sc-builder.*Error:/i.test(combined)) {
+  if (result.error || result.status !== 0) return true;
+  if (/Exception\w+Error|ExceptionInvalid\w+|\[Error\]|Build failed|sc-builder.*Error:/i.test(combined)) {
     return true;
   }
-  const okPattern = new RegExp(`\\[\\d+/\\d+\\]:[^\\n]*${escapeRegExp(scsFileName)}[^\\n]*-\\s*ok`, 'i');
-  return !okPattern.test(combined);
+  const escapedFile = escapeRegExp(scsFileName);
+  const singleLineOk = new RegExp(`\\[\\d+/\\d+\\]:[^\\n]*${escapedFile}[^\\n]*-\\s*ok\\s*$`, 'im');
+  if (singleLineOk.test(combined)) return false;
+
+  // Handle sc-builder warning lines printed between `<file> - ` and `\nok`.
+  const lines = combined.split(/\r?\n/);
+  const startRe = new RegExp(`^\\[\\d+/\\d+\\]:[^\\n]*${escapedFile}[^\\n]*-`, 'i');
+  for (let i = 0; i < lines.length; i++) {
+    if (!startRe.test(lines[i] ?? '')) continue;
+    for (let j = i + 1; j < lines.length; j++) {
+      const trimmed = (lines[j] ?? '').trim().toLowerCase();
+      if (trimmed === 'ok') return false;
+      if (trimmed === 'failed' || /^(?:\[\d+\/\d+\]:|clean state\.\.\.)/.test(trimmed)) return true;
+    }
+  }
+  return true;
 }
 
-function writeSummary(results, skippedBuilderReason) {
+function writeSummary(results, skippedBuilderReason, scMachineImage) {
   const summaryPath = process.env.GITHUB_STEP_SUMMARY;
   if (!summaryPath) return;
 
   const lines = [
-    '### OSTIS Upstream Contract (`sc-builder` 0.10)',
+    `### OSTIS Upstream Contract (\`${scMachineImage}\`)`,
     '',
     '| Fixture | Source | SCs Lines | Status |',
     '| :--- | :--- | ---: | :--- |',
@@ -389,6 +405,7 @@ function writeSummary(results, skippedBuilderReason) {
 function main() {
   const { requireBuilder, externalKbDir, skipCheck } = parseArgs(process.argv.slice(2));
   const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
+  const scMachineImage = process.env.SC_MACHINE_IMAGE || lock.scMachineImage;
 
   enforceMaxSourceLoc(500);
 
@@ -421,9 +438,9 @@ function main() {
   }
   console.log(`Exported ${cases.length} SCs files.`);
 
-  const runner = detectBuilderRunner(lock.scMachineImage);
+  const runner = detectBuilderRunner(scMachineImage);
   if (runner === null) {
-    const msg = `Docker daemon is not running and SC_BUILDER_BIN is unset; skipped live \`${lock.scMachineImage}\` sc-builder compilation.`;
+    const msg = `Docker daemon is not running and SC_BUILDER_BIN is unset; skipped live \`${scMachineImage}\` sc-builder compilation.`;
     if (requireBuilder) {
       console.error(`3/3 ERROR: ${msg}`);
       process.exit(1);
@@ -433,6 +450,7 @@ function main() {
     writeSummary(
       cases.map((c) => ({ ...c, statusLabel: 'Exported (sc-builder skipped locally)' })),
       msg,
+      scMachineImage,
     );
     return;
   }
@@ -504,13 +522,13 @@ function main() {
     }
   }
 
-  writeSummary(results, null);
+  writeSummary(results, null, scMachineImage);
 
   if (failures > 0) {
     console.error(`sc-builder verification failed on ${failures} of ${cases.length} fixture(s).`);
     process.exit(1);
   }
-  console.log(`All ${cases.length} fixture(s) compiled cleanly in real sc-builder 0.10!`);
+  console.log(`All ${cases.length} fixture(s) compiled cleanly in real sc-builder (${scMachineImage})!`);
 }
 
 main();

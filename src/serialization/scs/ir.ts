@@ -68,5 +68,12 @@ export interface ScsIr {
     readonly scopeIrId: string;
     readonly ref: Extract<IrRef, { kind: 'link' }>;
   }[];
+  /** Anonymous `...` key → combined `ScType` bitmask declared via `<- sc_node_*` / `sc_node_* -> ...`. */
+  readonly anonDeclaredScType: ReadonlyMap<string, number>;
+  /** Standalone anonymous refs seen in pure type declarations (`sc_node_tuple -> ...;;`). */
+  readonly declaredAnons: readonly {
+    readonly scopeIrId: string;
+    readonly ref: Extract<IrRef, { kind: 'anon' }>;
+  }[];
   readonly warnings: readonly string[];
 }

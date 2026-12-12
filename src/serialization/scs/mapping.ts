@@ -148,7 +148,7 @@ export const SCS_DEPRECATED_KEYNODES: Readonly<Record<string, string>> = {
   sc_edge_access: 'sc_membership_arc',
   sc_node_not_binary_tuple: 'sc_node_tuple',
   sc_node_struct: 'sc_node_structure',
-  sc_node_not_relation: 'sc_node_non_role_relation',
+  sc_node_not_relation: 'sc_node_class',
   sc_node_norole_relation: 'sc_node_non_role_relation',
 };
 
@@ -226,7 +226,7 @@ const SCS_KEYNODE_TO_STRUCT: Readonly<Record<string, ScNodeSemantic>> = {
   sc_node_role_relation: 'role',
   sc_node_non_role_relation: 'non_role',
   sc_node_norole_relation: 'non_role',
-  sc_node_not_relation: 'non_role',
+  sc_node_not_relation: 'class',
   sc_node_material: 'material',
 };
 
@@ -243,7 +243,7 @@ const SCS_KEYNODE_TO_SC_TYPE: Readonly<Record<string, number>> = {
   sc_node_role_relation: ScType.NodeRole.value,
   sc_node_non_role_relation: ScType.NodeNonRole.value,
   sc_node_norole_relation: ScType.NodeNonRole.value,
-  sc_node_not_relation: ScType.NodeNonRole.value,
+  sc_node_not_relation: ScType.NodeClass.value,
   sc_node_material: ScType.NodeMaterial.value,
 };
 

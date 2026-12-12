@@ -129,8 +129,8 @@ export class ScsParser {
     }
     if (t.kind === 'ID_SYSTEM') {
       this.advance();
-      if (t.value === '...') {
-        return { kind: 'anon', key: this.sem.nextIrId('anon'), isVar: false };
+      if (t.value === '...' || t.value === '_...') {
+        return { kind: 'anon', key: this.sem.nextIrId('anon'), isVar: t.value === '_...' };
       }
       return { kind: 'symbol', name: t.value };
     }

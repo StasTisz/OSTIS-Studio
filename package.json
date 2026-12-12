@@ -22,7 +22,8 @@
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "check:quiet": "npm run typecheck && npm run lint && npm run format:check:quiet && npm run test:quiet",
     "sync:upstream": "node scripts/sync-upstream.mjs",
-    "check:upstream": "node scripts/check-upstream.mjs"
+    "check:upstream": "node scripts/check-upstream.mjs",
+    "check:metasystem": "node scripts/check-metasystem.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

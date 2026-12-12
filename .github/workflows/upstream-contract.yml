@@ -14,6 +14,7 @@ on:
       - 'src/app/samples/**'
       - 'standards/**'
       - 'scripts/**'
+      - 'docker/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/upstream-contract.yml'
@@ -26,10 +27,25 @@ on:
       - 'src/app/samples/**'
       - 'standards/**'
       - 'scripts/**'
+      - 'docker/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/upstream-contract.yml'
+  schedule:
+    # Weekly heavy metasystem corpus check (Mondays 04:00 UTC).
+    - cron: '0 4 * * 1'
   workflow_dispatch:
+    inputs:
+      sc_machine_image:
+        description: 'Optional sc-machine Docker image override (defaults to standards/upstream.lock.json)'
+        required: false
+        default: ''
+        type: string
+      run_metasystem_corpus:
+        description: 'Run heavy metasystem corpus verification (ostis-metasystem + ims.ostis.kb)'
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: upstream-contract-${{ github.ref }}
@@ -40,7 +56,7 @@ permissions:
 
 jobs:
   sc-builder-contract:
-    name: SCs Export Contract (sc-builder 0.10)
+    name: SCs Export Contract (sc-builder)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,8 +69,82 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Pull ostis/sc-machine:0.10.0
-        run: docker pull ostis/sc-machine:0.10.0
+      - name: Resolve sc-machine image from standards/upstream.lock.json
+        id: sc-image
+        env:
+          INPUT_IMAGE: ${{ inputs.sc_machine_image }}
+        run: |
+          TRIMMED_INPUT="$(printf '%s' "${INPUT_IMAGE}" | tr -d '[:space:]')"
+          IMAGE="${TRIMMED_INPUT:-$(node -p "JSON.parse(require('fs').readFileSync('standards/upstream.lock.json', 'utf8')).scMachineImage")}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "Using sc-machine image: ${IMAGE}"
+
+      - name: Pull sc-machine image
+        run: docker pull "${{ steps.sc-image.outputs.image }}"
 
       - name: Run unit checks and real sc-builder compilation
+        env:
+          SC_MACHINE_IMAGE: ${{ steps.sc-image.outputs.image }}
         run: node scripts/check-upstream.mjs --require-builder
+
+  metasystem-corpus:
+    name: Metasystem Corpus Contract (ostis-metasystem + ims.ostis.kb)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_metasystem_corpus != false) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve sc-machine image and metasystem repos from standards/upstream.lock.json
+        id: upstream
+        env:
+          INPUT_IMAGE: ${{ inputs.sc_machine_image }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const lock = JSON.parse(fs.readFileSync("standards/upstream.lock.json", "utf8"));
+            const image = (process.env.INPUT_IMAGE || "").trim() || lock.scMachineImage;
+            const meta = lock.metasystem;
+            const out = [
+              `image=${image}`,
+              `metasystem_repo=${meta.ostisMetasystemRepo}`,
+              `metasystem_ref=${meta.ostisMetasystemRef}`,
+              `ims_repo=${meta.imsKbRepo}`,
+              `ims_ref=${meta.imsKbRef}`,
+            ].join("\n") + "\n";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+            console.log(out.trim());
+          '
+
+      - name: Pull sc-machine image
+        run: docker pull "${{ steps.upstream.outputs.image }}"
+
+      - name: Shallow clone ostis-metasystem and ims.ostis.kb
+        run: |
+          mkdir -p .tmp/metasystem-repos
+          git clone --depth 1 --branch "${{ steps.upstream.outputs.metasystem_ref }}" \
+            "https://github.com/${{ steps.upstream.outputs.metasystem_repo }}.git" \
+            .tmp/metasystem-repos/ostis-metasystem
+          git clone --depth 1 --branch "${{ steps.upstream.outputs.ims_ref }}" \
+            "https://github.com/${{ steps.upstream.outputs.ims_repo }}.git" \
+            .tmp/metasystem-repos/ims.ostis.kb
+
+      - name: Run full metasystem corpus verification in sc-builder
+        env:
+          SC_MACHINE_IMAGE: ${{ steps.upstream.outputs.image }}
+        run: >-
+          node scripts/check-metasystem.mjs
+          --require-builder
+          --corpus ostis-metasystem=.tmp/metasystem-repos/ostis-metasystem
+          --corpus ims.ostis.kb=.tmp/metasystem-repos/ims.ostis.kb
