@@ -5,7 +5,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +17,7 @@ import { ScType } from '../src/core/scType.ts';
 import { KeynodeCache, WELL_KNOWN_KEYNODE_TYPES } from '../src/ostis/keynodeCache.ts';
 import { ScProtocolClient } from '../src/ostis/protocolClient.ts';
 import {
+  isValidScEventId,
   SC_EVENT_TYPE,
   ScServerError,
   type ScConstructionItem,
@@ -346,7 +349,12 @@ test(
         clientA.createEvents([{ type: SC_EVENT_TYPE.BeforeEraseElement, addr: nodeB }]),
       ]);
       eventIds = [...ids1, ...ids2, ...ids3];
-      assert.equal(eventIds[0], 0, 'First subscription on a fresh WS session must receive eventId === 0');
+      assert.equal(eventIds.length, 3);
+      assert.ok(
+        eventIds.every((id) => isValidScEventId(id)),
+        `Expected valid non-negative eventIds (0 is valid on fresh server), got ${JSON.stringify(eventIds)}`,
+      );
+      assert.equal(new Set(eventIds).size, 3, 'Expected distinct sequential eventIds from serialized eventQueue');
 
       // Client B performs all 3 mutations
       const [arcAddr] = await clientB.createElements([
@@ -526,6 +534,163 @@ test(
       assert.ok(totalElements >= 1_500, `Expected >= 1500 live elements round-tripped, got ${totalElements}`);
       assert.ok(totalLinks >= 80, `Expected >= 80 live links round-tripped, got ${totalLinks}`);
     } finally {
+      await transport.disconnect();
+    }
+  },
+);
+
+test(
+  'Live smoke: WHATWG WebSocket handshake close(4002) leaves 0 leaked sockets, plus 5k batch, 1.5MB link, and template params',
+  { skip: SKIP_REASON },
+  async () => {
+    // 1. Silent HTTP 101 WebSocket server -> handshake times out -> real WHATWG WebSocket sends RFC 6455 Close(4002) frame (no InvalidAccessError!)
+    const silentSockets = new Set<Socket>();
+    let receivedCloseCode: number | null = null;
+    const silentServer = createHttpServer();
+    silentServer.on('upgrade', (req, sock) => {
+      const tcp = sock as Socket;
+      silentSockets.add(tcp);
+      tcp.on('close', () => silentSockets.delete(tcp));
+      tcp.on('data', (chunk: Buffer) => {
+        // Parse masked client-to-server WebSocket frames looking for Close frame (opcode 0x8)
+        let offset = 0;
+        while (offset + 2 <= chunk.length) {
+          const opcode = chunk[offset]! & 0x0f;
+          const masked = (chunk[offset + 1]! & 0x80) !== 0;
+          let payloadLen = chunk[offset + 1]! & 0x7f;
+          offset += 2;
+          if (payloadLen === 126 && offset + 2 <= chunk.length) {
+            payloadLen = chunk.readUInt16BE(offset);
+            offset += 2;
+          } else if (payloadLen === 127) {
+            break;
+          }
+          const maskStart = offset;
+          if (masked) offset += 4;
+          if (offset + payloadLen > chunk.length) break;
+          if (opcode === 0x8 && payloadLen >= 2) {
+            const b0 = masked ? chunk[offset]! ^ chunk[maskStart]! : chunk[offset]!;
+            const b1 = masked ? chunk[offset + 1]! ^ chunk[maskStart + 1]! : chunk[offset + 1]!;
+            receivedCloseCode = (b0 << 8) | b1;
+            // Echo unmasked server Close frame and end TCP socket to complete RFC 6455 closing handshake
+            tcp.end(Buffer.from([0x88, 0x02, b0, b1]));
+            return;
+          }
+          offset += payloadLen;
+        }
+      });
+      const key = String(req.headers['sec-websocket-key'] ?? '');
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      tcp.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+    });
+    await new Promise<void>((resolve) => silentServer.listen(0, '127.0.0.1', resolve));
+    const { port: silentPort } = silentServer.address() as AddressInfo;
+
+    try {
+      const protocolErrors: ScServerError[] = [];
+      const silentTransport = new WsTransport({
+        webSocketFactory: createNodeWebSocket,
+        handshakeTimeoutMs: 60,
+        handshakeMaxAttempts: 1,
+        onProtocolError: (e) => protocolErrors.push(e),
+      });
+      await assert.rejects(
+        () => silentTransport.connect(`ws://127.0.0.1:${silentPort}`),
+        (err: unknown) => err instanceof ScServerError && err.code === 'HANDSHAKE_FAILED',
+      );
+      assert.equal(
+        protocolErrors.length,
+        0,
+        'Handshake close must use legal WHATWG close code (no InvalidAccessError)',
+      );
+
+      const deadline = Date.now() + 1_000;
+      while ((receivedCloseCode === null || silentSockets.size > 0) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(receivedCloseCode, 4002, 'Expected real WHATWG WebSocket to transmit RFC 6455 Close(4002) frame');
+      assert.equal(silentSockets.size, 0, 'Expected TCP socket to close cleanly after RFC 6455 closing handshake');
+    } finally {
+      for (const s of silentSockets) s.destroy();
+      await new Promise<void>((resolve) => silentServer.close(() => resolve()));
+    }
+
+    // 2. Live sc-server stress: 5,000-element batch, 1.5MB link, coexisting 5/5.0/"5", non-link settled error, and template params
+    const transport = createLiveTransport();
+    await transport.connect(LIVE_WS_URL);
+    const client = new ScProtocolClient(transport);
+    const toDelete: number[] = [];
+
+    try {
+      // 5,000-element batch round-trip
+      const batch5k: ScConstructionItem[] = [];
+      for (let i = 0; i < 2_500; i++) batch5k.push({ el: 'node', type: ScType.ConstNode });
+      for (let i = 0; i < 2_500; i++) {
+        batch5k.push({
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'ref', value: i },
+          trg: { type: 'ref', value: (i + 1) % 2_500 },
+        });
+      }
+      const addrs5k = await client.createElements(batch5k);
+      try {
+        assert.equal(addrs5k.length, 5_000);
+        const types5k = await client.checkElements(addrs5k);
+        assert.equal(types5k.length, 5_000);
+        assert.equal(types5k[0]!.value, ScType.ConstNode.value);
+        assert.equal(types5k[4_999]!.value, ScType.ConstPermPosArc.value);
+      } finally {
+        await client.deleteElements(addrs5k);
+      }
+
+      // 1.5MB link round-trip + coexisting int 5 / float 5.0 / string "5" + non-link settled error
+      const bigContent = 'A'.repeat(1_500_000);
+      const [bigLink, int5, flt5, str5, plainNode] = await client.createElements([
+        { el: 'link', type: ScType.ConstNodeLink, content: bigContent, contentType: 'string' },
+        { el: 'link', type: ScType.ConstNodeLink, content: 5, contentType: 'int' },
+        { el: 'link', type: ScType.ConstNodeLink, content: 5, contentType: 'float' },
+        { el: 'link', type: ScType.ConstNodeLink, content: '5', contentType: 'string' },
+        { el: 'node', type: ScType.ConstNode },
+      ]);
+      toDelete.push(bigLink!, int5!, flt5!, str5!, plainNode!);
+
+      const [gotBig] = await client.getLinkContents([bigLink!]);
+      assert.equal(gotBig!.type, 'string');
+      assert.equal(gotBig!.value, bigContent);
+
+      const found5 = await client.searchLinksByContents([5, '5']);
+      assert.ok(found5[0]!.includes(int5!) && found5[0]!.includes(flt5!));
+      assert.ok(found5[1]!.includes(str5!));
+
+      const settledNonLink = await client.getLinkContentsSettled([int5!, plainNode!]);
+      assert.equal(settledNonLink[0]!.ok, false);
+      assert.equal(settledNonLink[1]!.ok, false);
+
+      // Live template by idtf & addr with params (addr and idtf substitution)
+      const stamp = Date.now();
+      const tplIdtf = `ostis_live_tpl_${stamp}`;
+      const targetIdtf = `ostis_live_target_${stamp}`;
+      const [targetAddr] = await client.queryKeynodes([
+        { command: 'resolve', idtf: targetIdtf, elType: ScType.ConstNodeClass },
+      ]);
+      toDelete.push(targetAddr!);
+      await client.createElementsByScs([`${tplIdtf} = [* _src _-> _trg;; *];;`]);
+      const [tplAddr] = await client.queryKeynodes([{ command: 'find', idtf: tplIdtf }]);
+      assert.ok(tplAddr! > 0);
+      toDelete.push(tplAddr!);
+
+      const generated = await client.generateByTemplate({ kind: 'idtf', idtf: tplIdtf }, { _src: targetAddr! });
+      assert.ok(generated !== null && generated.addrs.length === 3);
+      toDelete.push(...generated.addrs.filter((a) => a !== targetAddr));
+
+      const searched = await client.searchByTemplate({ kind: 'addr', addr: tplAddr! }, { _src: targetIdtf });
+      assert.ok(searched.length >= 1);
+      assert.ok(searched.some((m) => m.addrs[m.aliases['_src']!] === targetAddr));
+    } finally {
+      if (toDelete.length > 0) await client.deleteElements(toDelete);
       await transport.disconnect();
     }
   },

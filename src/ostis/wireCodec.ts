@@ -83,7 +83,7 @@ function parseErrorEntries(entry: unknown): ScWireErrorItem[] {
   if (typeof entry === 'string') return entry.length > 0 ? [{ message: entry }] : [];
   // Live sc-server@0.10.2 `content` encodes per-item errors as `[refIndex, [message, ...]]` tuples!
   if (Array.isArray(entry)) {
-    if (entry.length >= 2 && typeof entry[0] === 'number' && Number.isInteger(entry[0])) {
+    if (entry.length >= 2 && typeof entry[0] === 'number' && Number.isInteger(entry[0]) && entry[0] >= 0) {
       const ref = entry[0];
       const details = entry[1];
       if (typeof details === 'string' && details.length > 0) return [{ ref, message: details }];
@@ -103,7 +103,7 @@ function parseErrorEntries(entry: unknown): ScWireErrorItem[] {
     const record = entry as Record<string, unknown>;
     const rawMsg = record['message'];
     const rawRef = record['ref'];
-    const ref = typeof rawRef === 'number' && Number.isInteger(rawRef) ? rawRef : undefined;
+    const ref = typeof rawRef === 'number' && Number.isInteger(rawRef) && rawRef >= 0 ? rawRef : undefined;
     if (typeof rawMsg === 'string') return [ref !== undefined ? { ref, message: rawMsg } : { message: rawMsg }];
     if (Object.keys(record).length === 0) return [];
     const text = JSON.stringify(record);
@@ -120,7 +120,13 @@ export function normalizeWireErrors(raw: unknown): ScWireErrorItem[] {
   if (raw === undefined || raw === null) return [];
   if (typeof raw === 'string') return raw.length > 0 ? [{ message: raw }] : [];
   if (Array.isArray(raw)) {
-    if (raw.length === 2 && typeof raw[0] === 'number' && Number.isInteger(raw[0]) && !Number.isInteger(raw[1])) {
+    if (
+      raw.length === 2 &&
+      typeof raw[0] === 'number' &&
+      Number.isInteger(raw[0]) &&
+      raw[0] >= 0 &&
+      !Number.isInteger(raw[1])
+    ) {
       return parseErrorEntries(raw);
     }
     const out: ScWireErrorItem[] = [];
@@ -169,6 +175,7 @@ export function realignShiftedBatchPayload<TRaw, TOut>(
   const expectedCompactLen = requestCount - errorByRef.size;
   const isUnshifted = errorByRef.size > 0 && compactPayload.length === requestCount;
   const isAmbiguous = !isUnshifted && compactPayload.length > 0 && compactPayload.length !== expectedCompactLen;
+  const hasUnattributedFailure = globalErrors.length > 0 || (errorByRef.size === 0 && !status);
   const alignmentError = isAmbiguous
     ? `Ambiguous content batch payload length (${compactPayload.length}) for ${requestCount} requests with ${errorByRef.size} ref error(s)`
     : fallbackError;
@@ -182,7 +189,7 @@ export function realignShiftedBatchPayload<TRaw, TOut>(
       outcomes.push({ ok: false, error: refErrors.join('; ') });
       continue;
     }
-    if (isAmbiguous) {
+    if (isAmbiguous || hasUnattributedFailure) {
       outcomes.push({ ok: false, error: alignmentError });
       continue;
     }

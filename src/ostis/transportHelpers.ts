@@ -268,6 +268,13 @@ export function detachSocket(
       options.onProtocolError?.(
         new ScServerError('TRANSPORT_CLOSED', 'Socket close threw synchronously', { cause: err }),
       );
+      try {
+        ws.close();
+      } catch (fallbackErr) {
+        options.onProtocolError?.(
+          new ScServerError('TRANSPORT_CLOSED', 'Fallback socket close threw synchronously', { cause: fallbackErr }),
+        );
+      }
     }
   }
 }

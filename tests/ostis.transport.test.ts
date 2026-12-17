@@ -786,3 +786,67 @@ test('WsTransport aborts stuck CONNECTING sockets after connectTimeoutMs (initia
   assert.equal(transport.status, 'error');
   assert.equal(scheduler.pendingCount, 0);
 });
+
+test('WsTransport uses WHATWG-legal close code on handshake failure, falls back on invalid disconnect code, and settles silent close during retry', async () => {
+  const scheduler = new FakeScheduler();
+  const protocolErrors: ScServerError[] = [];
+  let socket!: MockWebSocket;
+
+  // 1. Handshake failure closes socket with legal WHATWG code (4002), emitting 0 protocol errors!
+  const transport = new WsTransport({
+    scheduler,
+    handshakeTimeoutMs: 100,
+    handshakeMaxAttempts: 1,
+    onProtocolError: (e) => protocolErrors.push(e),
+    webSocketFactory: (url) => {
+      socket = new MockWebSocket(url);
+      return socket;
+    },
+  });
+
+  const p1 = transport.connect('ws://silent:8090');
+  socket.simulateOpen();
+  await scheduler.advanceBy(100);
+  await assert.rejects(
+    () => p1,
+    (e: unknown) => e instanceof ScServerError && e.code === 'HANDSHAKE_FAILED',
+  );
+  assert.equal(socket.readyState, WS_READY_STATE.CLOSED);
+  assert.deepEqual(socket.closeCalls, [{ code: 4002, reason: 'Handshake failed' }]);
+  assert.equal(protocolErrors.length, 0);
+
+  // 2. Caller passing an invalid WHATWG close code to disconnect() reports error AND still falls back to ws.close()
+  const p2 = transport.connect('ws://live:8090');
+  socket.onSend = (_r, f, ws) => {
+    replyHandshakeProbe(ws, f);
+  };
+  socket.simulateOpen();
+  await p2;
+  await transport.disconnect(1002, 'Illegal client code');
+  assert.equal(socket.readyState, WS_READY_STATE.CLOSED, 'Fallback ws.close() must still close socket');
+  assert.equal(protocolErrors.length, 1);
+  assert.equal(socket.closeCalls.length, 1);
+  assert.equal(socket.closeCalls[0]!.code, undefined);
+
+  // 3. Socket leaving OPEN silently between handshake retries must settle pendingConnect (never hang!)
+  const transport3 = new WsTransport({
+    scheduler,
+    handshakeTimeoutMs: 100,
+    handshakeRetryDelayMs: 50,
+    handshakeMaxAttempts: 2,
+    webSocketFactory: (url) => {
+      socket = new MockWebSocket(url);
+      return socket;
+    },
+  });
+  const p3 = transport3.connect('ws://silent-close:8090');
+  socket.simulateOpen();
+  await scheduler.advanceBy(100); // attempt 1 times out, now sleeping in waitHandshakeRetry
+  socket.readyState = WS_READY_STATE.CLOSED; // closed without firing onclose!
+  await scheduler.advanceBy(50);
+  await assert.rejects(
+    () => p3,
+    (e: unknown) => e instanceof ScServerError && e.code === 'HANDSHAKE_FAILED',
+  );
+  assert.equal(transport3.status, 'error');
+});

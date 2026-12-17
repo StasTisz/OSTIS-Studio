@@ -852,3 +852,73 @@ test('wireCodec & ScProtocolClient handle live sc-server@0.10.2 tuple errors, un
 
   await transport.disconnect();
 });
+
+test('Adversarial hardening: prototype-safe resolveKeynode, sc-node check on keynodes:resolve, negative ref, and unattributed batch errors', async () => {
+  // 1. KeynodeCache.resolveKeynode must NOT hit Object.prototype properties (toString/constructor/hasOwnProperty)
+  const { client, socket, transport } = await createConnectedProtocol((frame, ws) => {
+    const reqs = frame.payload as unknown[];
+    ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: reqs.map((_, i) => 900 + i), errors: [] });
+  });
+  const cache = new KeynodeCache(client);
+
+  for (const protoKey of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+    await assert.rejects(
+      () => cache.resolveKeynode(protoKey),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+      `Expected VALIDATION_ERROR for prototype key "${protoKey}"`,
+    );
+  }
+
+  // 2. keynodes:resolve must reject connector ScTypes client-side (matches live sc-memory sc_memory.cpp:355)
+  await assert.rejects(
+    () => client.queryKeynodes([{ command: 'resolve', idtf: 'bad_conn', elType: ScType.ConstPermPosArc }]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  await assert.rejects(
+    () => cache.resolveKeynodes([{ idtf: 'bad_conn', elType: ScType.ConstCommonEdge }]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  assert.equal(socket.sentFrames.length, 0);
+
+  // Valid node & link types (isNode() === true) succeed
+  const linkKeynodeAddr = await cache.resolveKeynode('custom_link_keynode', ScType.ConstNodeLink);
+  assert.equal(linkKeynodeAddr, 900);
+
+  // 3. Negative ref indices in wire errors must NOT become negative ScWireErrorItem.ref
+  const negTuple = normalizeWireErrors([[-1, ['bad index']]]);
+  assert.equal(negTuple.length, 1);
+  assert.equal(negTuple[0]!.ref, undefined);
+  const negObj = normalizeWireErrors({ ref: -2, message: 'bad ref' });
+  assert.deepEqual(negObj, [{ message: 'bad ref' }]);
+
+  // 4. realignShiftedBatchPayload must NEVER return ok:true when global errors or status=false lack ref attribution
+  const globalErrOutcomes = realignShiftedBatchPayload(
+    2,
+    [true, true],
+    [{ message: 'Fatal batch error' }],
+    false,
+    (v) => Boolean(v),
+  );
+  assert.deepEqual(globalErrOutcomes, [
+    { ok: false, error: 'Fatal batch error' },
+    { ok: false, error: 'Fatal batch error' },
+  ]);
+
+  const outOfRangeRefOutcomes = realignShiftedBatchPayload(
+    2,
+    [true, true],
+    [{ ref: 99, message: 'Out of range ref' }],
+    false,
+    (v) => Boolean(v),
+  );
+  assert.deepEqual(outOfRangeRefOutcomes, [
+    { ok: false, error: 'Out of range ref' },
+    { ok: false, error: 'Out of range ref' },
+  ]);
+
+  const statusFalseNoErrOutcomes = realignShiftedBatchPayload(2, [true, true], [], false, (v) => Boolean(v));
+  assert.equal(statusFalseNoErrOutcomes[0]!.ok, false);
+  assert.equal(statusFalseNoErrOutcomes[1]!.ok, false);
+
+  await transport.disconnect();
+});

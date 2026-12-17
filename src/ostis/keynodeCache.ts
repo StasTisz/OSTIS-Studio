@@ -12,7 +12,7 @@ import {
   SC_TYPE_NODE_CLASS,
   SC_TYPE_NODE_NON_ROLE,
   SC_TYPE_NODE_ROLE,
-  type ScType,
+  ScType,
 } from '../core/scType.ts';
 import { ScServerError, type KeynodeResolveSpec, type ScKeynodeRequest, type ScRpcCallOptions } from './types.ts';
 import { unwrapScTypeBits } from './wireCodec.ts';
@@ -218,10 +218,10 @@ export class KeynodeCache {
         throw new ScServerError('VALIDATION_ERROR', 'Keynode identifier must be non-empty', { action: 'keynodes' });
       }
       const bits = unwrapScTypeBits(spec.elType);
-      if (!isValidScTypeBits(bits)) {
+      if (!isValidScTypeBits(bits) || !new ScType(bits).isNode()) {
         throw new ScServerError(
           'VALIDATION_ERROR',
-          `resolveKeynodes("${spec.idtf}") requires a valid non-zero ScType, got 0x${bits.toString(16)}`,
+          `resolveKeynodes("${spec.idtf}") requires a valid sc-node ScType, got 0x${bits.toString(16)}`,
           { action: 'keynodes' },
         );
       }
@@ -272,7 +272,8 @@ export class KeynodeCache {
    * Throws `VALIDATION_ERROR` if `elType` is omitted for an unknown identifier (never guesses `ConstNode`).
    */
   async resolveKeynode(idtf: string, elType?: number | ScType, options?: ScRpcCallOptions): Promise<ScAddr> {
-    const effectiveType = elType ?? WELL_KNOWN_KEYNODE_TYPES[idtf];
+    const wellKnownType = Object.hasOwn(WELL_KNOWN_KEYNODE_TYPES, idtf) ? WELL_KNOWN_KEYNODE_TYPES[idtf] : undefined;
+    const effectiveType = elType ?? wellKnownType;
     if (effectiveType === undefined) {
       throw new ScServerError(
         'VALIDATION_ERROR',

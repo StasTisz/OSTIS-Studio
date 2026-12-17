@@ -293,7 +293,7 @@ export class WsTransport implements ScRpcTransport {
     let lastError: ScServerError | undefined;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (token !== this.sessionToken || this.socket === null || this.socket.readyState !== WS_READY_STATE.OPEN) {
+      if (token !== this.sessionToken) {
         return;
       }
       try {
@@ -337,7 +337,7 @@ export class WsTransport implements ScRpcTransport {
       `sc-server handshake probe failed after ${maxAttempts} attempt(s): ${lastError?.message ?? 'no response'}`,
       { action: 'keynodes', cause: lastError },
     );
-    this.detachCurrentSocket({ code: 1002, reason: 'Handshake failed' });
+    this.detachCurrentSocket({ code: 4002, reason: 'Handshake failed' });
     this.handleAttemptFailure(token, isReconnect, handshakeErr);
   }
 

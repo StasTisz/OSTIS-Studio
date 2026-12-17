@@ -298,10 +298,10 @@ export class ScProtocolClient {
         return { command: 'find' as const, idtf: req.idtf };
       }
       const elType = unwrapScTypeBits(req.elType);
-      if (!isValidScTypeBits(elType)) {
+      if (!isValidScTypeBits(elType) || !new ScType(elType).isNode()) {
         throw new ScServerError(
           'VALIDATION_ERROR',
-          `keynodes[${i}] resolve requires a valid non-zero ScType, got 0x${elType.toString(16)}`,
+          `keynodes[${i}] resolve requires a valid sc-node ScType, got 0x${elType.toString(16)}`,
           { action: 'keynodes' },
         );
       }

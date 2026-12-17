@@ -160,6 +160,10 @@ export class MockWebSocket implements WebSocketLike {
   }
 
   close(code?: number, reason?: string): void {
+    // Enforce WHATWG WebSocket API close code rule (only 1000 or 3000..4999 are legal from client JS).
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new Error(`InvalidAccessError: invalid close code ${code}`);
+    }
     this.closeCalls.push({ code, reason });
     if (this.readyState === WS_READY_STATE.CLOSED) return;
     this.readyState = WS_READY_STATE.CLOSED;
