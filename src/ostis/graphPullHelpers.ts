@@ -175,28 +175,7 @@ export function assemblePulledProjection(
   }
   survivingAddrs.sort((a, b) => a - b);
 
-  // Classify surviving `ConstNodeStructure` elements with >= 1 surviving member (or requested root) as contours.
-  const contourChildCounts = new Map<ScAddr, number>();
-  for (const addr of survivingAddrs) {
-    const el = rawElements.get(addr)!;
-    for (const contourAddr of el.memberOfContours.keys()) {
-      if (foldedAddrs.has(contourAddr) || !rawElements.has(contourAddr)) continue;
-      contourChildCounts.set(contourAddr, (contourChildCounts.get(contourAddr) ?? 0) + 1);
-    }
-  }
-
-  const contourAddrs = new Set<ScAddr>();
-  for (const addr of survivingAddrs) {
-    const el = rawElements.get(addr)!;
-    // Only constant `sc_node_structure` acts as a semantic contour (preserve `VarNodeStructure` bitmask as a node!).
-    if (!el.scType.isStructure() || !el.scType.isConst()) continue;
-    const hasChildren = (contourChildCounts.get(addr) ?? 0) > 0;
-    if (hasChildren || (options.includeRootAsContour === true && addr === options.rootAddr)) {
-      contourAddrs.add(addr);
-    }
-  }
-
-  // Drop connectors with unresolved endpoints (iterated to fixed point for pair-on-pair chains).
+  // Drop connectors with unresolved endpoints first (iterated to fixed point for pair-on-pair chains).
   const keptSet = new Set<ScAddr>(survivingAddrs);
   let changed = true;
   while (changed) {
@@ -218,34 +197,61 @@ export function assemblePulledProjection(
   }
 
   const finalAddrs = survivingAddrs.filter((addr) => keptSet.has(addr));
+
+  // Classify surviving `ConstNodeStructure` elements with >= 1 surviving non-self member (or requested root) as contours.
+  const contourChildCounts = new Map<ScAddr, number>();
+  for (const addr of finalAddrs) {
+    const el = rawElements.get(addr)!;
+    for (const contourAddr of el.memberOfContours.keys()) {
+      if (contourAddr === addr || !keptSet.has(contourAddr)) continue;
+      contourChildCounts.set(contourAddr, (contourChildCounts.get(contourAddr) ?? 0) + 1);
+    }
+  }
+
+  const contourAddrs = new Set<ScAddr>();
+  for (const addr of finalAddrs) {
+    const el = rawElements.get(addr)!;
+    // Only constant `sc_node_structure` acts as a semantic contour (preserve `VarNodeStructure` bitmask as a node!).
+    if (!el.scType.isStructure() || !el.scType.isConst()) continue;
+    const hasChildren = (contourChildCounts.get(addr) ?? 0) > 0;
+    if (hasChildren || (options.includeRootAsContour === true && addr === options.rootAddr)) {
+      contourAddrs.add(addr);
+    }
+  }
+
   const idByAddr = assignStableElementIds(finalAddrs, options.existingIdByAddr);
 
-  // Cycle-safe contour parent assignment.
+  // Cycle-safe contour parent assignment: break only the smallest-addr node ON each cycle, never valid children!
   const contourParentAddr = new Map<ScAddr, ScAddr | undefined>();
   for (const cAddr of contourAddrs) {
-    if (!keptSet.has(cAddr)) continue;
     const el = rawElements.get(cAddr)!;
     if (el.isRootMember && !options.includeRootAsContour) {
       contourParentAddr.set(cAddr, undefined);
       continue;
     }
     const candidates = [...el.memberOfContours.keys()]
-      .filter((p) => p !== cAddr && contourAddrs.has(p) && keptSet.has(p))
+      .filter((p) => p !== cAddr && contourAddrs.has(p))
       .sort((a, b) => a - b);
     contourParentAddr.set(cAddr, candidates[0]);
   }
 
   for (const cAddr of contourAddrs) {
-    if (!keptSet.has(cAddr)) continue;
-    const seen = new Set<ScAddr>([cAddr]);
+    const path: ScAddr[] = [cAddr];
+    const indexByAddr = new Map<ScAddr, number>([[cAddr, 0]]);
     let cur = contourParentAddr.get(cAddr);
     while (cur !== undefined) {
-      if (seen.has(cur)) {
-        contourParentAddr.set(cAddr, undefined);
-        warnings.push(`Broke cyclic contour membership involving addr ${cAddr}`);
+      const cycleStart = indexByAddr.get(cur);
+      if (cycleStart !== undefined) {
+        let minAddr = path[cycleStart]!;
+        for (let i = cycleStart + 1; i < path.length; i++) {
+          if (path[i]! < minAddr) minAddr = path[i]!;
+        }
+        contourParentAddr.set(minAddr, undefined);
+        warnings.push(`Broke cyclic contour membership involving addr ${minAddr}`);
         break;
       }
-      seen.add(cur);
+      indexByAddr.set(cur, path.length);
+      path.push(cur);
       cur = contourParentAddr.get(cur);
     }
   }
@@ -260,10 +266,28 @@ export function assemblePulledProjection(
     const id = idByAddr.get(addr)!;
     canonicalIdByElementId.set(id, id);
 
+    // Do not duplicate unfolded in-subgraph `nrel_main_idtf`/`nrel_system_identifier`/`nrel_format` triples!
     const mainIdtfs: Record<string, string> = {};
+    const foldedMainRecords: Array<{ readonly lang: string; readonly record: MainIdtfAuxRecord }> = [];
     for (const [lang, entry] of el.mainIdtfs) {
-      if (isValidSystemIdtf(lang) && isSafeRecordKey(lang) && entry.text.length > 0) mainIdtfs[lang] = entry.text;
+      if (!isValidSystemIdtf(lang) || !isSafeRecordKey(lang) || entry.text.length === 0) continue;
+      if (
+        entry.record !== undefined &&
+        (keptSet.has(entry.record.linkAddr) || keptSet.has(entry.record.commonArcAddr))
+      ) {
+        continue;
+      }
+      mainIdtfs[lang] = entry.text;
+      if (entry.record !== undefined) foldedMainRecords.push({ lang, record: entry.record });
     }
+
+    const sysExposed =
+      el.systemIdtfRecord !== undefined &&
+      (keptSet.has(el.systemIdtfRecord.linkAddr) || keptSet.has(el.systemIdtfRecord.commonArcAddr));
+    const effectiveSystemIdtf = sysExposed ? '' : (el.systemIdtf ?? '');
+
+    const fmtExposed = el.formatRecord !== undefined && keptSet.has(el.formatRecord.commonArcAddr);
+    const effectiveFormatIdtf = fmtExposed ? undefined : el.formatIdtf;
 
     const validMemberContours = [...el.memberOfContours.keys()]
       .filter((cAddr) => cAddr !== addr && contourAddrs.has(cAddr) && keptSet.has(cAddr))
@@ -284,7 +308,7 @@ export function assemblePulledProjection(
         id,
         kind: 'contour',
         scType: CONTOUR_SC_TYPE,
-        systemIdtf: el.systemIdtf ?? '',
+        systemIdtf: effectiveSystemIdtf,
         mainIdtfs,
         parentId,
         scAddr: addr,
@@ -294,7 +318,7 @@ export function assemblePulledProjection(
         id,
         kind: 'pair',
         scType: el.scType.value,
-        systemIdtf: el.systemIdtf ?? '',
+        systemIdtf: effectiveSystemIdtf,
         mainIdtfs,
         parentId,
         scAddr: addr,
@@ -303,13 +327,13 @@ export function assemblePulledProjection(
       };
     } else {
       const content = el.scType.isLink()
-        ? decodeWireLinkContent(el.linkContent, el.formatIdtf)
+        ? decodeWireLinkContent(el.linkContent, effectiveFormatIdtf)
         : { kind: 'empty' as const, mimeType: '', fileName: '', visible: false, data: '' };
       proj = {
         id,
         kind: 'node',
         scType: el.scType.value,
-        systemIdtf: el.systemIdtf ?? '',
+        systemIdtf: effectiveSystemIdtf,
         mainIdtfs,
         parentId,
         ...(memberContourIds.length > 0 ? { memberContourIds } : {}),
@@ -324,11 +348,11 @@ export function assemblePulledProjection(
 
     const ledger = options.ledger;
     if (ledger !== undefined) {
-      for (const [lang, entry] of el.mainIdtfs) {
-        if (entry.record !== undefined) ledger.setMainIdtfRecord(id, lang, entry.record);
+      for (const { lang, record } of foldedMainRecords) {
+        ledger.setMainIdtfRecord(id, lang, record);
       }
-      if (el.systemIdtfRecord !== undefined) ledger.setSystemIdtfRecord(id, el.systemIdtfRecord);
-      if (el.formatRecord !== undefined) ledger.setFormatRecord(id, el.formatRecord);
+      if (!sysExposed && el.systemIdtfRecord !== undefined) ledger.setSystemIdtfRecord(id, el.systemIdtfRecord);
+      if (!fmtExposed && el.formatRecord !== undefined) ledger.setFormatRecord(id, el.formatRecord);
       for (const cAddr of validMemberContours) {
         const arcAddr = el.memberOfContours.get(cAddr);
         const contourId = idByAddr.get(cAddr);
@@ -337,7 +361,9 @@ export function assemblePulledProjection(
           ledger.setContourMembershipArc(contourId, id, rec);
         }
       }
+      // When `includeRootAsContour` is true, `rootMembershipArcAddr` is already tracked as a contour arc above!
       if (
+        options.includeRootAsContour !== true &&
         options.workspaceIdtf !== undefined &&
         options.workspaceIdtf.length > 0 &&
         el.rootMembershipArcAddr !== undefined &&

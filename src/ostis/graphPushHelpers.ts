@@ -15,7 +15,7 @@ import type {
   SemanticElementProjection,
 } from '../core/ostisBoundary.ts';
 import { CONTOUR_SC_TYPE, isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from '../core/types.ts';
-import type { AuxAddrLedger } from './auxAddrLedger.ts';
+import type { AuxAddrLedger, ReusedKeynodeRecord } from './auxAddrLedger.ts';
 import type {
   ScConnectorEndpointRef,
   ScConstructionItem,
@@ -194,6 +194,40 @@ export function collectRecreateClosure(
 }
 
 /**
+ * Finds surviving elements whose desired contour membership set differs from what `ledger`
+ * currently tracks (or whose contour is being recreated), covering new/moved/deleted pairs
+ * and multi-hop pair-on-pair endpoint closures during incremental `pushDelta`.
+ */
+export function collectContourMembershipDiffIds(
+  elements: ReadonlyMap<string, SemanticElementProjection>,
+  deletedIdSet: ReadonlySet<string>,
+  desiredContoursByMember: ReadonlyMap<string, ReadonlySet<string>>,
+  ledger: AuxAddrLedger,
+  recreateIds: ReadonlySet<string>,
+): string[] {
+  const diffIds: string[] = [];
+  for (const id of elements.keys()) {
+    if (deletedIdSet.has(id)) continue;
+    const desired = desiredContoursByMember.get(id);
+    const tracked = ledger.getContourMembershipsForMember(id);
+    const desiredSize = desired?.size ?? 0;
+    if (desiredSize !== tracked.size) {
+      diffIds.push(id);
+      continue;
+    }
+    if (desired !== undefined) {
+      for (const cid of desired) {
+        if (!tracked.has(cid) || recreateIds.has(cid)) {
+          diffIds.push(id);
+          break;
+        }
+      }
+    }
+  }
+  return diffIds;
+}
+
+/**
  * Orders elements to create so `create_elements` strictly obeys `ref < currentIndex`:
  * contours -> nodes/links -> pairs sorted via `topoSort` (handles arbitrary pair-on-pair chains).
  */
@@ -317,6 +351,7 @@ export class ScCreateBatchBuilder {
 /** Staged ledger mutations committed only after the corresponding `GraphPusher` RPCs succeed. */
 export interface PendingLedgerState {
   readonly bindings: StagedBatchBinding[];
+  readonly reusedKeynodes: Array<{ readonly elementId: string; readonly record: ReusedKeynodeRecord }>;
   readonly updatedMainIdtfs: Array<{ readonly elementId: string; readonly lang: string; readonly text: string }>;
   readonly removedContourArcs: Array<{ readonly contourId: string; readonly memberId: string }>;
   readonly removedWorkspaceArcs: Array<{ readonly workspaceIdtf: string; readonly memberId: string }>;
@@ -352,6 +387,11 @@ export function commitStagedPushLedger(
   assignedAddrs: Map<string, ScAddr>,
 ): void {
   commitRemovedAuxFromLedger(ledger, pending);
+  for (const { elementId, record } of pending.reusedKeynodes) {
+    ledger.setReusedKeynode(elementId, record);
+    // Non-owning record (`linkAddr: 0`): prevents duplicate `nrel_system_identifier` on re-push without deleting KB idtf.
+    ledger.setSystemIdtfRecord(elementId, { idtf: record.idtf, linkAddr: 0, commonArcAddr: 0, nrelArcAddr: 0 });
+  }
   for (const { elementId, lang, text } of pending.updatedMainIdtfs) {
     const prev = ledger.getMainIdtfRecord(elementId, lang);
     if (prev !== undefined) ledger.setMainIdtfRecord(elementId, lang, { ...prev, text });

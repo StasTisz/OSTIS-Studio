@@ -222,6 +222,7 @@ export class GraphPuller {
         if (
           includeNested &&
           el.scType.isStructure() &&
+          el.scType.isConst() &&
           current.depth < maxDepth &&
           !visitedStructures.has(memberAddr)
         ) {

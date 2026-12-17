@@ -39,6 +39,14 @@ export interface MembershipArcRecord {
   readonly memberAddr: ScAddr;
 }
 
+/** Tracked pre-existing KB keynode reused by a local element (guards re-push against erasing KB keynodes). */
+export interface ReusedKeynodeRecord {
+  readonly addr: ScAddr;
+  readonly idtf: string;
+  readonly desiredType: number;
+  readonly liveType: number;
+}
+
 /** Diagnostic counts of currently tracked auxiliary records and tombstones. */
 export interface AuxAddrLedgerStats {
   readonly contourMembershipArcs: number;
@@ -75,6 +83,7 @@ export class AuxAddrLedger {
 
   private readonly systemIdtfRecords = new Map<string, SystemIdtfAuxRecord>();
   private readonly formatRecords = new Map<string, FormatAuxRecord>();
+  private readonly reusedKeynodes = new Map<string, ReusedKeynodeRecord>();
 
   private readonly erasedAddrs = new Set<ScAddr>();
   private readonly auxAddrCounts = new Map<ScAddr, number>();
@@ -274,6 +283,23 @@ export class AuxAddrLedger {
     return prev;
   }
 
+  /* ----------------------------------------------------- Reused KB Keynodes */
+
+  /** Records a pre-existing KB keynode reused for `elementId` so re-pushes do not erase it on type mismatch. */
+  setReusedKeynode(elementId: string, record: ReusedKeynodeRecord): void {
+    this.reusedKeynodes.set(elementId, record);
+  }
+
+  /** Returns the reused KB keynode record for `elementId`, if any. */
+  getReusedKeynode(elementId: string): ReusedKeynodeRecord | undefined {
+    return this.reusedKeynodes.get(elementId);
+  }
+
+  /** Removes the reused KB keynode record for `elementId`. */
+  deleteReusedKeynode(elementId: string): void {
+    this.reusedKeynodes.delete(elementId);
+  }
+
   /* ----------------------------------------------------- Undo Tombstones */
 
   /** Marks positive `ScAddr`s as erased on the server so resurrected local elements create fresh addresses. */
@@ -303,64 +329,58 @@ export class AuxAddrLedger {
   /* ----------------------------------------------------- Lifecycle & Queries */
 
   /**
-   * Removes all auxiliary records owned by `elementId` (mainIdtfs, systemIdtf, format,
-   * contour memberships as member or contour, and workspace memberships) and returns all
-   * distinct positive auxiliary `ScAddr`s that belonged to it.
+   * Collects all distinct positive auxiliary `ScAddr`s owned by `elementId` without mutating the ledger.
+   * Allows callers to execute `delete_elements` RPCs before committing ledger removals.
    */
-  removeElement(elementId: string): ScAddr[] {
+  collectElementAuxAddrs(elementId: string): ScAddr[] {
     const collected = new Set<ScAddr>();
-
-    const langs = this.mainIdtfLangsByElement.get(elementId);
-    if (langs !== undefined) {
-      for (const lang of [...langs]) {
-        const rec = this.deleteMainIdtfRecord(elementId, lang);
-        if (rec !== undefined) {
-          addPositiveAddr(collected, rec.nrelArcAddr);
-          addPositiveAddr(collected, rec.langArcAddr);
-          addPositiveAddr(collected, rec.commonArcAddr);
-          addPositiveAddr(collected, rec.linkAddr);
-        }
-      }
+    for (const rec of this.getMainIdtfRecordsForElement(elementId).values()) {
+      addPositiveAddr(collected, rec.nrelArcAddr);
+      addPositiveAddr(collected, rec.langArcAddr);
+      addPositiveAddr(collected, rec.commonArcAddr);
+      addPositiveAddr(collected, rec.linkAddr);
     }
-
-    const sysRec = this.deleteSystemIdtfRecord(elementId);
+    const sysRec = this.systemIdtfRecords.get(elementId);
     if (sysRec !== undefined) {
       addPositiveAddr(collected, sysRec.nrelArcAddr);
       addPositiveAddr(collected, sysRec.commonArcAddr);
       addPositiveAddr(collected, sysRec.linkAddr);
     }
-
-    const fmtRec = this.deleteFormatRecord(elementId);
+    const fmtRec = this.formatRecords.get(elementId);
     if (fmtRec !== undefined) {
       addPositiveAddr(collected, fmtRec.nrelArcAddr);
       addPositiveAddr(collected, fmtRec.commonArcAddr);
     }
-
-    const memberOfContours = this.contourIdsByMember.get(elementId);
-    if (memberOfContours !== undefined) {
-      for (const contourId of [...memberOfContours]) {
-        const rec = this.deleteContourMembershipArc(contourId, elementId);
-        if (rec !== undefined) addPositiveAddr(collected, rec.arcAddr);
-      }
-    }
-
-    const ownedMembers = this.memberIdsByContour.get(elementId);
-    if (ownedMembers !== undefined) {
-      for (const memberId of [...ownedMembers]) {
-        const rec = this.deleteContourMembershipArc(elementId, memberId);
-        if (rec !== undefined) addPositiveAddr(collected, rec.arcAddr);
-      }
-    }
-
-    const workspaces = this.workspaceIdtfsByMember.get(elementId);
-    if (workspaces !== undefined) {
-      for (const workspaceIdtf of [...workspaces]) {
-        const rec = this.deleteWorkspaceMembershipArc(workspaceIdtf, elementId);
-        if (rec !== undefined) addPositiveAddr(collected, rec.arcAddr);
-      }
-    }
-
+    for (const rec of this.getContourMembershipsForMember(elementId).values()) addPositiveAddr(collected, rec.arcAddr);
+    for (const rec of this.getContourMembershipsForContour(elementId).values()) addPositiveAddr(collected, rec.arcAddr);
+    for (const rec of this.getWorkspaceMembershipsForMember(elementId).values())
+      addPositiveAddr(collected, rec.arcAddr);
     return [...collected];
+  }
+
+  /**
+   * Removes all auxiliary records owned by `elementId` (mainIdtfs, systemIdtf, format,
+   * contour memberships as member or contour, workspace memberships, and reused keynode mark)
+   * and returns all distinct positive auxiliary `ScAddr`s that belonged to it.
+   */
+  removeElement(elementId: string): ScAddr[] {
+    const collected = this.collectElementAuxAddrs(elementId);
+    for (const lang of [...(this.mainIdtfLangsByElement.get(elementId) ?? [])]) {
+      this.deleteMainIdtfRecord(elementId, lang);
+    }
+    this.deleteSystemIdtfRecord(elementId);
+    this.deleteFormatRecord(elementId);
+    this.reusedKeynodes.delete(elementId);
+    for (const contourId of [...(this.contourIdsByMember.get(elementId) ?? [])]) {
+      this.deleteContourMembershipArc(contourId, elementId);
+    }
+    for (const memberId of [...(this.memberIdsByContour.get(elementId) ?? [])]) {
+      this.deleteContourMembershipArc(elementId, memberId);
+    }
+    for (const workspaceIdtf of [...(this.workspaceIdtfsByMember.get(elementId) ?? [])]) {
+      this.deleteWorkspaceMembershipArc(workspaceIdtf, elementId);
+    }
+    return collected;
   }
 
   /** O(1) check whether `addr` is currently tracked as any auxiliary element in this ledger. */
@@ -379,6 +399,7 @@ export class AuxAddrLedger {
     this.mainIdtfLangsByElement.clear();
     this.systemIdtfRecords.clear();
     this.formatRecords.clear();
+    this.reusedKeynodes.clear();
     this.erasedAddrs.clear();
     this.auxAddrCounts.clear();
   }

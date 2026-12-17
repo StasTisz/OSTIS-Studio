@@ -32,6 +32,7 @@ export interface AuxSyncContext {
   readonly previousProjection?: SemanticDocumentProjection;
   readonly newElementIds: ReadonlySet<string>;
   readonly reusedSystemIdtfIds: ReadonlySet<string>;
+  readonly verifiedExistingSystemIdtfIds: ReadonlySet<string>;
   readonly recreateIds: ReadonlySet<string>;
   readonly desiredContoursByMember: ReadonlyMap<string, ReadonlySet<string>>;
   readonly builder: ScCreateBatchBuilder;
@@ -53,6 +54,7 @@ export function collectRequiredPushKeynodes(
   elementsToProcess: ReadonlySet<string>,
   newElementIds: ReadonlySet<string>,
   reusedSystemIdtfIds: ReadonlySet<string>,
+  verifiedExistingSystemIdtfIds: ReadonlySet<string>,
   elements: ReadonlyMap<string, SemanticElementProjection>,
 ): KeynodeResolveSpec[] {
   const specs: KeynodeResolveSpec[] = [];
@@ -71,7 +73,12 @@ export function collectRequiredPushKeynodes(
     const el = elements.get(id);
     if (el === undefined) continue;
 
-    if (el.systemIdtf.length > 0 && isValidSystemIdtf(el.systemIdtf) && !reusedSystemIdtfIds.has(id)) {
+    if (
+      el.systemIdtf.length > 0 &&
+      isValidSystemIdtf(el.systemIdtf) &&
+      !reusedSystemIdtfIds.has(id) &&
+      !verifiedExistingSystemIdtfIds.has(id)
+    ) {
       const prevSys = ledger.getSystemIdtfRecord(id);
       if (newElementIds.has(id) || prevSys === undefined || prevSys.idtf !== el.systemIdtf) {
         addSpec('nrel_system_identifier', ScType.ConstNodeNonRole);
@@ -222,7 +229,9 @@ export function planElementAuxSync(
 
   // 6. Workspace membership arc (`ostis_studio_workspace`)
   if (ctx.workspaceAddr > 0) {
-    const isTopLevel = el.parentId === NO_PARENT && el.systemIdtf !== ctx.workspaceIdtf;
+    const isWorkspaceItself =
+      el.systemIdtf === ctx.workspaceIdtf || (targetRef.type === 'addr' && targetRef.value === ctx.workspaceAddr);
+    const isTopLevel = el.parentId === NO_PARENT && !isWorkspaceItself;
     const prevWs = ctx.ledger.getWorkspaceMembershipArc(ctx.workspaceIdtf, id);
     if (!isTopLevel && prevWs !== undefined) {
       addPositive(ctx.staleAuxToDelete, prevWs.arcAddr);
@@ -272,7 +281,7 @@ function planSystemIdtfSync(
     ctx.warnings.push(`Element "${el.id}": skipped invalid systemIdtf "${desiredIdtf}"`);
     return;
   }
-  if (isReused) return;
+  if (isReused || ctx.verifiedExistingSystemIdtfIds.has(el.id)) return;
 
   if (prevSys !== undefined && prevSys.idtf !== desiredIdtf) {
     addPositive(ctx.staleAuxToDelete, prevSys.nrelArcAddr);

@@ -550,3 +550,172 @@ test('GraphPusher Pass-2 regressions: skips unchanged media link upload, cleans 
   assert.equal(repRetry.warnings.length, 0);
   assert.equal(ledger.getFormatRecord(mediaLink.id)?.formatIdtf, 'format_pdf');
 });
+
+test('GraphPusher review regressions: delete+recreate same systemIdtf, reused keynode safety on re-push, includeRootAsContour, delta contour closure, vanished multi-recreate, and delete rollback safety', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const ledger = new AuxAddrLedger();
+  const pusher = new GraphPusher(mem, keynodes, ledger);
+  const puller = new GraphPuller(mem, keynodes);
+
+  // 1. Deleting `n1` and creating a distinct `n2` with the SAME `systemIdtf` in one `pushDelta` must delete first, then create cleanly
+  const doc1 = createDocument();
+  const n1 = createNode(doc1, { scType: ScType.ConstNode.value, systemIdtf: 'swap_idtf' });
+  createNode(doc1, { scType: ScType.ConstNode.value, systemIdtf: 'keep_anchor' });
+  const r0 = await pusher.pushProjection(projectDocumentSemantics(doc1));
+  const p0 = bindProjectionAddrs(doc1, r0.assignedAddrs);
+  const oldN1Addr = n1.scAddr!;
+
+  doc1.elements.delete(n1.id);
+  const n2 = createNode(doc1, { scType: ScType.ConstNodeClass.value, systemIdtf: 'swap_idtf' });
+  assert.notEqual(n2.id, n1.id);
+  const p1 = projectDocumentSemantics(doc1);
+  const r1 = await pusher.pushDelta(computeSemanticDelta(p0, p1, { ignoreScAddr: true }), p1, {
+    previousProjection: p0,
+  });
+  const newN2Addr = r1.assignedAddrs.get(n2.id)!;
+  assert.ok(newN2Addr > 0 && newN2Addr !== oldN1Addr);
+  assert.equal(mem.has(oldN1Addr), false);
+  assert.equal(mem.getType(newN2Addr).value, ScType.ConstNodeClass.value);
+  assert.equal(await keynodes.findKeynode('swap_idtf'), newN2Addr);
+
+  // 2. Re-pushing a reused KB keynode (`lang_ru`) with a type mismatch (`ConstNode` vs `ConstNodeClass`) must NOT erase `lang_ru`,
+  //    and re-pushing an exact-type reused keynode must NOT create duplicate `nrel_system_identifier` triples (even with an empty ledger!)
+  const langRuAddr = (await keynodes.findKeynode('lang_ru'))!;
+  const langEnAddr = (await keynodes.findKeynode('lang_en'))!;
+  const doc2 = createDocument();
+  const nLangMismatch = createNode(doc2, { scType: ScType.ConstNode.value, systemIdtf: 'lang_ru' });
+  const nLangExact = createNode(doc2, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_en' });
+  const ledger2 = new AuxAddrLedger();
+  const pusher2 = new GraphPusher(mem, keynodes, ledger2);
+  const rp1 = await pusher2.pushProjection(projectDocumentSemantics(doc2));
+  const proj2 = bindProjectionAddrs(doc2, rp1.assignedAddrs);
+  assert.equal(nLangMismatch.scAddr, langRuAddr);
+  assert.equal(nLangExact.scAddr, langEnAddr);
+  const sizeAfterReuse = mem.size;
+
+  const rp2 = await pusher2.pushProjection(proj2);
+  assert.equal(mem.has(langRuAddr), true, 'Reused KB keynode lang_ru must NOT be deleted on re-push');
+  assert.equal(mem.size, sizeAfterReuse, 'Re-push of reused keynodes must not create duplicate nrel_system_identifier');
+  assert.equal(rp2.assignedAddrs.size, 0);
+
+  // Empty ledger re-push also avoids duplicating `nrel_system_identifier` on `lang_en`
+  const emptyPusher = new GraphPusher(mem, keynodes, new AuxAddrLedger());
+  await emptyPusher.pushProjection(
+    {
+      elements: new Map([[nLangExact.id, proj2.elements.get(nLangExact.id)!]]),
+      canonicalIdByElementId: new Map([[nLangExact.id, nLangExact.id]]),
+      busOwnerByBusId: new Map(),
+    },
+    { workspaceIdtf: '' },
+  );
+  assert.equal(mem.size, sizeAfterReuse);
+
+  // 3. Duplicate non-aliased nodes with a pre-existing KB `systemIdtf` emit warning instead of creating duplicate `nrel_system_identifier`
+  mem.seedKeynode('concept_dup_existing', ScType.ConstNodeClass);
+  const docDup = createDocument();
+  createNode(docDup, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_dup_existing' });
+  const dupB = createNode(docDup, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_dup_existing' });
+  const dupLedger = new AuxAddrLedger();
+  const repDup = await new GraphPusher(mem, keynodes, dupLedger).pushProjection(projectDocumentSemantics(docDup), {
+    workspaceIdtf: '',
+  });
+  assert.equal(dupLedger.getSystemIdtfRecord(dupB.id), undefined);
+  assert.ok(repDup.warnings.some((w) => w.includes('duplicate systemIdtf')));
+
+  // 4. `pullStructure(..., { includeRootAsContour: true, ledger })` followed by `pushProjection` preserves root contour children
+  const rootStruct = mem.seedKeynode('ws_root_as_contour', ScType.ConstNodeStructure);
+  const rootChild = mem.seedKeynode('ws_root_child', ScType.ConstNode);
+  const rootArc = mem.seedEdge(ScType.ConstPermPosArc, rootStruct, rootChild);
+  const rcLedger = new AuxAddrLedger();
+  const pulledRoot = await puller.pullStructure('ws_root_as_contour', { includeRootAsContour: true, ledger: rcLedger });
+  await new GraphPusher(mem, keynodes, rcLedger).pushProjection(pulledRoot.projection, {
+    workspaceIdtf: 'ws_root_as_contour',
+  });
+  assert.equal(mem.has(rootArc), true);
+  assert.equal((await puller.pullStructure('ws_root_as_contour')).projection.elements.size, 1);
+
+  // 5. `pushDelta` adding a pair inside an existing contour referencing an outer node creates `c -> outer` membership arc
+  const docDelta = createDocument();
+  const cDelta = createContour(docDelta, { systemIdtf: 'c_delta_closure', points: RECT_POINTS });
+  const nIn = createNode(docDelta, { scType: ScType.ConstNode.value, systemIdtf: 'in_delta', parentId: cDelta.id });
+  const nOut = createNode(docDelta, { scType: ScType.ConstNode.value, systemIdtf: 'out_delta' });
+  const deltaLedger = new AuxAddrLedger();
+  const deltaPusher = new GraphPusher(mem, keynodes, deltaLedger);
+  const dRep0 = await deltaPusher.pushProjection(projectDocumentSemantics(docDelta), { workspaceIdtf: 'ws_delta_c' });
+  const dProj0 = bindProjectionAddrs(docDelta, dRep0.assignedAddrs);
+  createPair(docDelta, { scType: ScType.ConstPermPosArc.value, beginId: nIn.id, endId: nOut.id, parentId: cDelta.id });
+  const dProj1 = projectDocumentSemantics(docDelta);
+  await deltaPusher.pushDelta(computeSemanticDelta(dProj0, dProj1, { ignoreScAddr: true }), dProj1, {
+    previousProjection: dProj0,
+    workspaceIdtf: 'ws_delta_c',
+  });
+  assert.ok(deltaLedger.getContourMembershipArc(cDelta.id, nOut.id) !== undefined);
+
+  // 6. Simultaneous external contour vanish + node/pair/pair-on-pair type changes in one `pushDelta` recreates everything cleanly
+  const docMulti = createDocument();
+  const cM = createContour(docMulti, { systemIdtf: 'c_multi_recreate', points: RECT_POINTS });
+  const m1 = createNode(docMulti, { scType: ScType.ConstNode.value, systemIdtf: 'm_n1', parentId: cM.id });
+  const m2 = createNode(docMulti, { scType: ScType.ConstNode.value, systemIdtf: 'm_n2', parentId: cM.id });
+  const mAttr = createNode(docMulti, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_multi' });
+  const mp1 = createPair(docMulti, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: m1.id,
+    endId: m2.id,
+    parentId: cM.id,
+  });
+  const mpAttr = createPair(docMulti, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: mAttr.id,
+    endId: mp1.id,
+    parentId: cM.id,
+  });
+  const multiPusher = new GraphPusher(mem, keynodes, new AuxAddrLedger());
+  const mRep0 = await multiPusher.pushProjection(projectDocumentSemantics(docMulti), { workspaceIdtf: 'ws_multi' });
+  const mProj0 = bindProjectionAddrs(docMulti, mRep0.assignedAddrs);
+
+  await mem.deleteElements([cM.scAddr!]);
+  m1.scType = ScType.ConstNodeClass.value;
+  mp1.scType = ScType.ConstActualTempPosArc.value;
+  mpAttr.scType = ScType.VarPermPosArc.value;
+  const mProj1 = projectDocumentSemantics(docMulti);
+  const mRep1 = await multiPusher.pushDelta(computeSemanticDelta(mProj0, mProj1, { ignoreScAddr: true }), mProj1, {
+    previousProjection: mProj0,
+    workspaceIdtf: 'ws_multi',
+  });
+  assert.ok(
+    mRep1.assignedAddrs.has(cM.id) &&
+      mRep1.assignedAddrs.has(m1.id) &&
+      mRep1.assignedAddrs.has(mp1.id) &&
+      mRep1.assignedAddrs.has(mpAttr.id),
+  );
+  assert.equal((await puller.pullStructure('ws_multi')).projection.elements.size, 6);
+
+  // 7. Failed `deleteElements` preserves `ledger` so retry erases all aux `mainIdtf` links without leaking orphans
+  const docDel = createDocument();
+  const nDel = createNode(docDel, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'del_retry_node',
+    mainIdtfs: { lang_ru: 'Удалить повторно' },
+  });
+  const delLedger = new AuxAddrLedger();
+  const delPusher = new GraphPusher(mem, keynodes, delLedger);
+  const delRep0 = await delPusher.pushProjection(projectDocumentSemantics(docDel), { workspaceIdtf: 'ws_del_retry' });
+  const delProj0 = bindProjectionAddrs(docDel, delRep0.assignedAddrs);
+  const ruLinkAddr = delLedger.getMainIdtfRecord(nDel.id, 'lang_ru')!.linkAddr;
+
+  docDel.elements.delete(nDel.id);
+  const delProj1 = projectDocumentSemantics(docDel);
+  const delDelta = computeSemanticDelta(delProj0, delProj1, { ignoreScAddr: true });
+  mem.failNextDeleteElementsError = new ScServerError('TRANSPORT_CLOSED', 'Transient delete failure');
+  await assert.rejects(() =>
+    delPusher.pushDelta(delDelta, delProj1, { previousProjection: delProj0, workspaceIdtf: 'ws_del_retry' }),
+  );
+  assert.ok(
+    delLedger.getMainIdtfRecord(nDel.id, 'lang_ru') !== undefined,
+    'Ledger must stay intact on failed deleteElements',
+  );
+
+  await delPusher.pushDelta(delDelta, delProj1, { previousProjection: delProj0, workspaceIdtf: 'ws_del_retry' });
+  assert.equal(mem.has(ruLinkAddr), false, 'Retry must erase mainIdtf link cleanly with zero orphans');
+});

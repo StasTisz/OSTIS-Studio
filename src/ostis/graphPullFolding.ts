@@ -101,6 +101,8 @@ export function foldInternalAuxiliaryTriples(
     const sysNrelArc = findSingleIncomingFrom(el.addr, service.nrelSystemIdtfAddr, rawElements, incoming, outgoing);
     if (
       sysNrelArc !== undefined &&
+      rootAddr !== service.nrelSystemIdtfAddr &&
+      rootAddr !== dest.addr &&
       dest.scType.isLink() &&
       !dest.scType.isClass() &&
       dest.linkContent?.type === 'string' &&
@@ -122,7 +124,14 @@ export function foldInternalAuxiliaryTriples(
     // 2. Fold `link => nrel_format: format_*`
     const fmtNrelArc = findSingleIncomingFrom(el.addr, service.nrelFormatAddr, rawElements, incoming, outgoing);
     const fmtIdtf = service.formatIdtfByAddr.get(dest.addr) ?? dest.systemIdtf;
-    if (fmtNrelArc !== undefined && target.scType.isLink() && fmtIdtf !== undefined && fmtIdtf.startsWith('format_')) {
+    if (
+      fmtNrelArc !== undefined &&
+      rootAddr !== service.nrelFormatAddr &&
+      rootAddr !== dest.addr &&
+      target.scType.isLink() &&
+      fmtIdtf !== undefined &&
+      fmtIdtf.startsWith('format_')
+    ) {
       if (target.formatIdtf === undefined || target.formatIdtf === fmtIdtf) {
         target.formatIdtf = fmtIdtf;
         target.formatRecord = { formatIdtf: fmtIdtf, commonArcAddr: el.addr, nrelArcAddr: fmtNrelArc };
@@ -135,7 +144,7 @@ export function foldInternalAuxiliaryTriples(
     }
 
     // 3. Collect clean `X => nrel_main_idtf: [text] (* <- lang_*;; *)` candidates
-    if (!foldMainIdtf) continue;
+    if (!foldMainIdtf || rootAddr === service.nrelMainIdtfAddr || rootAddr === dest.addr) continue;
     const mainNrelArc = findSingleIncomingFrom(el.addr, service.nrelMainIdtfAddr, rawElements, incoming, outgoing);
     if (
       mainNrelArc === undefined ||
@@ -149,29 +158,48 @@ export function foldInternalAuxiliaryTriples(
     }
     const destInc = incoming.get(dest.addr);
     const destOut = outgoing.get(dest.addr);
-    if (destInc === undefined || destInc.size !== 2 || (destOut?.size ?? 0) !== 0) continue;
+    if (destInc === undefined || (destOut?.size ?? 0) !== 0) continue;
 
     let langArcAddr: ScAddr | undefined;
     let langAddr: ScAddr | undefined;
     let langIdtf: string | undefined;
-    for (const incArcAddr of destInc) {
-      if (incArcAddr === el.addr) continue;
-      const incArc = rawElements.get(incArcAddr);
-      if (
-        incArc === undefined ||
-        incArc.srcAddr === undefined ||
-        !incArc.scType.isMembershipArc() ||
-        !incArc.scType.isPos() ||
-        totalIncidentCount(incArcAddr, incoming, outgoing) !== 0
-      ) {
-        continue;
+    if (destInc.size === 2) {
+      for (const incArcAddr of destInc) {
+        if (incArcAddr === el.addr) continue;
+        const incArc = rawElements.get(incArcAddr);
+        if (
+          incArc === undefined ||
+          incArc.srcAddr === undefined ||
+          incArc.srcAddr === rootAddr ||
+          !incArc.scType.isMembershipArc() ||
+          !incArc.scType.isPos() ||
+          totalIncidentCount(incArcAddr, incoming, outgoing) !== 0
+        ) {
+          continue;
+        }
+        const candidateLang = service.langIdtfByAddr.get(incArc.srcAddr) ?? rawElements.get(incArc.srcAddr)?.systemIdtf;
+        if (candidateLang !== undefined && /^lang_[a-zA-Z0-9_]+$/.test(candidateLang)) {
+          langArcAddr = incArcAddr;
+          langAddr = incArc.srcAddr;
+          langIdtf = candidateLang;
+        }
       }
-      const candidateLang = service.langIdtfByAddr.get(incArc.srcAddr) ?? rawElements.get(incArc.srcAddr)?.systemIdtf;
-      if (candidateLang !== undefined && /^lang_[a-zA-Z0-9_]+$/.test(candidateLang)) {
-        langArcAddr = incArcAddr;
-        langAddr = incArc.srcAddr;
-        langIdtf = candidateLang;
+    } else if (destInc.size === 1) {
+      // 1-hop neighborhood pulls omit `lang_* -> link` (2 hops away); fold if hydration already confirmed a unique lang record.
+      for (const [hydratedLang, entry] of target.mainIdtfs) {
+        if (
+          entry.record !== undefined &&
+          entry.record.linkAddr === dest.addr &&
+          entry.record.commonArcAddr === el.addr
+        ) {
+          langArcAddr = entry.record.langArcAddr;
+          langAddr = 0;
+          langIdtf = hydratedLang;
+          break;
+        }
       }
+    } else {
+      continue;
     }
 
     if (langArcAddr !== undefined && langAddr !== undefined && langIdtf !== undefined) {
@@ -212,9 +240,11 @@ export function foldInternalAuxiliaryTriples(
     foldedAddrs.add(item.linkAddr);
     foldedAddrs.add(item.commonArcAddr);
     foldedAddrs.add(item.nrelArcAddr);
-    foldedAddrs.add(item.langArcAddr);
+    if (item.langAddr > 0) {
+      foldedAddrs.add(item.langArcAddr);
+      candidateServiceNodes.add(item.langAddr);
+    }
     candidateServiceNodes.add(service.nrelMainIdtfAddr);
-    candidateServiceNodes.add(item.langAddr);
   }
 
   // Hide service nodes only when they have no remaining non-folded edges and are not the pulled root.

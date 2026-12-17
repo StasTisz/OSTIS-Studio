@@ -9,6 +9,7 @@ import type { ScLinkContentKind, ScLinkContentValue } from './types.ts';
 
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
+const FLOAT32_MAX = 3.4028234663852886e38;
 const STRICT_INT_RE = /^[+-]?\d+$/;
 
 /** Standard `nrel_format` system identifier for binary/media and structured links. */
@@ -104,14 +105,14 @@ export function encodeScgContentForWire(content: ScgContent | undefined, element
     const trimmed = content.data.trim();
     if (trimmed.length > 0) {
       const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) {
+      if (Number.isFinite(parsed) && Math.abs(parsed) <= FLOAT32_MAX) {
         return { wireType: 'float', wireValue: parsed };
       }
     }
     return {
       wireType: 'string',
       wireValue: content.data,
-      warning: `Element "${elementId}": real content "${content.data}" is not a finite number; stored as string`,
+      warning: `Element "${elementId}": real content "${content.data}" is not a finite 32-bit float; stored as string`,
     };
   }
 

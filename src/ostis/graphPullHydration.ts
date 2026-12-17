@@ -448,6 +448,11 @@ export async function hydratePulledIdentifiers(
     };
   }
 
+  const mainLinkRefCounts = new Map<ScAddr, number>();
+  for (const item of pendingMainRaw) {
+    mainLinkRefCounts.set(item.linkAddr, (mainLinkRefCounts.get(item.linkAddr) ?? 0) + 1);
+  }
+
   for (const item of pendingMainRaw) {
     const text = textByLink.get(item.linkAddr);
     if (text === undefined || text.length === 0) continue;
@@ -455,17 +460,22 @@ export async function hydratePulledIdentifiers(
     if (langs === undefined) continue;
     const el = rawElements.get(item.targetAddr);
     if (el === undefined) continue;
+    const isSharedLink = (mainLinkRefCounts.get(item.linkAddr) ?? 0) > 1;
     for (const { lang, langArcAddr } of langs) {
       if (el.mainIdtfs.has(lang)) continue;
       el.mainIdtfs.set(lang, {
         text,
-        record: {
-          linkAddr: item.linkAddr,
-          commonArcAddr: item.commonArcAddr,
-          nrelArcAddr: item.nrelArcAddr,
-          langArcAddr,
-          text,
-        },
+        ...(isSharedLink
+          ? {}
+          : {
+              record: {
+                linkAddr: item.linkAddr,
+                commonArcAddr: item.commonArcAddr,
+                nrelArcAddr: item.nrelArcAddr,
+                langArcAddr,
+                text,
+              },
+            }),
       });
     }
   }

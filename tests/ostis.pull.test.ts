@@ -318,9 +318,11 @@ test('GraphPuller: folds clean internal nrel_main_idtf, preserves referenced lin
   const pulledA = [...res.projection.elements.values()].find((e) => e.scAddr === nodeA)!;
   assert.equal(pulledA.mainIdtfs['lang_ru'], 'Узел А');
 
-  // Dirty link with extra edge was preserved verbatim (not lost!)
+  // Dirty link with extra edge was preserved verbatim AND NOT duplicated into `mainIdtfs`!
   assert.equal(addrsInProj.has(dirty.linkAddr), true);
   assert.equal(addrsInProj.has(extraArc), true);
+  const pulledB = [...res.projection.elements.values()].find((e) => e.scAddr === nodeB)!;
+  assert.deepEqual(pulledB.mainIdtfs, {});
 
   // Cyclic contours did not infinite-loop and were safely normalized
   const pulledC1 = [...res.projection.elements.values()].find((e) => e.scAddr === c1)!;
@@ -503,4 +505,100 @@ test('GraphPuller Pass-2 regressions: preserves VarNodeStructure, clamps NaN/Inf
   assert.equal(nb.projection.elements.size, 9); // 1 hub + 4 targets + 4 arcs
   // Expected: 2 (out+in) + 4 (attr checks) + 9 (unified rels) = 15 (0 extra AFA calls for directional arcs!)
   assert.equal(mem.rpcCounts.searchByTemplate - nbBefore, 15);
+});
+
+test('GraphPuller review regressions: neighborhood folding, foldMainIdtf=false, shared mainIdtf link, service-root guard, cycle-safe child, VarNodeStructure non-leak, float32 bounds', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  // 1. 32-bit float overflow falls back to string with warning (prevents silent 0 truncation on sc-machine@0.10.2)
+  const floatOvf = encodeScgContentForWire(
+    { kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: '1e40' },
+    'f_ovf',
+  );
+  assert.equal(floatOvf.wireType, 'string');
+  assert.ok(floatOvf.warning !== undefined);
+
+  // 2. `pullNeighborhood` folds clean 1-hop `nrel_main_idtf` clutter without duplicating links on canvas
+  const demo = mem.seedKeynode('concept_nb_demo', ScType.ConstNodeClass);
+  mem.seedMainIdtf(demo, 'lang_ru', 'Демо');
+  const nb = await puller.pullNeighborhood('concept_nb_demo');
+  assert.equal(nb.projection.elements.size, 1);
+  assert.deepEqual([...nb.projection.elements.values()][0]!.mainIdtfs, { lang_ru: 'Демо' });
+
+  // Pulling neighborhood of `nrel_main_idtf` itself must NOT fold away its neighbors!
+  const nbService = await puller.pullNeighborhood('nrel_main_idtf');
+  assert.ok(nbService.projection.elements.size > 1);
+
+  // 3. `foldMainIdtf: false` keeps explicit triples on canvas WITHOUT duplicating them into `mainIdtfs` or ledger
+  const wsUnfold = mem.seedKeynode('ws_unfold', ScType.ConstNodeStructure);
+  const nUnfold = mem.seedKeynode('node_unfold', ScType.ConstNode);
+  const uMain = mem.seedMainIdtf(nUnfold, 'lang_ru', 'Явная ссылка');
+  const nrelMain = (await keynodes.findKeynode('nrel_main_idtf'))!;
+  const langRu = (await keynodes.findKeynode('lang_ru'))!;
+  for (const a of [
+    nUnfold,
+    nrelMain,
+    langRu,
+    uMain.linkAddr,
+    uMain.commonArcAddr,
+    uMain.nrelArcAddr,
+    uMain.langArcAddr,
+  ]) {
+    mem.seedEdge(ScType.ConstPermPosArc, wsUnfold, a);
+  }
+  const unfoldLedger = new AuxAddrLedger();
+  const unfoldRes = await puller.pullStructure(wsUnfold, { foldMainIdtf: false, ledger: unfoldLedger });
+  const pulledUnfold = [...unfoldRes.projection.elements.values()].find((e) => e.scAddr === nUnfold)!;
+  assert.deepEqual(pulledUnfold.mainIdtfs, {});
+  assert.equal(unfoldLedger.getMainIdtfRecord(pulledUnfold.id, 'lang_ru'), undefined);
+  assert.equal(
+    [...unfoldRes.projection.elements.values()].some((e) => e.scAddr === uMain.linkAddr),
+    true,
+  );
+
+  // 4. External `nrel_main_idtf` link shared by two nodes shows label on both WITHOUT claiming exclusive ledger ownership
+  const sharedA = mem.seedKeynode('shared_main_a', ScType.ConstNode);
+  const sharedB = mem.seedKeynode('shared_main_b', ScType.ConstNode);
+  const sharedLink = mem.seedLink(ScType.ConstNodeLink, 'Общая метка', 'string');
+  mem.seedEdge(ScType.ConstPermPosArc, langRu, sharedLink);
+  const arcA = mem.seedEdge(ScType.ConstCommonArc, sharedA, sharedLink);
+  mem.seedEdge(ScType.ConstPermPosArc, nrelMain, arcA);
+  const arcB = mem.seedEdge(ScType.ConstCommonArc, sharedB, sharedLink);
+  mem.seedEdge(ScType.ConstPermPosArc, nrelMain, arcB);
+  const sharedLedger = new AuxAddrLedger();
+  const sharedRes = await puller.hydrateAddrs([sharedA, sharedB], { ledger: sharedLedger });
+  for (const el of sharedRes.projection.elements.values()) {
+    assert.deepEqual(el.mainIdtfs, { lang_ru: 'Общая метка' });
+    assert.equal(sharedLedger.getMainIdtfRecord(el.id, 'lang_ru'), undefined);
+  }
+
+  // 5. Nested contour cycle-breaking preserves valid non-cyclic child contour `c3`
+  const wsCyc = mem.seedKeynode('ws_nested_cyc', ScType.ConstNodeStructure);
+  const c3 = mem.seedKeynode('c3_valid_child', ScType.ConstNodeStructure);
+  const c1 = mem.seedKeynode('c1_in_cyc', ScType.ConstNodeStructure);
+  const c2 = mem.seedKeynode('c2_in_cyc', ScType.ConstNodeStructure);
+  const c0 = mem.seedKeynode('c0_outer_root', ScType.ConstNodeStructure);
+  const leaf = mem.seedNode(ScType.ConstNode);
+  mem.seedEdge(ScType.ConstPermPosArc, c3, leaf);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, c3);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, c2);
+  mem.seedEdge(ScType.ConstPermPosArc, c2, c1);
+  mem.seedEdge(ScType.ConstPermPosArc, c0, c1);
+  mem.seedEdge(ScType.ConstPermPosArc, wsCyc, c0);
+  const cycRes = await puller.pullStructure(wsCyc);
+  const cycByAddr = new Map([...cycRes.projection.elements.values()].map((e) => [e.scAddr!, e]));
+  assert.equal(cycByAddr.get(c3)?.parentId, cycByAddr.get(c1)?.id);
+  assert.equal(cycRes.warnings.length, 1);
+
+  // 6. `VarNodeStructure` does NOT leak its internal members into top-level `NO_PARENT`
+  const wsVar = mem.seedKeynode('ws_var_noleak', ScType.ConstNodeStructure);
+  const varS = mem.seedNode(ScType.VarNodeStructure);
+  const varInner = mem.seedNode(ScType.VarNode);
+  mem.seedEdge(ScType.ConstPermPosArc, varS, varInner);
+  mem.seedEdge(ScType.ConstPermPosArc, wsVar, varS);
+  const varRes = await puller.pullStructure(wsVar);
+  assert.equal(varRes.projection.elements.size, 1);
+  assert.equal([...varRes.projection.elements.values()][0]!.scAddr, varS);
 });
