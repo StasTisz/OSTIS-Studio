@@ -19,18 +19,22 @@ import {
   type TemplatePullResult,
 } from './graphPullHelpers.ts';
 import {
+  clampFiniteInt,
+  findLinkAddrsByTextQuery,
   getAliasAddr,
   hydratePulledIdentifiers,
   hydrateRawPulledGraph,
+  isSafeRecordKey,
   loadPullServiceKeynodes,
   makeRawElement,
-  makeReverseRelationTemplate,
+  makeReverseAnyRelationTemplate,
   mapWithConcurrency,
+  resolvePullTargetAddr,
   triplesTemplate,
   type ScGraphPullPort,
 } from './graphPullHydration.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
-import { ScServerError, type ScRpcCallOptions, type ScTemplateInput, type ScTemplateParams } from './types.ts';
+import { ScServerError, type ScTemplateInput, type ScTemplateParams } from './types.ts';
 
 export type { KbSearchHit, KbSearchOptions, PullOptions, PullResult, TemplatePullResult } from './graphPullHelpers.ts';
 export type { ScGraphPullPort } from './graphPullHydration.ts';
@@ -54,7 +58,7 @@ export class GraphPuller {
   constructor(client: ScGraphPullPort, keynodes: KeynodeCache, options?: { readonly concurrency?: number }) {
     this.client = client;
     this.keynodes = keynodes;
-    this.concurrency = Math.max(1, Math.floor(options?.concurrency ?? DEFAULT_CONCURRENCY));
+    this.concurrency = clampFiniteInt(options?.concurrency, DEFAULT_CONCURRENCY, 1);
   }
 
   /** Searches `sc-memory` read-only by `system_idtf` and `nrel_main_idtf` / `nrel_system_identifier` substrings. */
@@ -62,14 +66,17 @@ export class GraphPuller {
     const query = rawQuery.trim();
     if (query.length === 0) return [];
 
-    const limit = Math.max(1, Math.floor(options?.limit ?? DEFAULT_SEARCH_LIMIT));
+    const limit = clampFiniteInt(options?.limit, DEFAULT_SEARCH_LIMIT, 1);
     const languages = options?.languages ?? DEFAULT_LANGUAGES;
     const service = await loadPullServiceKeynodes(this.keynodes, languages, options);
 
     const exactPromise = isValidSystemIdtf(query)
       ? this.keynodes.findKeynode(query, options)
       : Promise.resolve<ScAddr | null>(null);
-    const [exactAddr, linkAddrs] = await Promise.all([exactPromise, this.findLinkAddrsByQuery(query, options)]);
+    const [exactAddr, linkAddrs] = await Promise.all([
+      exactPromise,
+      findLinkAddrsByTextQuery(this.client, query, options),
+    ]);
 
     const sourceByTarget = new Map<ScAddr, 'system_idtf' | 'main_idtf' | 'both'>();
     const recordHit = (addr: ScAddr, source: 'system_idtf' | 'main_idtf'): void => {
@@ -83,22 +90,21 @@ export class GraphPuller {
 
     const cappedLinks = linkAddrs.slice(0, limit * 2);
     if (cappedLinks.length > 0 && (service.nrelMainIdtfAddr > 0 || service.nrelSystemIdtfAddr > 0)) {
+      // Unified 1-RPC reverse lookup per link matches both `nrel_main_idtf` and `nrel_system_identifier`.
       await mapWithConcurrency(cappedLinks, this.concurrency, async (linkAddr) => {
-        if (service.nrelMainIdtfAddr > 0) {
-          const matches = await this.client.searchByTemplate(
-            makeReverseRelationTemplate(service.nrelMainIdtfAddr, linkAddr),
-            undefined,
-            options,
-          );
-          for (const m of matches) recordHit(getAliasAddr(m, '_target', 0), 'main_idtf');
-        }
-        if (service.nrelSystemIdtfAddr > 0) {
-          const matches = await this.client.searchByTemplate(
-            makeReverseRelationTemplate(service.nrelSystemIdtfAddr, linkAddr),
-            undefined,
-            options,
-          );
-          for (const m of matches) recordHit(getAliasAddr(m, '_target', 0), 'system_idtf');
+        const matches = await this.client.searchByTemplate(
+          makeReverseAnyRelationTemplate(linkAddr),
+          undefined,
+          options,
+        );
+        for (const m of matches) {
+          const relAddr = getAliasAddr(m, '_rel', 3);
+          const targetAddr = getAliasAddr(m, '_target', 0);
+          if (service.nrelMainIdtfAddr > 0 && relAddr === service.nrelMainIdtfAddr) {
+            recordHit(targetAddr, 'main_idtf');
+          } else if (service.nrelSystemIdtfAddr > 0 && relAddr === service.nrelSystemIdtfAddr) {
+            recordHit(targetAddr, 'system_idtf');
+          }
         }
       });
     }
@@ -123,7 +129,9 @@ export class GraphPuller {
       const el = rawMap.get(addr);
       if (el === undefined) continue;
       const mainIdtfs: Record<string, string> = {};
-      for (const [lang, entry] of el.mainIdtfs) mainIdtfs[lang] = entry.text;
+      for (const [lang, entry] of el.mainIdtfs) {
+        if (isSafeRecordKey(lang)) mainIdtfs[lang] = entry.text;
+      }
       hits.push({
         addr,
         scType: el.scType.value,
@@ -141,11 +149,11 @@ export class GraphPuller {
 
   /** Pulls an `sc_node_structure` and optionally its nested contours, preserving `Const` and `Var` elements. */
   async pullStructure(structAddrOrIdtf: ScAddr | string, options?: PullOptions): Promise<PullResult> {
-    const rootAddr = await this.resolveTargetAddr(structAddrOrIdtf, options);
+    const rootAddr = await resolvePullTargetAddr(this.keynodes, structAddrOrIdtf, options);
     const warnings: string[] = [];
     const languages = options?.languages ?? DEFAULT_LANGUAGES;
     const includeNested = options?.includeNestedContours !== false;
-    const maxDepth = Math.max(0, Math.floor(options?.maxDepth ?? DEFAULT_MAX_DEPTH));
+    const maxDepth = clampFiniteInt(options?.maxDepth, DEFAULT_MAX_DEPTH, 0);
     const includeRootAsContour = options?.includeRootAsContour === true;
 
     const [rootType] = await this.client.checkElements([rootAddr], options);
@@ -247,8 +255,8 @@ export class GraphPuller {
 
   /** Pulls the bounded 1-hop neighborhood around `targetAddrOrIdtf` (`maxEdges` guards high-degree hubs). */
   async pullNeighborhood(targetAddrOrIdtf: ScAddr | string, options?: PullOptions): Promise<PullResult> {
-    const targetAddr = await this.resolveTargetAddr(targetAddrOrIdtf, options);
-    const maxEdges = Math.max(0, Math.floor(options?.maxEdges ?? DEFAULT_MAX_EDGES));
+    const targetAddr = await resolvePullTargetAddr(this.keynodes, targetAddrOrIdtf, options);
+    const maxEdges = clampFiniteInt(options?.maxEdges, DEFAULT_MAX_EDGES, 0);
     const languages = options?.languages ?? DEFAULT_LANGUAGES;
     const warnings: string[] = [];
 
@@ -284,13 +292,22 @@ export class GraphPuller {
     ]);
 
     const connectorAddrs = new Set<ScAddr>();
+    const knownEndpointsByConn = new Map<ScAddr, readonly [ScAddr, ScAddr]>();
     for (const m of outgoingMatches) {
       const conn = getAliasAddr(m, '_conn', 1);
-      if (conn > 0) connectorAddrs.add(conn);
+      const other = getAliasAddr(m, '_other', 2);
+      if (conn > 0) {
+        connectorAddrs.add(conn);
+        if (other > 0) knownEndpointsByConn.set(conn, [targetAddr, other]);
+      }
     }
     for (const m of incomingMatches) {
       const conn = getAliasAddr(m, '_conn', 1);
-      if (conn > 0) connectorAddrs.add(conn);
+      const other = getAliasAddr(m, '_other', 0);
+      if (conn > 0) {
+        connectorAddrs.add(conn);
+        if (other > 0 && !knownEndpointsByConn.has(conn)) knownEndpointsByConn.set(conn, [other, targetAddr]);
+      }
     }
 
     const sortedConns = [...connectorAddrs].sort((a, b) => a - b);
@@ -303,8 +320,8 @@ export class GraphPuller {
       );
     }
 
-    const attrMatchesList = await mapWithConcurrency(keptConns, this.concurrency, (connAddr) =>
-      this.client.searchByTemplate(
+    const attrMatchesList = await mapWithConcurrency(keptConns, this.concurrency, async (connAddr) => {
+      const matches = await this.client.searchByTemplate(
         triplesTemplate([
           [
             { type: 'type', value: ScType.Unknown, alias: '_attr' },
@@ -314,16 +331,20 @@ export class GraphPuller {
         ]),
         undefined,
         options,
-      ),
-    );
+      );
+      return { connAddr, matches };
+    });
 
     const allSeedAddrs = new Set<ScAddr>([targetAddr, ...keptConns]);
-    for (const matches of attrMatchesList) {
+    for (const { connAddr, matches } of attrMatchesList) {
       for (const m of matches) {
         const attrAddr = getAliasAddr(m, '_attr', 0);
         const attrArcAddr = getAliasAddr(m, '_attrArc', 1);
         if (attrAddr > 0) allSeedAddrs.add(attrAddr);
-        if (attrArcAddr > 0) allSeedAddrs.add(attrArcAddr);
+        if (attrArcAddr > 0) {
+          allSeedAddrs.add(attrArcAddr);
+          if (attrAddr > 0) knownEndpointsByConn.set(attrArcAddr, [attrAddr, connAddr]);
+        }
       }
     }
 
@@ -336,6 +357,14 @@ export class GraphPuller {
       if (scType.value === 0) continue;
       const raw = makeRawElement(addr, scType);
       raw.isRootMember = true;
+      // Pre-populate directional arc endpoints to avoid redundant AFA RPCs (`CommonEdge` still resolves via AFA).
+      if (scType.isConnector() && !scType.isCommonEdge()) {
+        const endpoints = knownEndpointsByConn.get(addr);
+        if (endpoints !== undefined) {
+          raw.srcAddr = endpoints[0];
+          raw.trgAddr = endpoints[1];
+        }
+      }
       rawElements.set(addr, raw);
     }
 
@@ -424,7 +453,7 @@ export class GraphPuller {
     }
 
     const matches = await this.client.searchByTemplate(template, params, options);
-    const maxEdges = Math.max(0, Math.floor(options?.maxEdges ?? DEFAULT_MAX_EDGES));
+    const maxEdges = clampFiniteInt(options?.maxEdges, DEFAULT_MAX_EDGES, 0);
     const maxAddrs = Math.max(10, maxEdges * 3);
 
     const collected = new Set<ScAddr>();
@@ -452,36 +481,5 @@ export class GraphPuller {
       warnings: [...warnings, ...hydrated.warnings],
       matches,
     };
-  }
-
-  private async resolveTargetAddr(target: ScAddr | string, options?: ScRpcCallOptions): Promise<ScAddr> {
-    if (typeof target === 'number') {
-      if (!Number.isInteger(target) || target <= 0) {
-        throw new ScServerError('VALIDATION_ERROR', `Target ScAddr must be a positive integer, got ${String(target)}`);
-      }
-      return target;
-    }
-    const trimmed = target.trim();
-    if (trimmed.length === 0) {
-      throw new ScServerError('VALIDATION_ERROR', 'Target system identifier must be non-empty');
-    }
-    const found = await this.keynodes.findKeynode(trimmed, options);
-    if (found === null || found <= 0) {
-      throw new ScServerError('RPC_ERROR', `Element with system identifier "${trimmed}" was not found in sc-memory`);
-    }
-    return found;
-  }
-
-  private async findLinkAddrsByQuery(query: string, options?: ScRpcCallOptions): Promise<ScAddr[]> {
-    try {
-      const rows = await this.client.searchLinksByContentSubstrings([query], options);
-      return rows[0] ?? [];
-    } catch (err) {
-      if (err instanceof ScServerError && err.code === 'RPC_ERROR') {
-        const rows = await this.client.searchLinksByContents([query], options);
-        return rows[0] ?? [];
-      }
-      throw err;
-    }
   }
 }

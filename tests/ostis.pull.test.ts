@@ -456,3 +456,51 @@ test('GraphPuller.searchByTemplate & hydrateAddrs: hydrates matches, handles unr
     (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
   );
 });
+
+test('GraphPuller Pass-2 regressions: preserves VarNodeStructure, clamps NaN/Infinity options, guards __proto__, and minimizes RPCs', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes, { concurrency: Number.NaN });
+
+  // 1. `VarNodeStructure` with members must NOT lose its Var bit by becoming a const contour!
+  const ws = mem.seedKeynode('ws_var_struct', ScType.ConstNodeStructure);
+  const varStruct = mem.seedNode(ScType.VarNodeStructure);
+  const innerVar = mem.seedNode(ScType.VarNode);
+  mem.seedEdge(ScType.ConstPermPosArc, varStruct, innerVar);
+  mem.seedEdge(ScType.ConstPermPosArc, ws, varStruct);
+  mem.seedEdge(ScType.ConstPermPosArc, ws, innerVar);
+
+  const res = await puller.pullStructure(ws, { maxDepth: Number.NaN, maxEdges: Number.POSITIVE_INFINITY });
+  const pulledVarStruct = [...res.projection.elements.values()].find((e) => e.scAddr === varStruct)!;
+  assert.equal(pulledVarStruct.kind, 'node');
+  assert.equal(pulledVarStruct.scType, ScType.VarNodeStructure.value);
+
+  // 2. Prototype-polluting language key (`constructor` / `__proto__`) is ignored cleanly
+  const protoNode = mem.seedKeynode('proto_safe_node', ScType.ConstNode);
+  mem.seedMainIdtf(protoNode, 'constructor', 'evil');
+  mem.seedMainIdtf(protoNode, 'lang_ru', 'Безопасный');
+  const protoRes = await puller.hydrateAddrs([protoNode], { languages: ['lang_ru', 'constructor', '__proto__'] });
+  const pulledProto = [...protoRes.projection.elements.values()].find((e) => e.scAddr === protoNode)!;
+  assert.deepEqual(pulledProto.mainIdtfs, { lang_ru: 'Безопасный' });
+  assert.equal(Object.hasOwn(pulledProto.mainIdtfs, 'constructor'), false);
+
+  // 3. `searchByText` with `limit: NaN` falls back safely and uses 1 unified reverse template per matching link
+  const searchBefore = mem.rpcCounts.searchByTemplate;
+  const hits = await puller.searchByText('Безопасный', { limit: Number.NaN });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]!.addr, protoNode);
+  // 1 reverse template for the matched link + 1 unified forward relation template + 2 lang lookups (2 mainIdtf links on protoNode) = 4 total!
+  assert.equal(mem.rpcCounts.searchByTemplate - searchBefore, 4);
+
+  // 4. `pullNeighborhood` skips redundant AFA RPCs for directional arcs (`maxEdges: NaN` falls back to 100)
+  const hub = mem.seedNode(ScType.ConstNode);
+  for (let i = 0; i < 4; i++) {
+    const t = mem.seedNode(ScType.ConstNode);
+    mem.seedEdge(ScType.ConstPermPosArc, hub, t);
+  }
+  const nbBefore = mem.rpcCounts.searchByTemplate;
+  const nb = await puller.pullNeighborhood(hub, { maxEdges: Number.NaN });
+  assert.equal(nb.projection.elements.size, 9); // 1 hub + 4 targets + 4 arcs
+  // Expected: 2 (out+in) + 4 (attr checks) + 9 (unified rels) = 15 (0 extra AFA calls for directional arcs!)
+  assert.equal(mem.rpcCounts.searchByTemplate - nbBefore, 15);
+});

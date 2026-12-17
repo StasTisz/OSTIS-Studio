@@ -1,7 +1,9 @@
 /*
  * Batched read-only hydration pipeline for `GraphPuller`:
- * O(1) `AFA` connector endpoint resolution, settled `sc-link` content reading, `nrel_format`
- * detection, and batched `nrel_system_identifier` + `nrel_main_idtf` lookup.
+ * - O(1) `AFA` connector endpoint resolution (skipping connectors already resolved by caller).
+ * - Unified 1-RPC-per-element relation hydration (`nrel_system_identifier`, `nrel_main_idtf`, `nrel_format`),
+ *   followed by targeted language-tag lookup ONLY on discovered `nrel_main_idtf` links.
+ * - Settled `sc-link` content reading with shifted-error realignment.
  * Pure ES2023 without DOM, Node, or external dependencies.
  */
 
@@ -11,62 +13,56 @@ import { ScType } from '../core/scType.ts';
 import { NREL_FORMAT_IDTF } from './contentCodec.ts';
 import type { PullServiceKeynodes, RawPulledElement } from './graphPullHelpers.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
-import type {
-  ScBatchItemOutcome,
-  ScLinkContentValue,
-  ScRpcCallOptions,
-  ScTemplateInput,
-  ScTemplateMatch,
-  ScTemplateParams,
-  ScTemplateTriple,
+import {
+  ScServerError,
+  type ScBatchItemOutcome,
+  type ScLinkContentValue,
+  type ScRpcCallOptions,
+  type ScTemplateInput,
+  type ScTemplateMatch,
+  type ScTemplateParams,
+  type ScTemplateTriple,
 } from './types.ts';
 
-/** Builds a programmatic `triples` `ScTemplateInput`. */
-export function triplesTemplate(triples: readonly ScTemplateTriple[]): ScTemplateInput {
-  return { kind: 'triples', triples };
+/** Resolves a target `ScAddr` or `system_idtf` string read-only, throwing on invalid/missing targets. */
+export async function resolvePullTargetAddr(
+  keynodes: KeynodeCache,
+  target: ScAddr | string,
+  options?: ScRpcCallOptions,
+): Promise<ScAddr> {
+  if (typeof target === 'number') {
+    if (!Number.isInteger(target) || target <= 0) {
+      throw new ScServerError('VALIDATION_ERROR', `Target ScAddr must be a positive integer, got ${String(target)}`);
+    }
+    return target;
+  }
+  const trimmed = target.trim();
+  if (trimmed.length === 0) {
+    throw new ScServerError('VALIDATION_ERROR', 'Target system identifier must be non-empty');
+  }
+  const found = await keynodes.findKeynode(trimmed, options);
+  if (found === null || found <= 0) {
+    throw new ScServerError('RPC_ERROR', `Element with system identifier "${trimmed}" was not found in sc-memory`);
+  }
+  return found;
 }
 
-/** Builds an O(1) `AFA` template `[Unknown:_src, connAddr, Unknown:_trg]` for connector endpoints. */
-export function makeAfaTemplate(connAddr: ScAddr): ScTemplateInput {
-  return triplesTemplate([
-    [
-      { type: 'type', value: ScType.Unknown, alias: '_src' },
-      { type: 'addr', value: connAddr },
-      { type: 'type', value: ScType.Unknown, alias: '_trg' },
-    ],
-  ]);
-}
-
-/** Builds a reverse relation template `[Unknown:_target, VarCommonArc:_arc, linkAddr]` + `[relAddr, VarPermPosArc, _arc]`. */
-export function makeReverseRelationTemplate(relAddr: ScAddr, linkAddr: ScAddr): ScTemplateInput {
-  return triplesTemplate([
-    [
-      { type: 'type', value: ScType.Unknown, alias: '_target' },
-      { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
-      { type: 'addr', value: linkAddr },
-    ],
-    [
-      { type: 'addr', value: relAddr },
-      { type: 'type', value: ScType.VarPermPosArc },
-      { type: 'alias', value: '_arc' },
-    ],
-  ]);
-}
-
-/** Builds a forward relation template `[srcAddr, VarCommonArc:_arc, Unknown:destAlias]` + `[relAddr, VarPermPosArc:_nrel, _arc]`. */
-export function makeForwardRelationTemplate(srcAddr: ScAddr, relAddr: ScAddr, destAlias: string): ScTemplateInput {
-  return triplesTemplate([
-    [
-      { type: 'addr', value: srcAddr },
-      { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
-      { type: 'type', value: ScType.Unknown, alias: destAlias },
-    ],
-    [
-      { type: 'addr', value: relAddr },
-      { type: 'type', value: ScType.VarPermPosArc, alias: '_nrel' },
-      { type: 'alias', value: '_arc' },
-    ],
-  ]);
+/** Finds link `ScAddr`s matching `query` via substring search, degrading to exact match if disabled. */
+export async function findLinkAddrsByTextQuery(
+  client: ScGraphPullPort,
+  query: string,
+  options?: ScRpcCallOptions,
+): Promise<ScAddr[]> {
+  try {
+    const rows = await client.searchLinksByContentSubstrings([query], options);
+    return rows[0] ?? [];
+  } catch (err) {
+    if (err instanceof ScServerError && err.code === 'RPC_ERROR') {
+      const rows = await client.searchLinksByContents([query], options);
+      return rows[0] ?? [];
+    }
+    throw err;
+  }
 }
 
 const KNOWN_FORMAT_IDTFS: readonly string[] = [
@@ -89,6 +85,8 @@ const KNOWN_FORMAT_IDTFS: readonly string[] = [
   'format_txt',
 ];
 
+const UNSAFE_RECORD_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
 /** Narrow read-only protocol surface consumed by `GraphPuller` (implemented by `ScProtocolClient`). */
 export interface ScGraphPullPort {
   checkElements(addrs: readonly ScAddr[], options?: ScRpcCallOptions): Promise<ScType[]>;
@@ -105,6 +103,65 @@ export interface ScGraphPullPort {
   ): Promise<ScTemplateMatch[]>;
 }
 
+/** True when `lang` is a valid non-prototype-polluting language system identifier. */
+export function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && !UNSAFE_RECORD_KEYS.has(key);
+}
+
+/** Clamps an optional numeric config value to an integer `>= min`, falling back on `NaN`/`Infinity`. */
+export function clampFiniteInt(value: number | undefined, fallback: number, min: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.floor(value));
+}
+
+/** Builds a programmatic `triples` `ScTemplateInput`. */
+export function triplesTemplate(triples: readonly ScTemplateTriple[]): ScTemplateInput {
+  return { kind: 'triples', triples };
+}
+
+/** Builds an O(1) `AFA` template `[Unknown:_src, connAddr, Unknown:_trg]` for connector endpoints. */
+export function makeAfaTemplate(connAddr: ScAddr): ScTemplateInput {
+  return triplesTemplate([
+    [
+      { type: 'type', value: ScType.Unknown, alias: '_src' },
+      { type: 'addr', value: connAddr },
+      { type: 'type', value: ScType.Unknown, alias: '_trg' },
+    ],
+  ]);
+}
+
+/** Builds a unified reverse relation template `[Unknown:_target, VarCommonArc:_arc, linkAddr]` + `[Unknown:_rel, VarPermPosArc, _arc]`. */
+export function makeReverseAnyRelationTemplate(linkAddr: ScAddr): ScTemplateInput {
+  return triplesTemplate([
+    [
+      { type: 'type', value: ScType.Unknown, alias: '_target' },
+      { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
+      { type: 'addr', value: linkAddr },
+    ],
+    [
+      { type: 'type', value: ScType.Unknown, alias: '_rel' },
+      { type: 'type', value: ScType.VarPermPosArc },
+      { type: 'alias', value: '_arc' },
+    ],
+  ]);
+}
+
+/** Builds a unified forward relation template `[srcAddr, VarCommonArc:_arc, Unknown:_dest]` + `[Unknown:_rel, VarPermPosArc:_nrel, _arc]`. */
+function makeForwardAnyRelationTemplate(srcAddr: ScAddr): ScTemplateInput {
+  return triplesTemplate([
+    [
+      { type: 'addr', value: srcAddr },
+      { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
+      { type: 'type', value: ScType.Unknown, alias: '_dest' },
+    ],
+    [
+      { type: 'type', value: ScType.Unknown, alias: '_rel' },
+      { type: 'type', value: ScType.VarPermPosArc, alias: '_nrel' },
+      { type: 'alias', value: '_arc' },
+    ],
+  ]);
+}
+
 /** Runs an async mapper with a strict concurrency cap to keep `sc-server` `m_ioThread` responsive. */
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -113,7 +170,7 @@ export async function mapWithConcurrency<T, R>(
 ): Promise<R[]> {
   if (items.length === 0) return [];
   const results = new Array<R>(items.length);
-  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const limit = Math.max(1, Math.min(clampFiniteInt(concurrency, 16, 1), items.length));
   let cursor = 0;
 
   const workers = Array.from({ length: limit }, async () => {
@@ -155,7 +212,7 @@ export async function loadPullServiceKeynodes(
   const langIdtfByAddr = new Map<ScAddr, string>();
   for (const lang of languages) {
     const addr = found.get(lang) ?? 0;
-    if (addr > 0) langIdtfByAddr.set(addr, lang);
+    if (addr > 0 && isSafeRecordKey(lang)) langIdtfByAddr.set(addr, lang);
   }
 
   const formatIdtfByAddr = new Map<ScAddr, string>();
@@ -174,8 +231,9 @@ export async function loadPullServiceKeynodes(
 }
 
 /**
- * Hydrates connector endpoints via O(1) `AFA` (including missing endpoints), reads `sc-link`
- * contents via `getLinkContentsSettled`, resolves `nrel_format`, and hydrates identifiers.
+ * Hydrates connector endpoints via O(1) `AFA` (skipping connectors whose endpoints are already known),
+ * then concurrently reads `sc-link` contents and unified relations (`nrel_system_identifier`,
+ * `nrel_main_idtf`, and `nrel_format`) in a single pass per element.
  */
 export async function hydrateRawPulledGraph(
   client: ScGraphPullPort,
@@ -185,32 +243,40 @@ export async function hydrateRawPulledGraph(
   warnings: string[],
   options?: ScRpcCallOptions,
 ): Promise<void> {
-  // 1. O(1) AFA connector endpoint lookup (iterated up to 8 hops for pair-on-pair chains).
+  // 1. O(1) AFA connector endpoint lookup (only for connectors missing `srcAddr`/`trgAddr`, max 8 hops).
   const resolvedConnectors = new Set<ScAddr>();
   for (let pass = 0; pass < 8; pass++) {
     const pendingConnectors: ScAddr[] = [];
-    for (const el of rawElements.values()) {
-      if (el.scType.isConnector() && !resolvedConnectors.has(el.addr)) pendingConnectors.push(el.addr);
-    }
-    if (pendingConnectors.length === 0) break;
-
-    const afaResults = await mapWithConcurrency(pendingConnectors, concurrency, async (connAddr) => {
-      const matches = await client.searchByTemplate(makeAfaTemplate(connAddr), undefined, options);
-      return { connAddr, match: matches[0] };
-    });
-
     const missingEndpoints = new Set<ScAddr>();
-    for (const { connAddr, match } of afaResults) {
-      resolvedConnectors.add(connAddr);
-      const el = rawElements.get(connAddr);
-      if (el === undefined || match === undefined) continue;
-      const src = getAliasAddr(match, '_src', 0);
-      const trg = getAliasAddr(match, '_trg', 2);
-      if (src > 0 && trg > 0) {
-        el.srcAddr = src;
-        el.trgAddr = trg;
-        if (!rawElements.has(src)) missingEndpoints.add(src);
-        if (!rawElements.has(trg)) missingEndpoints.add(trg);
+
+    for (const el of rawElements.values()) {
+      if (!el.scType.isConnector() || resolvedConnectors.has(el.addr)) continue;
+      if (el.srcAddr !== undefined && el.trgAddr !== undefined) {
+        resolvedConnectors.add(el.addr);
+        if (!rawElements.has(el.srcAddr)) missingEndpoints.add(el.srcAddr);
+        if (!rawElements.has(el.trgAddr)) missingEndpoints.add(el.trgAddr);
+      } else {
+        pendingConnectors.push(el.addr);
+      }
+    }
+
+    if (pendingConnectors.length > 0) {
+      const afaResults = await mapWithConcurrency(pendingConnectors, concurrency, async (connAddr) => {
+        const matches = await client.searchByTemplate(makeAfaTemplate(connAddr), undefined, options);
+        return { connAddr, match: matches[0] };
+      });
+      for (const { connAddr, match } of afaResults) {
+        resolvedConnectors.add(connAddr);
+        const el = rawElements.get(connAddr);
+        if (el === undefined || match === undefined) continue;
+        const src = getAliasAddr(match, '_src', 0);
+        const trg = getAliasAddr(match, '_trg', 2);
+        if (src > 0 && trg > 0) {
+          el.srcAddr = src;
+          el.trgAddr = trg;
+          if (!rawElements.has(src)) missingEndpoints.add(src);
+          if (!rawElements.has(trg)) missingEndpoints.add(trg);
+        }
       }
     }
 
@@ -227,63 +293,57 @@ export async function hydrateRawPulledGraph(
     }
   }
 
-  // 2. Batch-read all `sc-link` contents with shifted-error realignment.
+  // 2. Run `sc-link` content reading and unified relation hydration (`systemIdtf`, `mainIdtf`, `format`) in parallel!
   const linkAddrs: ScAddr[] = [];
   for (const el of rawElements.values()) {
     if (el.scType.isLink()) linkAddrs.push(el.addr);
   }
-  if (linkAddrs.length > 0) {
-    const outcomes = await client.getLinkContentsSettled(linkAddrs, options);
-    for (let i = 0; i < linkAddrs.length; i++) {
-      const addr = linkAddrs[i]!;
-      const outcome = outcomes[i]!;
-      const el = rawElements.get(addr);
-      if (el === undefined) continue;
-      if (outcome.ok) el.linkContent = outcome.value;
-      else warnings.push(`Could not read content of link addr ${addr}: ${outcome.error}`);
-    }
-  }
 
-  // 3. Hydrate `nrel_format` for links.
-  if (linkAddrs.length > 0 && service.nrelFormatAddr > 0) {
-    const formatResults = await mapWithConcurrency(linkAddrs, concurrency, async (linkAddr) => {
-      const matches = await client.searchByTemplate(
-        makeForwardRelationTemplate(linkAddr, service.nrelFormatAddr, '_fmt'),
-        undefined,
-        options,
-      );
-      return { linkAddr, match: matches[0] };
-    });
-    for (const { linkAddr, match } of formatResults) {
-      if (match === undefined) continue;
-      const fmtAddr = getAliasAddr(match, '_fmt', 2);
-      const fmtIdtf = service.formatIdtfByAddr.get(fmtAddr);
-      if (fmtIdtf !== undefined) {
-        const el = rawElements.get(linkAddr)!;
-        el.formatIdtf = fmtIdtf;
-        el.formatRecord = {
-          formatIdtf: fmtIdtf,
-          commonArcAddr: getAliasAddr(match, '_arc', 1),
-          nrelArcAddr: getAliasAddr(match, '_nrel', 4),
-        };
-      }
-    }
-  }
+  const readLinksPromise =
+    linkAddrs.length > 0
+      ? client.getLinkContentsSettled(linkAddrs, options).then((outcomes) => {
+          for (let i = 0; i < linkAddrs.length; i++) {
+            const addr = linkAddrs[i]!;
+            const outcome = outcomes[i]!;
+            const el = rawElements.get(addr);
+            if (el === undefined) continue;
+            if (outcome.ok) el.linkContent = outcome.value;
+            else warnings.push(`Could not read content of link addr ${addr}: ${outcome.error}`);
+          }
+        })
+      : Promise.resolve();
 
-  // 4. Hydrate `nrel_system_identifier` and `nrel_main_idtf`.
-  await hydratePulledIdentifiers(client, rawElements, service, concurrency, options);
+  await Promise.all([
+    readLinksPromise,
+    hydratePulledIdentifiers(client, rawElements, service, concurrency, options, true),
+  ]);
 }
 
-/** Hydrates `nrel_system_identifier` and `nrel_main_idtf` labels for all elements in `rawElements`. */
+/**
+ * Unified 1-RPC-per-element relation hydration for `nrel_system_identifier`, `nrel_main_idtf`,
+ * and optionally `nrel_format`, followed by targeted language-tag lookup only on discovered
+ * `nrel_main_idtf` links and a single batched `getLinkContentsSettled`.
+ */
 export async function hydratePulledIdentifiers(
   client: ScGraphPullPort,
   rawElements: Map<ScAddr, RawPulledElement>,
   service: PullServiceKeynodes,
   concurrency: number,
   options?: ScRpcCallOptions,
+  includeFormats = false,
 ): Promise<void> {
   const addrs = [...rawElements.keys()];
   if (addrs.length === 0) return;
+
+  const wantSys = service.nrelSystemIdtfAddr > 0;
+  const wantMain = service.nrelMainIdtfAddr > 0 && service.langIdtfByAddr.size > 0;
+  const wantFmt = includeFormats && service.nrelFormatAddr > 0 && service.formatIdtfByAddr.size > 0;
+  if (!wantSys && !wantMain && !wantFmt) return;
+
+  const relResults = await mapWithConcurrency(addrs, concurrency, async (addr) => {
+    const matches = await client.searchByTemplate(makeForwardAnyRelationTemplate(addr), undefined, options);
+    return { addr, matches };
+  });
 
   const pendingSys: Array<{
     readonly targetAddr: ScAddr;
@@ -291,92 +351,68 @@ export async function hydratePulledIdentifiers(
     readonly commonArcAddr: ScAddr;
     readonly nrelArcAddr: ScAddr;
   }> = [];
-  const pendingMain: Array<{
+  const pendingMainRaw: Array<{
     readonly targetAddr: ScAddr;
-    readonly lang: string;
     readonly linkAddr: ScAddr;
     readonly commonArcAddr: ScAddr;
     readonly nrelArcAddr: ScAddr;
-    readonly langArcAddr: ScAddr;
   }> = [];
+  const uniqueMainLinks = new Set<ScAddr>();
   const linksToRead = new Set<ScAddr>();
 
-  if (service.nrelSystemIdtfAddr > 0) {
-    const sysMatchesList = await mapWithConcurrency(addrs, concurrency, async (addr) => {
-      const matches = await client.searchByTemplate(
-        makeForwardRelationTemplate(addr, service.nrelSystemIdtfAddr, '_link'),
-        undefined,
-        options,
-      );
-      return { addr, match: matches[0] };
-    });
+  for (const { addr, matches } of relResults) {
+    const el = rawElements.get(addr);
+    if (el === undefined) continue;
 
-    for (const { addr, match } of sysMatchesList) {
-      if (match === undefined) continue;
-      const linkAddr = getAliasAddr(match, '_link', 2);
-      if (linkAddr <= 0) continue;
-      pendingSys.push({
-        targetAddr: addr,
-        linkAddr,
-        commonArcAddr: getAliasAddr(match, '_arc', 1),
-        nrelArcAddr: getAliasAddr(match, '_nrel', 4),
-      });
-      linksToRead.add(linkAddr);
-    }
-  }
+    for (const match of matches) {
+      const commonArcAddr = getAliasAddr(match, '_arc', 1);
+      const destAddr = getAliasAddr(match, '_dest', 2);
+      const relAddr = getAliasAddr(match, '_rel', 3);
+      const nrelArcAddr = getAliasAddr(match, '_nrel', 4);
+      if (destAddr <= 0) continue;
 
-  if (service.nrelMainIdtfAddr > 0 && service.langIdtfByAddr.size > 0) {
-    const mainMatchesList = await mapWithConcurrency(addrs, concurrency, async (addr) => {
-      const matches = await client.searchByTemplate(
-        {
-          kind: 'triples',
-          triples: [
-            [
-              { type: 'addr', value: addr },
-              { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
-              { type: 'type', value: ScType.Unknown, alias: '_link' },
-            ],
-            [
-              { type: 'addr', value: service.nrelMainIdtfAddr },
-              { type: 'type', value: ScType.VarPermPosArc, alias: '_nrel' },
-              { type: 'alias', value: '_arc' },
-            ],
-            [
-              { type: 'type', value: ScType.Unknown, alias: '_lang' },
-              { type: 'type', value: ScType.VarPermPosArc, alias: '_langArc' },
-              { type: 'alias', value: '_link' },
-            ],
-          ],
-        },
-        undefined,
-        options,
-      );
-      return { addr, matches };
-    });
-
-    for (const { addr, matches } of mainMatchesList) {
-      for (const match of matches) {
-        const langAddr = getAliasAddr(match, '_lang', 6);
-        const lang = service.langIdtfByAddr.get(langAddr);
-        if (lang === undefined) continue;
-        const linkAddr = getAliasAddr(match, '_link', 2);
-        if (linkAddr <= 0) continue;
-        pendingMain.push({
-          targetAddr: addr,
-          lang,
-          linkAddr,
-          commonArcAddr: getAliasAddr(match, '_arc', 1),
-          nrelArcAddr: getAliasAddr(match, '_nrel', 4),
-          langArcAddr: getAliasAddr(match, '_langArc', 7),
-        });
-        linksToRead.add(linkAddr);
+      if (wantSys && relAddr === service.nrelSystemIdtfAddr) {
+        pendingSys.push({ targetAddr: addr, linkAddr: destAddr, commonArcAddr, nrelArcAddr });
+        linksToRead.add(destAddr);
+      } else if (wantMain && relAddr === service.nrelMainIdtfAddr) {
+        pendingMainRaw.push({ targetAddr: addr, linkAddr: destAddr, commonArcAddr, nrelArcAddr });
+        uniqueMainLinks.add(destAddr);
+        linksToRead.add(destAddr);
+      } else if (wantFmt && el.scType.isLink() && relAddr === service.nrelFormatAddr && el.formatIdtf === undefined) {
+        const fmtIdtf = service.formatIdtfByAddr.get(destAddr);
+        if (fmtIdtf !== undefined) {
+          el.formatIdtf = fmtIdtf;
+          el.formatRecord = { formatIdtf: fmtIdtf, commonArcAddr, nrelArcAddr };
+        }
       }
     }
   }
 
-  if (linksToRead.size === 0) return;
+  // Query language tags ONLY for actual `nrel_main_idtf` links, in parallel with reading all link texts!
+  const mainLinkList = [...uniqueMainLinks];
+  const langQueryPromise =
+    mainLinkList.length > 0
+      ? mapWithConcurrency(mainLinkList, concurrency, async (linkAddr) => {
+          const matches = await client.searchByTemplate(
+            triplesTemplate([
+              [
+                { type: 'type', value: ScType.Unknown, alias: '_lang' },
+                { type: 'type', value: ScType.VarPermPosArc, alias: '_langArc' },
+                { type: 'addr', value: linkAddr },
+              ],
+            ]),
+            undefined,
+            options,
+          );
+          return { linkAddr, matches };
+        })
+      : Promise.resolve<Array<{ readonly linkAddr: ScAddr; readonly matches: ScTemplateMatch[] }>>([]);
+
   const linkList = [...linksToRead];
-  const outcomes = await client.getLinkContentsSettled(linkList, options);
+  const contentPromise = linkList.length > 0 ? client.getLinkContentsSettled(linkList, options) : Promise.resolve([]);
+
+  const [langResults, outcomes] = await Promise.all([langQueryPromise, contentPromise]);
+
   const textByLink = new Map<ScAddr, string>();
   for (let i = 0; i < linkList.length; i++) {
     const outcome = outcomes[i]!;
@@ -385,11 +421,24 @@ export async function hydratePulledIdentifiers(
     }
   }
 
+  const langsByLink = new Map<ScAddr, Array<{ readonly lang: string; readonly langArcAddr: ScAddr }>>();
+  for (const { linkAddr, matches } of langResults) {
+    const foundLangs: Array<{ readonly lang: string; readonly langArcAddr: ScAddr }> = [];
+    for (const m of matches) {
+      const langAddr = getAliasAddr(m, '_lang', 0);
+      const lang = service.langIdtfByAddr.get(langAddr);
+      if (lang !== undefined) {
+        foundLangs.push({ lang, langArcAddr: getAliasAddr(m, '_langArc', 1) });
+      }
+    }
+    if (foundLangs.length > 0) langsByLink.set(linkAddr, foundLangs);
+  }
+
   for (const item of pendingSys) {
     const text = textByLink.get(item.linkAddr);
     if (text === undefined || !isValidSystemIdtf(text)) continue;
     const el = rawElements.get(item.targetAddr);
-    if (el === undefined) continue;
+    if (el === undefined || el.systemIdtf !== undefined) continue;
     el.systemIdtf = text;
     el.systemIdtfRecord = {
       idtf: text,
@@ -399,20 +448,25 @@ export async function hydratePulledIdentifiers(
     };
   }
 
-  for (const item of pendingMain) {
+  for (const item of pendingMainRaw) {
     const text = textByLink.get(item.linkAddr);
     if (text === undefined || text.length === 0) continue;
+    const langs = langsByLink.get(item.linkAddr);
+    if (langs === undefined) continue;
     const el = rawElements.get(item.targetAddr);
-    if (el === undefined || el.mainIdtfs.has(item.lang)) continue;
-    el.mainIdtfs.set(item.lang, {
-      text,
-      record: {
-        linkAddr: item.linkAddr,
-        commonArcAddr: item.commonArcAddr,
-        nrelArcAddr: item.nrelArcAddr,
-        langArcAddr: item.langArcAddr,
+    if (el === undefined) continue;
+    for (const { lang, langArcAddr } of langs) {
+      if (el.mainIdtfs.has(lang)) continue;
+      el.mainIdtfs.set(lang, {
         text,
-      },
-    });
+        record: {
+          linkAddr: item.linkAddr,
+          commonArcAddr: item.commonArcAddr,
+          nrelArcAddr: item.nrelArcAddr,
+          langArcAddr,
+          text,
+        },
+      });
+    }
   }
 }

@@ -478,3 +478,75 @@ test('GraphPusher: handles cyclic pair-on-pair dependencies, custom/empty worksp
   assert.equal(idtfs.has('outer_ref'), true);
   assert.equal(idtfs.has('inner_node'), true);
 });
+
+test('GraphPusher Pass-2 regressions: skips unchanged media link upload, cleans contour arc on pair delete, and recovers after mid-push stale-aux delete failure', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const ledger = new AuxAddrLedger();
+  const pusher = new GraphPusher(mem, keynodes, ledger);
+
+  // 1. Editing `mainIdtfs` on an existing binary `sc-link` must NOT re-upload its binary content!
+  const doc = createDocument();
+  const mediaLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    mainIdtfs: { lang_ru: 'Картинка 1' },
+    content: { kind: 'data', mimeType: 'image/png', fileName: 'big.png', visible: true, data: 'A'.repeat(2048) },
+  });
+  const c1 = createContour(doc, { systemIdtf: 'c_pair_cleanup', points: RECT_POINTS });
+  const nOut = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'root_peer' });
+  const nIn = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'inside_peer', parentId: c1.id });
+  const pCross = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: nIn.id,
+    endId: nOut.id,
+    parentId: c1.id,
+  });
+
+  const rep0 = await pusher.pushProjection(projectDocumentSemantics(doc));
+  let synced = bindProjectionAddrs(doc, rep0.assignedAddrs);
+  const crossArcBefore = ledger.getContourMembershipArc(c1.id, nOut.id)!;
+  assert.ok(crossArcBefore !== undefined);
+
+  // Edit ONLY `mainIdtfs` on `mediaLink`: `setLinkContents` should update ONLY the mainIdtf link, NOT `mediaLink.scAddr`!
+  const updatedLinkAddrs: number[] = [];
+  mediaLink.mainIdtfs = { lang_ru: 'Картинка 2' };
+  const proj1 = projectDocumentSemantics(doc);
+  await pusher.pushDelta(computeSemanticDelta(synced, proj1, { ignoreScAddr: true }), proj1, {
+    previousProjection: synced,
+    mutationHook: { onUpdatedLinkAddrs: (addrs) => updatedLinkAddrs.push(...addrs) },
+  });
+  assert.equal(updatedLinkAddrs.includes(mediaLink.scAddr!), false, 'Unchanged media sc-link must not be re-uploaded');
+  assert.equal(updatedLinkAddrs.length, 1);
+  synced = projectDocumentSemantics(doc);
+
+  // 2. Deleting `pCross` inside `c1` must also clean up the pair-endpoint-closure arc `c1 -> nOut`!
+  doc.elements.delete(pCross.id);
+  const proj2 = projectDocumentSemantics(doc);
+  await pusher.pushDelta(computeSemanticDelta(synced, proj2, { ignoreScAddr: true }), proj2, {
+    previousProjection: synced,
+  });
+  assert.equal(mem.has(crossArcBefore.arcAddr), false, 'Stale contour membership arc for nOut must be erased');
+  assert.equal(ledger.getContourMembershipArc(c1.id, nOut.id), undefined);
+  assert.equal(mem.has(nOut.scAddr!), true, 'nOut itself must remain alive');
+  synced = projectDocumentSemantics(doc);
+
+  // 3. Stale-aux deletion succeeds, then `createElements` fails -> ledger must NOT retain dead format record, and retry succeeds!
+  mediaLink.content = {
+    kind: 'data',
+    mimeType: 'application/pdf',
+    fileName: 'doc.pdf',
+    visible: true,
+    data: 'JVBERi0=',
+  };
+  const proj3 = projectDocumentSemantics(doc);
+  const delta3 = computeSemanticDelta(synced, proj3, { ignoreScAddr: true });
+  mem.failNextCreateElementsError = new ScServerError('RPC_ERROR', 'Transient create failure');
+  await assert.rejects(() => pusher.pushDelta(delta3, proj3, { previousProjection: synced }));
+  // Dead `format_png` record must have been purged from ledger immediately after stale deletion!
+  assert.equal(ledger.getFormatRecord(mediaLink.id), undefined);
+
+  // Retry succeeds cleanly and attaches `format_pdf`!
+  const repRetry = await pusher.pushDelta(delta3, proj3, { previousProjection: synced });
+  assert.equal(repRetry.warnings.length, 0);
+  assert.equal(ledger.getFormatRecord(mediaLink.id)?.formatIdtf, 'format_pdf');
+});

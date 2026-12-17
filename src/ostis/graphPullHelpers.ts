@@ -23,6 +23,7 @@ import type {
 } from './auxAddrLedger.ts';
 import { decodeWireLinkContent } from './contentCodec.ts';
 import { foldInternalAuxiliaryTriples } from './graphPullFolding.ts';
+import { isSafeRecordKey } from './graphPullHydration.ts';
 import type { ScLinkContentValue, ScRpcCallOptions, ScTemplateMatch } from './types.ts';
 
 /** Single knowledge-base search hit returned by `GraphPuller.searchByText`. */
@@ -187,7 +188,8 @@ export function assemblePulledProjection(
   const contourAddrs = new Set<ScAddr>();
   for (const addr of survivingAddrs) {
     const el = rawElements.get(addr)!;
-    if (!el.scType.isStructure()) continue;
+    // Only constant `sc_node_structure` acts as a semantic contour (preserve `VarNodeStructure` bitmask as a node!).
+    if (!el.scType.isStructure() || !el.scType.isConst()) continue;
     const hasChildren = (contourChildCounts.get(addr) ?? 0) > 0;
     if (hasChildren || (options.includeRootAsContour === true && addr === options.rootAddr)) {
       contourAddrs.add(addr);
@@ -260,7 +262,7 @@ export function assemblePulledProjection(
 
     const mainIdtfs: Record<string, string> = {};
     for (const [lang, entry] of el.mainIdtfs) {
-      if (isValidSystemIdtf(lang) && entry.text.length > 0) mainIdtfs[lang] = entry.text;
+      if (isValidSystemIdtf(lang) && isSafeRecordKey(lang) && entry.text.length > 0) mainIdtfs[lang] = entry.text;
     }
 
     const validMemberContours = [...el.memberOfContours.keys()]

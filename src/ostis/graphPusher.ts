@@ -22,21 +22,19 @@ import {
 import type { ScType } from '../core/scType.ts';
 import type { AuxAddrLedger } from './auxAddrLedger.ts';
 import { encodeScgContentForWire } from './contentCodec.ts';
-import { makeAfaTemplate } from './graphPullHydration.ts';
-import {
-  collectRequiredPushKeynodes,
-  commitStagedPushLedger,
-  planElementAuxSync,
-  type PendingLedgerState,
-} from './graphPushAuxPlanner.ts';
+import { makeAfaTemplate, mapWithConcurrency } from './graphPullHydration.ts';
+import { collectRequiredPushKeynodes, planElementAuxSync } from './graphPushAuxPlanner.ts';
 import {
   collectRecreateClosure,
+  commitRemovedAuxFromLedger,
+  commitStagedPushLedger,
   computeDesiredContourMemberships,
   isLinkProjection,
   normalizePushScType,
   orderCreationsTopologically,
   ScCreateBatchBuilder,
   type GraphPushOptions,
+  type PendingLedgerState,
   type PushMutationCallback,
   type ScGraphPushPort,
 } from './graphPushHelpers.ts';
@@ -174,20 +172,22 @@ export class GraphPusher {
       }
     }
 
-    for (const { el, addr } of pairsNeedingAfaCheck) {
-      const desiredBeginAddr = el.beginId !== undefined ? liveAddrById.get(el.beginId) : undefined;
-      const desiredEndAddr = el.endId !== undefined ? liveAddrById.get(el.endId) : undefined;
-      if (desiredBeginAddr === undefined || desiredEndAddr === undefined) {
-        seedRecreateIds.add(el.id);
-        continue;
-      }
-      const matches = await this.client.searchByTemplate(makeAfaTemplate(addr), undefined, options);
-      const match = matches[0];
-      const srcIdx = match?.aliases['_src'] ?? 0;
-      const trgIdx = match?.aliases['_trg'] ?? 2;
-      if (match === undefined || match.addrs[srcIdx] !== desiredBeginAddr || match.addrs[trgIdx] !== desiredEndAddr) {
-        seedRecreateIds.add(el.id);
-      }
+    if (pairsNeedingAfaCheck.length > 0) {
+      await mapWithConcurrency(pairsNeedingAfaCheck, 16, async ({ el, addr }) => {
+        const desiredBeginAddr = el.beginId !== undefined ? liveAddrById.get(el.beginId) : undefined;
+        const desiredEndAddr = el.endId !== undefined ? liveAddrById.get(el.endId) : undefined;
+        if (desiredBeginAddr === undefined || desiredEndAddr === undefined) {
+          seedRecreateIds.add(el.id);
+          return;
+        }
+        const matches = await this.client.searchByTemplate(makeAfaTemplate(addr), undefined, options);
+        const match = matches[0];
+        const srcIdx = match?.aliases['_src'] ?? 0;
+        const trgIdx = match?.aliases['_trg'] ?? 2;
+        if (match === undefined || match.addrs[srcIdx] !== desiredBeginAddr || match.addrs[trgIdx] !== desiredEndAddr) {
+          seedRecreateIds.add(el.id);
+        }
+      });
     }
 
     const recreateIds = collectRecreateClosure(seedRecreateIds, projection.elements, deletedIdSet);
@@ -220,6 +220,19 @@ export class GraphPusher {
     for (const [contourId, members] of desiredMemberships.membersByContour) {
       if (elementsToProcess.has(contourId)) {
         for (const m of members) elementsToProcess.add(m);
+      }
+    }
+    // Reconcile contour memberships for surviving endpoints of deleted or moved pairs.
+    if (options?.previousProjection !== undefined) {
+      for (const id of [...deletedIdSet, ...touchedIds]) {
+        const prev = options.previousProjection.elements.get(id);
+        if (prev?.kind !== 'pair') continue;
+        if (prev.beginId !== undefined && !deletedIdSet.has(prev.beginId) && projection.elements.has(prev.beginId)) {
+          elementsToProcess.add(prev.beginId);
+        }
+        if (prev.endId !== undefined && !deletedIdSet.has(prev.endId) && projection.elements.has(prev.endId)) {
+          elementsToProcess.add(prev.endId);
+        }
       }
     }
 
@@ -288,6 +301,7 @@ export class GraphPusher {
       workspaceAddr,
       resolvedKeynodes,
       liveAddrById,
+      previousProjection: options?.previousProjection,
       newElementIds,
       reusedSystemIdtfIds,
       recreateIds,
@@ -313,6 +327,7 @@ export class GraphPusher {
         const staleList = [...staleAuxToDelete];
         await this.client.deleteElements(staleList, options);
         this.ledger.markErased(staleList);
+        commitRemovedAuxFromLedger(this.ledger, pending);
         options?.mutationHook?.onDeletedAddrs?.(staleList);
       }
 

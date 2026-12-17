@@ -15,6 +15,7 @@ import type {
   SemanticElementProjection,
 } from '../core/ostisBoundary.ts';
 import { CONTOUR_SC_TYPE, isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from '../core/types.ts';
+import type { AuxAddrLedger } from './auxAddrLedger.ts';
 import type {
   ScConnectorEndpointRef,
   ScConstructionItem,
@@ -310,5 +311,110 @@ export class ScCreateBatchBuilder {
   /** Resolves a `ScConnectorEndpointRef` to its concrete `ScAddr` after `create_elements` returns. */
   static resolveRefToAddr(ref: ScConnectorEndpointRef, createdAddrs: readonly ScAddr[]): ScAddr {
     return ref.type === 'addr' ? ref.value : (createdAddrs[ref.value] ?? 0);
+  }
+}
+
+/** Staged ledger mutations committed only after the corresponding `GraphPusher` RPCs succeed. */
+export interface PendingLedgerState {
+  readonly bindings: StagedBatchBinding[];
+  readonly updatedMainIdtfs: Array<{ readonly elementId: string; readonly lang: string; readonly text: string }>;
+  readonly removedContourArcs: Array<{ readonly contourId: string; readonly memberId: string }>;
+  readonly removedWorkspaceArcs: Array<{ readonly workspaceIdtf: string; readonly memberId: string }>;
+  readonly removedMainIdtfs: Array<{ readonly elementId: string; readonly lang: string }>;
+  readonly removedSystemIdtfs: string[];
+  readonly removedFormats: string[];
+}
+
+/** Commits auxiliary deletions immediately after `deleteElements(staleAux)` succeeds on server. */
+export function commitRemovedAuxFromLedger(ledger: AuxAddrLedger, pending: PendingLedgerState): void {
+  for (const { contourId, memberId } of pending.removedContourArcs) {
+    ledger.deleteContourMembershipArc(contourId, memberId);
+  }
+  for (const { workspaceIdtf, memberId } of pending.removedWorkspaceArcs) {
+    ledger.deleteWorkspaceMembershipArc(workspaceIdtf, memberId);
+  }
+  for (const { elementId, lang } of pending.removedMainIdtfs) {
+    ledger.deleteMainIdtfRecord(elementId, lang);
+  }
+  for (const elementId of pending.removedSystemIdtfs) {
+    ledger.deleteSystemIdtfRecord(elementId);
+  }
+  for (const elementId of pending.removedFormats) {
+    ledger.deleteFormatRecord(elementId);
+  }
+}
+
+/** Commits freshly created bindings and in-place `mainIdtf` text updates into `ledger`. */
+export function commitStagedPushLedger(
+  ledger: AuxAddrLedger,
+  pending: PendingLedgerState,
+  createdAddrs: readonly ScAddr[],
+  assignedAddrs: Map<string, ScAddr>,
+): void {
+  commitRemovedAuxFromLedger(ledger, pending);
+  for (const { elementId, lang, text } of pending.updatedMainIdtfs) {
+    const prev = ledger.getMainIdtfRecord(elementId, lang);
+    if (prev !== undefined) ledger.setMainIdtfRecord(elementId, lang, { ...prev, text });
+  }
+
+  for (const binding of pending.bindings) {
+    if (binding.kind === 'element') {
+      const addr = createdAddrs[binding.refIndex] ?? 0;
+      if (addr > 0) assignedAddrs.set(binding.elementId, addr);
+      continue;
+    }
+    if (binding.kind === 'contourArc') {
+      const arcAddr = createdAddrs[binding.arcRef] ?? 0;
+      const contourAddr = ScCreateBatchBuilder.resolveRefToAddr(binding.contourRef, createdAddrs);
+      const memberAddr = ScCreateBatchBuilder.resolveRefToAddr(binding.memberRef, createdAddrs);
+      if (arcAddr > 0 && contourAddr > 0 && memberAddr > 0) {
+        ledger.setContourMembershipArc(binding.contourId, binding.memberId, { arcAddr, contourAddr, memberAddr });
+      }
+      continue;
+    }
+    if (binding.kind === 'workspaceArc') {
+      const arcAddr = createdAddrs[binding.arcRef] ?? 0;
+      const memberAddr = ScCreateBatchBuilder.resolveRefToAddr(binding.memberRef, createdAddrs);
+      if (arcAddr > 0 && memberAddr > 0) {
+        ledger.setWorkspaceMembershipArc(binding.workspaceIdtf, binding.memberId, {
+          arcAddr,
+          contourAddr: binding.workspaceAddr,
+          memberAddr,
+        });
+      }
+      continue;
+    }
+    if (binding.kind === 'mainIdtf') {
+      const linkAddr = createdAddrs[binding.linkRef] ?? 0;
+      const commonArcAddr = createdAddrs[binding.commonArcRef] ?? 0;
+      const nrelArcAddr = createdAddrs[binding.nrelArcRef] ?? 0;
+      const langArcAddr = createdAddrs[binding.langArcRef] ?? 0;
+      if (linkAddr > 0 && commonArcAddr > 0 && nrelArcAddr > 0) {
+        ledger.setMainIdtfRecord(binding.elementId, binding.lang, {
+          linkAddr,
+          commonArcAddr,
+          nrelArcAddr,
+          langArcAddr,
+          text: binding.text,
+        });
+      }
+      continue;
+    }
+    if (binding.kind === 'systemIdtf') {
+      const linkAddr = createdAddrs[binding.linkRef] ?? 0;
+      const commonArcAddr = createdAddrs[binding.commonArcRef] ?? 0;
+      const nrelArcAddr = createdAddrs[binding.nrelArcRef] ?? 0;
+      if (linkAddr > 0 && commonArcAddr > 0 && nrelArcAddr > 0) {
+        ledger.setSystemIdtfRecord(binding.elementId, { idtf: binding.idtf, linkAddr, commonArcAddr, nrelArcAddr });
+      }
+      continue;
+    }
+    if (binding.kind === 'format') {
+      const commonArcAddr = createdAddrs[binding.commonArcRef] ?? 0;
+      const nrelArcAddr = createdAddrs[binding.nrelArcRef] ?? 0;
+      if (commonArcAddr > 0 && nrelArcAddr > 0) {
+        ledger.setFormatRecord(binding.elementId, { formatIdtf: binding.formatIdtf, commonArcAddr, nrelArcAddr });
+      }
+    }
   }
 }
