@@ -1,0 +1,359 @@
+/*
+ * Pure projection assembly helpers for `GraphPuller`:
+ * resolves cycle-safe contour hierarchies (`parentId` + `memberContourIds`), filters dangling
+ * connectors, populates `AuxAddrLedger`, and produces `SemanticDocumentProjection` + `ScMemoryDelta`.
+ * Pure ES2023 without DOM, Node, or external dependencies.
+ */
+
+import { NO_PARENT } from '../core/document.ts';
+import { isValidSystemIdtf } from '../core/model.ts';
+import type {
+  ScAddr,
+  ScMemoryDelta,
+  SemanticDocumentProjection,
+  SemanticElementProjection,
+} from '../core/ostisBoundary.ts';
+import { CONTOUR_SC_TYPE, type ScType } from '../core/types.ts';
+import type {
+  AuxAddrLedger,
+  FormatAuxRecord,
+  MainIdtfAuxRecord,
+  MembershipArcRecord,
+  SystemIdtfAuxRecord,
+} from './auxAddrLedger.ts';
+import { decodeWireLinkContent } from './contentCodec.ts';
+import { foldInternalAuxiliaryTriples } from './graphPullFolding.ts';
+import type { ScLinkContentValue, ScRpcCallOptions, ScTemplateMatch } from './types.ts';
+
+/** Single knowledge-base search hit returned by `GraphPuller.searchByText`. */
+export interface KbSearchHit {
+  readonly addr: ScAddr;
+  readonly scType: number;
+  readonly systemIdtf: string;
+  readonly mainIdtfs: Readonly<Record<string, string>>;
+  readonly matchSource: 'system_idtf' | 'main_idtf' | 'both';
+}
+
+/** Options for `GraphPuller.searchByText`. */
+export interface KbSearchOptions extends ScRpcCallOptions {
+  /** Maximum number of search hits returned (default `25`). */
+  readonly limit?: number;
+  /** Languages hydrated for result labels (default `['lang_ru', 'lang_en']`). */
+  readonly languages?: readonly string[];
+}
+
+/** Options controlling structure, neighborhood, address-batch, and template pulls. */
+export interface PullOptions extends ScRpcCallOptions {
+  /** Maximum connectors pulled in neighborhood/template modes (default `100`). */
+  readonly maxEdges?: number;
+  /** Recursively pull nested `sc_node_structure` contours inside a pulled structure (default `true`). */
+  readonly includeNestedContours?: boolean;
+  /** Maximum nested contour depth (default `3`). */
+  readonly maxDepth?: number;
+  /** Languages hydrated for `nrel_main_idtf` (default `['lang_ru', 'lang_en']`). */
+  readonly languages?: readonly string[];
+  /** Fold clean `X => nrel_main_idtf: [Text] (* <- lang_*;; *)` subgraphs into `mainIdtfs` (default `true`). */
+  readonly foldMainIdtf?: boolean;
+  /** Keep the pulled root structure itself as a contour container on canvas (default `false`). */
+  readonly includeRootAsContour?: boolean;
+  /** Optional `workspaceIdtf` to record root membership arcs in `ledger`. */
+  readonly workspaceIdtf?: string;
+  /** Optional `ScAddr -> localId` index so already-loaded elements keep their local IDs. */
+  readonly existingIdByAddr?: ReadonlyMap<ScAddr, string>;
+  /** Optional `AuxAddrLedger` populated with observed auxiliary addresses. */
+  readonly ledger?: AuxAddrLedger;
+}
+
+/** Result returned by `GraphPuller` pull and hydration methods. */
+export interface PullResult {
+  readonly projection: SemanticDocumentProjection;
+  readonly delta: ScMemoryDelta;
+  readonly rootAddr: ScAddr;
+  readonly truncated: boolean;
+  readonly totalEdgeCount?: number;
+  readonly warnings: readonly string[];
+}
+
+/** Result returned by `GraphPuller.searchByTemplate` combining raw matches and hydrated graph. */
+export interface TemplatePullResult extends PullResult {
+  readonly matches: readonly ScTemplateMatch[];
+}
+
+/** Raw hydrated `sc-memory` element collected by `GraphPuller` before folding and projection. */
+export interface RawPulledElement {
+  readonly addr: ScAddr;
+  readonly scType: ScType;
+  srcAddr?: ScAddr;
+  trgAddr?: ScAddr;
+  linkContent?: ScLinkContentValue;
+  systemIdtf?: string;
+  systemIdtfRecord?: SystemIdtfAuxRecord;
+  readonly mainIdtfs: Map<string, { readonly text: string; readonly record?: MainIdtfAuxRecord }>;
+  formatIdtf?: string;
+  formatRecord?: FormatAuxRecord;
+  /** Contours (`sc_node_structure`) directly containing this element via `contour -> element`. */
+  readonly memberOfContours: Map<ScAddr, ScAddr>;
+  /** Direct membership arc from the pulled root workspace/structure, when applicable. */
+  rootMembershipArcAddr?: ScAddr;
+  isRootMember: boolean;
+}
+
+/** Well-known service keynode addresses resolved read-only during a pull operation. */
+export interface PullServiceKeynodes {
+  readonly nrelMainIdtfAddr: ScAddr;
+  readonly nrelSystemIdtfAddr: ScAddr;
+  readonly nrelFormatAddr: ScAddr;
+  readonly langIdtfByAddr: ReadonlyMap<ScAddr, string>;
+  readonly formatIdtfByAddr: ReadonlyMap<ScAddr, string>;
+}
+
+/** Options controlling pure assembly of raw pulled elements into a `SemanticDocumentProjection`. */
+export interface AssemblePullOptions {
+  readonly rootAddr: ScAddr;
+  readonly workspaceIdtf?: string;
+  readonly includeRootAsContour?: boolean;
+  readonly foldMainIdtf?: boolean;
+  readonly existingIdByAddr?: ReadonlyMap<ScAddr, string>;
+  readonly ledger?: AuxAddrLedger;
+}
+
+/** Pure output of `assemblePulledProjection`. */
+export interface AssembledPullProjection {
+  readonly projection: SemanticDocumentProjection;
+  readonly delta: ScMemoryDelta;
+  readonly warnings: readonly string[];
+}
+
+function assignStableElementIds(
+  survivingAddrs: readonly ScAddr[],
+  existingIdByAddr: ReadonlyMap<ScAddr, string> | undefined,
+): Map<ScAddr, string> {
+  const idByAddr = new Map<ScAddr, string>();
+  const usedIds = new Set<string>([NO_PARENT]);
+
+  if (existingIdByAddr !== undefined) {
+    for (const addr of survivingAddrs) {
+      const existing = existingIdByAddr.get(addr);
+      if (existing !== undefined && existing.length > 0 && !usedIds.has(existing)) {
+        idByAddr.set(addr, existing);
+        usedIds.add(existing);
+      }
+    }
+  }
+
+  for (const addr of survivingAddrs) {
+    if (idByAddr.has(addr)) continue;
+    let candidate = `sc_${addr}`;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `sc_${addr}_${suffix++}`;
+    }
+    idByAddr.set(addr, candidate);
+    usedIds.add(candidate);
+  }
+
+  return idByAddr;
+}
+
+/**
+ * Purely converts hydrated raw `sc-memory` elements into a clean `SemanticDocumentProjection`,
+ * corresponding `ScMemoryDelta`, warnings, and optional `AuxAddrLedger` registrations.
+ */
+export function assemblePulledProjection(
+  rawElements: Map<ScAddr, RawPulledElement>,
+  service: PullServiceKeynodes,
+  options: AssemblePullOptions,
+): AssembledPullProjection {
+  const warnings: string[] = [];
+  const foldMainIdtf = options.foldMainIdtf !== false;
+  const foldedAddrs = foldInternalAuxiliaryTriples(rawElements, service, options.rootAddr, foldMainIdtf);
+
+  const survivingAddrs: ScAddr[] = [];
+  for (const addr of rawElements.keys()) {
+    if (!foldedAddrs.has(addr)) survivingAddrs.push(addr);
+  }
+  survivingAddrs.sort((a, b) => a - b);
+
+  // Classify surviving `ConstNodeStructure` elements with >= 1 surviving member (or requested root) as contours.
+  const contourChildCounts = new Map<ScAddr, number>();
+  for (const addr of survivingAddrs) {
+    const el = rawElements.get(addr)!;
+    for (const contourAddr of el.memberOfContours.keys()) {
+      if (foldedAddrs.has(contourAddr) || !rawElements.has(contourAddr)) continue;
+      contourChildCounts.set(contourAddr, (contourChildCounts.get(contourAddr) ?? 0) + 1);
+    }
+  }
+
+  const contourAddrs = new Set<ScAddr>();
+  for (const addr of survivingAddrs) {
+    const el = rawElements.get(addr)!;
+    if (!el.scType.isStructure()) continue;
+    const hasChildren = (contourChildCounts.get(addr) ?? 0) > 0;
+    if (hasChildren || (options.includeRootAsContour === true && addr === options.rootAddr)) {
+      contourAddrs.add(addr);
+    }
+  }
+
+  // Drop connectors with unresolved endpoints (iterated to fixed point for pair-on-pair chains).
+  const keptSet = new Set<ScAddr>(survivingAddrs);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const addr of [...keptSet]) {
+      const el = rawElements.get(addr)!;
+      if (!el.scType.isConnector()) continue;
+      if (
+        el.srcAddr === undefined ||
+        el.trgAddr === undefined ||
+        !keptSet.has(el.srcAddr) ||
+        !keptSet.has(el.trgAddr)
+      ) {
+        keptSet.delete(addr);
+        warnings.push(`Dropped pulled connector addr ${addr} with unresolved endpoint`);
+        changed = true;
+      }
+    }
+  }
+
+  const finalAddrs = survivingAddrs.filter((addr) => keptSet.has(addr));
+  const idByAddr = assignStableElementIds(finalAddrs, options.existingIdByAddr);
+
+  // Cycle-safe contour parent assignment.
+  const contourParentAddr = new Map<ScAddr, ScAddr | undefined>();
+  for (const cAddr of contourAddrs) {
+    if (!keptSet.has(cAddr)) continue;
+    const el = rawElements.get(cAddr)!;
+    if (el.isRootMember && !options.includeRootAsContour) {
+      contourParentAddr.set(cAddr, undefined);
+      continue;
+    }
+    const candidates = [...el.memberOfContours.keys()]
+      .filter((p) => p !== cAddr && contourAddrs.has(p) && keptSet.has(p))
+      .sort((a, b) => a - b);
+    contourParentAddr.set(cAddr, candidates[0]);
+  }
+
+  for (const cAddr of contourAddrs) {
+    if (!keptSet.has(cAddr)) continue;
+    const seen = new Set<ScAddr>([cAddr]);
+    let cur = contourParentAddr.get(cAddr);
+    while (cur !== undefined) {
+      if (seen.has(cur)) {
+        contourParentAddr.set(cAddr, undefined);
+        warnings.push(`Broke cyclic contour membership involving addr ${cAddr}`);
+        break;
+      }
+      seen.add(cur);
+      cur = contourParentAddr.get(cur);
+    }
+  }
+
+  const elements = new Map<string, SemanticElementProjection>();
+  const canonicalIdByElementId = new Map<string, string>();
+  const created: SemanticElementProjection[] = [];
+  const updated: SemanticElementProjection[] = [];
+
+  for (const addr of finalAddrs) {
+    const el = rawElements.get(addr)!;
+    const id = idByAddr.get(addr)!;
+    canonicalIdByElementId.set(id, id);
+
+    const mainIdtfs: Record<string, string> = {};
+    for (const [lang, entry] of el.mainIdtfs) {
+      if (isValidSystemIdtf(lang) && entry.text.length > 0) mainIdtfs[lang] = entry.text;
+    }
+
+    const validMemberContours = [...el.memberOfContours.keys()]
+      .filter((cAddr) => cAddr !== addr && contourAddrs.has(cAddr) && keptSet.has(cAddr))
+      .sort((a, b) => a - b);
+    const memberContourIds = validMemberContours.map((cAddr) => idByAddr.get(cAddr)!);
+
+    let parentId = NO_PARENT;
+    if (contourAddrs.has(addr)) {
+      const pAddr = contourParentAddr.get(addr);
+      parentId = pAddr !== undefined ? (idByAddr.get(pAddr) ?? NO_PARENT) : NO_PARENT;
+    } else if (!el.isRootMember || options.includeRootAsContour) {
+      parentId = memberContourIds[0] ?? NO_PARENT;
+    }
+
+    let proj: SemanticElementProjection;
+    if (contourAddrs.has(addr)) {
+      proj = {
+        id,
+        kind: 'contour',
+        scType: CONTOUR_SC_TYPE,
+        systemIdtf: el.systemIdtf ?? '',
+        mainIdtfs,
+        parentId,
+        scAddr: addr,
+      };
+    } else if (el.scType.isConnector()) {
+      proj = {
+        id,
+        kind: 'pair',
+        scType: el.scType.value,
+        systemIdtf: el.systemIdtf ?? '',
+        mainIdtfs,
+        parentId,
+        scAddr: addr,
+        beginId: idByAddr.get(el.srcAddr!)!,
+        endId: idByAddr.get(el.trgAddr!)!,
+      };
+    } else {
+      const content = el.scType.isLink()
+        ? decodeWireLinkContent(el.linkContent, el.formatIdtf)
+        : { kind: 'empty' as const, mimeType: '', fileName: '', visible: false, data: '' };
+      proj = {
+        id,
+        kind: 'node',
+        scType: el.scType.value,
+        systemIdtf: el.systemIdtf ?? '',
+        mainIdtfs,
+        parentId,
+        ...(memberContourIds.length > 0 ? { memberContourIds } : {}),
+        scAddr: addr,
+        content,
+      };
+    }
+
+    elements.set(id, proj);
+    if (options.existingIdByAddr?.has(addr)) updated.push(proj);
+    else created.push(proj);
+
+    const ledger = options.ledger;
+    if (ledger !== undefined) {
+      for (const [lang, entry] of el.mainIdtfs) {
+        if (entry.record !== undefined) ledger.setMainIdtfRecord(id, lang, entry.record);
+      }
+      if (el.systemIdtfRecord !== undefined) ledger.setSystemIdtfRecord(id, el.systemIdtfRecord);
+      if (el.formatRecord !== undefined) ledger.setFormatRecord(id, el.formatRecord);
+      for (const cAddr of validMemberContours) {
+        const arcAddr = el.memberOfContours.get(cAddr);
+        const contourId = idByAddr.get(cAddr);
+        if (arcAddr !== undefined && arcAddr > 0 && contourId !== undefined) {
+          const rec: MembershipArcRecord = { arcAddr, contourAddr: cAddr, memberAddr: addr };
+          ledger.setContourMembershipArc(contourId, id, rec);
+        }
+      }
+      if (
+        options.workspaceIdtf !== undefined &&
+        options.workspaceIdtf.length > 0 &&
+        el.rootMembershipArcAddr !== undefined &&
+        el.rootMembershipArcAddr > 0 &&
+        options.rootAddr > 0
+      ) {
+        ledger.setWorkspaceMembershipArc(options.workspaceIdtf, id, {
+          arcAddr: el.rootMembershipArcAddr,
+          contourAddr: options.rootAddr,
+          memberAddr: addr,
+        });
+      }
+    }
+  }
+
+  return {
+    projection: { elements, canonicalIdByElementId, busOwnerByBusId: new Map() },
+    delta: { created, updated, deletedIds: [] },
+    warnings,
+  };
+}

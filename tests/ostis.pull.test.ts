@@ -1,0 +1,458 @@
+/*
+ * Comprehensive Phase 2.2 unit & integration tests for `AuxAddrLedger`, `contentCodec`,
+ * and `GraphPuller` over the faithful `MockScMemory` simulator (`UpConstType()` trap enabled).
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { NO_PARENT } from '../src/core/document.ts';
+import { ScType } from '../src/core/scType.ts';
+import { AuxAddrLedger } from '../src/ostis/auxAddrLedger.ts';
+import {
+  decodeWireLinkContent,
+  encodeScgContentForWire,
+  resolveFormatIdtfForContent,
+} from '../src/ostis/contentCodec.ts';
+import { GraphPuller } from '../src/ostis/graphPuller.ts';
+import { KeynodeCache } from '../src/ostis/keynodeCache.ts';
+import { ScServerError } from '../src/ostis/types.ts';
+import { MockScMemory } from './helpers/mockScMemory.ts';
+
+/* ----------------------------------------------------- AuxAddrLedger */
+
+test('AuxAddrLedger: tracks contour/workspace arcs, mainIdtf, systemIdtf, format, ref-counted isAuxAddr, and tombstones', () => {
+  const ledger = new AuxAddrLedger();
+
+  // IDs containing `:` must NOT collide thanks to `\0` composite key delimiter!
+  ledger.setContourMembershipArc('c:1', 'm', { arcAddr: 10, contourAddr: 100, memberAddr: 200 });
+  ledger.setContourMembershipArc('c', '1:m', { arcAddr: 11, contourAddr: 101, memberAddr: 201 });
+  assert.equal(ledger.getContourMembershipArc('c:1', 'm')?.arcAddr, 10);
+  assert.equal(ledger.getContourMembershipArc('c', '1:m')?.arcAddr, 11);
+  assert.equal(ledger.isAuxAddr(10), true);
+  assert.equal(ledger.isAuxAddr(11), true);
+
+  // Overwriting a record cleanly decrements old auxAddr count
+  ledger.setContourMembershipArc('c:1', 'm', { arcAddr: 12, contourAddr: 100, memberAddr: 200 });
+  assert.equal(ledger.isAuxAddr(10), false);
+  assert.equal(ledger.isAuxAddr(12), true);
+
+  ledger.setWorkspaceMembershipArc('ostis_studio_workspace', 'm', { arcAddr: 20, contourAddr: 50, memberAddr: 200 });
+  ledger.setMainIdtfRecord('m', 'lang_ru', {
+    linkAddr: 30,
+    commonArcAddr: 31,
+    nrelArcAddr: 32,
+    langArcAddr: 33,
+    text: 'Привет',
+  });
+  ledger.setSystemIdtfRecord('m', { idtf: 'my_node', linkAddr: 40, commonArcAddr: 41, nrelArcAddr: 42 });
+  ledger.setFormatRecord('m', { formatIdtf: 'format_png', commonArcAddr: 51, nrelArcAddr: 52 });
+
+  assert.equal(ledger.getMainIdtfRecordsForElement('m').size, 1);
+  assert.equal(ledger.getContourMembershipsForMember('m').size, 1);
+  assert.equal(ledger.getContourMembershipsForContour('c:1').size, 1);
+  assert.equal(ledger.getWorkspaceMembershipsForMember('m').size, 1);
+
+  const removed = ledger.removeElement('m').sort((a, b) => a - b);
+  assert.deepEqual(removed, [12, 20, 30, 31, 32, 33, 40, 41, 42, 51, 52]);
+  for (const addr of removed) assert.equal(ledger.isAuxAddr(addr), false);
+  assert.equal(ledger.getContourMembershipsForContour('c:1').size, 0);
+
+  // Tombstones ignore non-positive addrs
+  ledger.markErased([0, -5, 500, 501]);
+  assert.equal(ledger.isErased(0), false);
+  assert.equal(ledger.isErased(500), true);
+  assert.equal(ledger.isErased(undefined), false);
+  ledger.unmarkErased(500);
+  assert.equal(ledger.isErased(500), false);
+
+  const stats = ledger.getStats();
+  assert.equal(stats.contourMembershipArcs, 1);
+  assert.equal(stats.erasedAddrs, 1);
+
+  ledger.clear();
+  assert.deepEqual(ledger.getStats(), {
+    contourMembershipArcs: 0,
+    workspaceMembershipArcs: 0,
+    mainIdtfRecords: 0,
+    systemIdtfRecords: 0,
+    formatRecords: 0,
+    erasedAddrs: 0,
+  });
+  assert.equal(ledger.isAuxAddr(11), false);
+});
+
+/* ----------------------------------------------------- contentCodec */
+
+test('contentCodec: encodes/decodes int32, real floats, binary formats, URLs, and falls back on out-of-range ints', () => {
+  assert.deepEqual(
+    encodeScgContentForWire({ kind: 'int', mimeType: 'content/term', fileName: '', visible: true, data: '-42' }, 'n1'),
+    { wireType: 'int', wireValue: -42 },
+  );
+
+  const intOverflow = encodeScgContentForWire(
+    { kind: 'int', mimeType: 'content/term', fileName: '', visible: true, data: '99999999999' },
+    'n2',
+  );
+  assert.equal(intOverflow.wireType, 'string');
+  assert.equal(intOverflow.wireValue, '99999999999');
+  assert.ok(intOverflow.warning !== undefined);
+
+  assert.deepEqual(
+    encodeScgContentForWire({ kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: '5' }, 'n3'),
+    { wireType: 'float', wireValue: 5 },
+  );
+
+  const badReal = encodeScgContentForWire(
+    { kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: 'NaN' },
+    'n4',
+  );
+  assert.equal(badReal.wireType, 'string');
+  assert.ok(badReal.warning !== undefined);
+
+  const png = encodeScgContentForWire(
+    { kind: 'data', mimeType: 'image/png; charset=binary', fileName: 'a.png', visible: true, data: 'AQID' },
+    'n5',
+  );
+  assert.deepEqual(png, { wireType: 'binary', wireValue: 'AQID', formatIdtf: 'format_png' });
+
+  const url = encodeScgContentForWire(
+    { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net' },
+    'n6',
+  );
+  assert.deepEqual(url, { wireType: 'string', wireValue: 'https://ostis.net', formatIdtf: 'format_url' });
+
+  assert.equal(
+    resolveFormatIdtfForContent({ kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'hi' }),
+    undefined,
+  );
+  assert.equal(
+    resolveFormatIdtfForContent({ kind: 'string', mimeType: 'text/html', fileName: '', visible: true, data: '<b/>' }),
+    'format_html',
+  );
+
+  // sc-server@0.10.2 returns wire type 'string' for binary links; `format_png` restores `data` + `image/png`!
+  assert.deepEqual(decodeWireLinkContent({ type: 'string', value: 'AQID' }, 'format_png'), {
+    kind: 'data',
+    mimeType: 'image/png',
+    fileName: '',
+    visible: true,
+    data: 'AQID',
+  });
+  assert.deepEqual(decodeWireLinkContent({ type: 'string', value: 'https://ostis.net' }, 'format_url'), {
+    kind: 'url',
+    mimeType: 'text/uri-list',
+    fileName: '',
+    visible: true,
+    data: 'https://ostis.net',
+  });
+  assert.deepEqual(decodeWireLinkContent({ type: 'float', value: 5 }), {
+    kind: 'real',
+    mimeType: 'content/term',
+    fileName: '',
+    visible: true,
+    data: '5',
+  });
+});
+
+/* ----------------------------------------------------- GraphPuller: Structure with Const + Var + Contours */
+
+test('GraphPuller.pullStructure: pulls Const + Var elements (_x, _->, _~>), nested contours, clones, links, and populates ledger', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const ledger = new AuxAddrLedger();
+  const puller = new GraphPuller(mem, keynodes);
+
+  const ws = mem.seedKeynode('ostis_studio_workspace', ScType.ConstNodeStructure);
+  const clsSys = mem.seedKeynode('concept_ostis_system', ScType.ConstNodeClass);
+  const clsKb = mem.seedKeynode('concept_knowledge_base', ScType.ConstNodeClass);
+  mem.seedMainIdtf(clsSys, 'lang_ru', 'OSTIS-система');
+  mem.seedMainIdtf(clsSys, 'lang_en', 'OSTIS system');
+  mem.seedMainIdtf(clsKb, 'lang_ru', 'База знаний');
+
+  // Variable node & variable connectors (MUST survive `UpConstType()` in MockScMemory!)
+  const varX = mem.seedKeynode('_x', ScType.VarNode);
+  const varArc = mem.seedEdge(ScType.VarPermPosArc, clsSys, varX);
+  const actualTempArc = mem.seedEdge(ScType.ConstActualTempPosArc, clsSys, clsKb);
+  const fuzzyArc = mem.seedEdge(ScType.ConstFuzArc, clsKb, varX);
+
+  // Pair-on-pair attribute: `nrel_inclusion -> (clsSys => clsKb)`
+  const nrelInc = mem.seedKeynode('nrel_inclusion', ScType.ConstNodeNonRole);
+  const commonArc = mem.seedEdge(ScType.ConstCommonArc, clsSys, clsKb);
+  const attrArc = mem.seedEdge(ScType.ConstPermPosArc, nrelInc, commonArc);
+
+  // Binary PNG link with `nrel_format: format_png` and integer link
+  const nrelFormat = mem.seedKeynode('nrel_format', ScType.ConstNodeNonRole);
+  const fmtPng = mem.seedKeynode('format_png', ScType.ConstNodeClass);
+  const pngLink = mem.seedLink(ScType.ConstNodeLink, 'iVBORw0KGgo=', 'binary');
+  const fmtCommon = mem.seedEdge(ScType.ConstCommonArc, pngLink, fmtPng);
+  mem.seedEdge(ScType.ConstPermPosArc, nrelFormat, fmtCommon);
+  const intLink = mem.seedLink(ScType.ConstNodeLink, 2025, 'int');
+
+  // Nested contour `c1` containing `varX`, `varArc`, AND shared root node `clsSys` (`memberContourIds`)
+  const c1 = mem.seedKeynode('sub_pattern', ScType.ConstNodeStructure);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, varX);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, clsSys);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, varArc);
+
+  // Attach top-level elements into `ostis_studio_workspace`
+  for (const addr of [clsSys, clsKb, actualTempArc, fuzzyArc, nrelInc, commonArc, attrArc, pngLink, intLink, c1]) {
+    mem.seedEdge(ScType.ConstPermPosArc, ws, addr);
+  }
+
+  const res = await puller.pullStructure('ostis_studio_workspace', { ledger });
+  assert.equal(res.truncated, false);
+  assert.equal(res.rootAddr, ws);
+  assert.equal(res.warnings.length, 0);
+
+  const byAddr = new Map([...res.projection.elements.values()].map((e) => [e.scAddr!, e]));
+
+  // Verify variable node `_x` and variable arc `_->` were NOT skipped by `UpConstType()`!
+  const pulledVarX = byAddr.get(varX);
+  assert.ok(pulledVarX !== undefined, 'VarNode _x must be pulled');
+  assert.equal(pulledVarX.scType, ScType.VarNode.value);
+  assert.equal(pulledVarX.systemIdtf, '_x');
+
+  const pulledVarArc = byAddr.get(varArc);
+  assert.ok(pulledVarArc !== undefined, 'VarPermPosArc must be pulled');
+  assert.equal(pulledVarArc.kind, 'pair');
+  assert.equal(pulledVarArc.scType, ScType.VarPermPosArc.value);
+  assert.equal(pulledVarArc.beginId, byAddr.get(clsSys)!.id);
+  assert.equal(pulledVarArc.endId, pulledVarX.id);
+
+  // Verify `~>` and `%>` bitmasks and pair-on-pair endpoints
+  assert.equal(byAddr.get(actualTempArc)?.scType, ScType.ConstActualTempPosArc.value);
+  assert.equal(byAddr.get(fuzzyArc)?.scType, ScType.ConstFuzArc.value);
+  assert.equal(byAddr.get(attrArc)?.endId, byAddr.get(commonArc)!.id);
+
+  // Verify Cyrillic/English `mainIdtfs` and `nrel_format: format_png` decoding
+  const pulledSys = byAddr.get(clsSys)!;
+  assert.deepEqual(pulledSys.mainIdtfs, { lang_ru: 'OSTIS-система', lang_en: 'OSTIS system' });
+  assert.equal(pulledSys.parentId, NO_PARENT);
+  const pulledC1 = byAddr.get(c1)!;
+  assert.equal(pulledC1.kind, 'contour');
+  assert.deepEqual(pulledSys.memberContourIds, [pulledC1.id]);
+  assert.equal(pulledVarX.parentId, pulledC1.id);
+
+  const pulledPng = byAddr.get(pngLink)!;
+  assert.equal(pulledPng.content?.kind, 'data');
+  assert.equal(pulledPng.content?.mimeType, 'image/png');
+  assert.equal(pulledPng.content?.data, 'iVBORw0KGgo=');
+
+  const pulledInt = byAddr.get(intLink)!;
+  assert.equal(pulledInt.content?.kind, 'int');
+  assert.equal(pulledInt.content?.data, '2025');
+
+  // Ledger must be populated for future incremental Push!
+  assert.ok(ledger.getMainIdtfRecord(pulledSys.id, 'lang_ru') !== undefined);
+  assert.ok(ledger.getSystemIdtfRecord(pulledSys.id) !== undefined);
+  assert.ok(ledger.getFormatRecord(pulledPng.id) !== undefined);
+  assert.ok(ledger.getContourMembershipArc(pulledC1.id, pulledSys.id) !== undefined);
+  assert.ok(ledger.getWorkspaceMembershipArc('ostis_studio_workspace', pulledSys.id) !== undefined);
+
+  // Re-pulling with `existingIdByAddr` preserves local IDs and emits `updated` instead of `created`
+  const existingMap = new Map([[clsSys, 'local_sys_1']]);
+  const res2 = await puller.pullStructure(ws, { existingIdByAddr: existingMap });
+  assert.equal(res2.projection.elements.get('local_sys_1')?.scAddr, clsSys);
+  assert.equal(
+    res2.delta.updated.some((e) => e.id === 'local_sys_1'),
+    true,
+  );
+});
+
+/* ----------------------------------------------------- GraphPuller: Internal Folding & Cycles */
+
+test('GraphPuller: folds clean internal nrel_main_idtf, preserves referenced links, and breaks cyclic contours', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  const ws = mem.seedKeynode('ws_fold', ScType.ConstNodeStructure);
+  const nrelMain = mem.seedKeynode('nrel_main_idtf', ScType.ConstNodeNonRole);
+  const langRu = mem.seedKeynode('lang_ru', ScType.ConstNodeClass);
+  const nodeA = mem.seedKeynode('node_a', ScType.ConstNode);
+  const extraNode = mem.seedNode(ScType.ConstNode);
+
+  // Clean in-structure `nrel_main_idtf` (should fold & hide service nodes)
+  const clean = mem.seedMainIdtf(nodeA, 'lang_ru', 'Узел А');
+  // Referenced `nrel_main_idtf` link (has an extra edge `extraNode -> link`, MUST NOT fold!)
+  const nodeB = mem.seedKeynode('node_b', ScType.ConstNode);
+  const dirty = mem.seedMainIdtf(nodeB, 'lang_ru', 'Связанная ссылка');
+  const extraArc = mem.seedEdge(ScType.ConstPermPosArc, extraNode, dirty.linkAddr);
+
+  // Cyclic contours `c1 -> c2 -> c1`
+  const c1 = mem.seedKeynode('cyc_1', ScType.ConstNodeStructure);
+  const c2 = mem.seedKeynode('cyc_2', ScType.ConstNodeStructure);
+  mem.seedEdge(ScType.ConstPermPosArc, c1, c2);
+  mem.seedEdge(ScType.ConstPermPosArc, c2, c1);
+  const inner = mem.seedNode(ScType.ConstNode);
+  mem.seedEdge(ScType.ConstPermPosArc, c2, inner);
+
+  for (const addr of [
+    nodeA,
+    nodeB,
+    extraNode,
+    nrelMain,
+    langRu,
+    clean.linkAddr,
+    clean.commonArcAddr,
+    clean.nrelArcAddr,
+    clean.langArcAddr,
+    dirty.linkAddr,
+    dirty.commonArcAddr,
+    dirty.nrelArcAddr,
+    dirty.langArcAddr,
+    extraArc,
+    c1,
+  ]) {
+    mem.seedEdge(ScType.ConstPermPosArc, ws, addr);
+  }
+
+  const res = await puller.pullStructure(ws);
+  const addrsInProj = new Set([...res.projection.elements.values()].map((e) => e.scAddr!));
+
+  // Clean 4-tuple was folded away into `nodeA.mainIdtfs.lang_ru`
+  assert.equal(addrsInProj.has(clean.linkAddr), false);
+  assert.equal(addrsInProj.has(clean.commonArcAddr), false);
+  assert.equal(addrsInProj.has(clean.nrelArcAddr), false);
+  assert.equal(addrsInProj.has(clean.langArcAddr), false);
+  const pulledA = [...res.projection.elements.values()].find((e) => e.scAddr === nodeA)!;
+  assert.equal(pulledA.mainIdtfs['lang_ru'], 'Узел А');
+
+  // Dirty link with extra edge was preserved verbatim (not lost!)
+  assert.equal(addrsInProj.has(dirty.linkAddr), true);
+  assert.equal(addrsInProj.has(extraArc), true);
+
+  // Cyclic contours did not infinite-loop and were safely normalized
+  const pulledC1 = [...res.projection.elements.values()].find((e) => e.scAddr === c1)!;
+  const pulledC2 = [...res.projection.elements.values()].find((e) => e.scAddr === c2)!;
+  assert.equal(pulledC1.kind, 'contour');
+  assert.equal(pulledC2.kind, 'contour');
+  assert.notEqual(pulledC1.parentId, pulledC2.id); // at least one broken to NO_PARENT
+});
+
+/* ----------------------------------------------------- GraphPuller: Neighborhood & maxEdges */
+
+test('GraphPuller.pullNeighborhood: caps high-degree hub with maxEdges, deduplicates CommonEdge/self-loops, includes attrs & Var arcs', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  const hub = mem.seedKeynode('hub_node', ScType.ConstNodeClass);
+  const rrel1 = mem.seedKeynode('rrel_1', ScType.ConstNodeRole);
+
+  // 25 outgoing edges, 1 self-loop, 1 undirected CommonEdge, 1 VarPermPosArc with attribute `rrel_1`
+  const firstTarget = mem.seedNode(ScType.VarNode);
+  const varEdge = mem.seedEdge(ScType.VarPermPosArc, hub, firstTarget);
+  mem.seedEdge(ScType.ConstPermPosArc, rrel1, varEdge);
+
+  const other = mem.seedNode(ScType.ConstNode);
+  const commonEdge = mem.seedEdge(ScType.ConstCommonEdge, hub, other);
+  const selfLoop = mem.seedEdge(ScType.ConstPermPosArc, hub, hub);
+
+  for (let i = 0; i < 25; i++) {
+    const n = mem.seedNode(ScType.ConstNode);
+    mem.seedEdge(ScType.ConstPermPosArc, hub, n);
+  }
+
+  // Pull with strict maxEdges = 10 -> truncated warning, exact totalEdgeCount = 28 + nrel_system_identifier commonArc = 29
+  const res = await puller.pullNeighborhood('hub_node', { maxEdges: 10 });
+  assert.equal(res.truncated, true);
+  assert.ok((res.totalEdgeCount ?? 0) >= 28);
+  assert.ok(res.warnings.some((w) => w.includes('Truncated neighborhood')));
+
+  // Pull with generous maxEdges -> sees varEdge, rrel1 attribute, deduplicated commonEdge & selfLoop
+  const full = await puller.pullNeighborhood(hub, { maxEdges: 50 });
+  assert.equal(full.truncated, false);
+  const addrs = new Set([...full.projection.elements.values()].map((e) => e.scAddr!));
+  assert.equal(addrs.has(varEdge), true);
+  assert.equal(addrs.has(rrel1), true);
+  assert.equal(addrs.has(commonEdge), true);
+  assert.equal(addrs.has(selfLoop), true);
+});
+
+/* ----------------------------------------------------- GraphPuller: KB Text Search & Template Search */
+
+test('GraphPuller.searchByText: ranks exact system_idtf + Cyrillic main_idtf and degrades gracefully without search_by_substring', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  const sys = mem.seedKeynode('concept_ostis_system', ScType.ConstNodeClass);
+  mem.seedMainIdtf(sys, 'lang_ru', 'OSTIS-система');
+  mem.seedMainIdtf(sys, 'lang_en', 'OSTIS system');
+
+  const agent = mem.seedKeynode('concept_sc_agent', ScType.ConstNodeClass);
+  mem.seedMainIdtf(agent, 'lang_ru', 'sc-агент');
+
+  // 1. Substring Cyrillic search
+  const cyrHits = await puller.searchByText('система');
+  assert.equal(cyrHits.length, 1);
+  assert.equal(cyrHits[0]!.addr, sys);
+  assert.equal(cyrHits[0]!.matchSource, 'main_idtf');
+  assert.equal(cyrHits[0]!.systemIdtf, 'concept_ostis_system');
+  assert.equal(cyrHits[0]!.mainIdtfs['lang_ru'], 'OSTIS-система');
+
+  // 2. Substring matching both system_idtf and main_idtf (`ostis`)
+  const bothHits = await puller.searchByText('ostis');
+  assert.equal(bothHits[0]!.addr, sys);
+  assert.equal(bothHits[0]!.matchSource, 'both');
+
+  // 3. Exact system_idtf search when `search_by_substring` is disabled on server
+  mem.disableSubstringSearch = true;
+  const fallbackHits = await puller.searchByText('OSTIS-система');
+  assert.equal(fallbackHits.length, 1);
+  assert.equal(fallbackHits[0]!.addr, sys);
+
+  const exactIdtfHits = await puller.searchByText('concept_sc_agent');
+  assert.equal(exactIdtfHits[0]!.addr, agent);
+  assert.equal(exactIdtfHits[0]!.matchSource, 'system_idtf');
+
+  // Empty/whitespace query short-circuits
+  assert.deepEqual(await puller.searchByText('   '), []);
+});
+
+test('GraphPuller.searchByTemplate & hydrateAddrs: hydrates matches, handles unreadable links, and warns on ignored params', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  const a = mem.seedKeynode('cls_alpha', ScType.ConstNodeClass);
+  const b = mem.seedLink(ScType.ConstNodeLink, 'broken', 'string');
+  const arc = mem.seedEdge(ScType.ConstPermPosArc, a, b);
+  mem.unreadableLinkAddrs.add(b);
+
+  const res = await puller.searchByTemplate(
+    {
+      kind: 'triples',
+      triples: [
+        [
+          { type: 'addr', value: a },
+          { type: 'type', value: ScType.VarPermPosArc, alias: '_c' },
+          { type: 'type', value: ScType.Unknown, alias: '_x' },
+        ],
+      ],
+    },
+    { _x: b },
+  );
+
+  assert.equal(res.matches.length, 1);
+  assert.ok(res.warnings.some((w) => w.includes('ignores template params')));
+  assert.ok(res.warnings.some((w) => w.includes(`link addr ${b}`)));
+  assert.ok([...res.projection.elements.values()].some((e) => e.scAddr === arc));
+
+  // Empty hydrateAddrs short-circuits with zero RPCs
+  const prevCheck = mem.rpcCounts.checkElements;
+  const empty = await puller.hydrateAddrs([]);
+  assert.equal(empty.projection.elements.size, 0);
+  assert.equal(mem.rpcCounts.checkElements, prevCheck);
+
+  // Unknown system_idtf throws RPC_ERROR; invalid addr throws VALIDATION_ERROR
+  await assert.rejects(
+    () => puller.pullStructure('nonexistent_structure_xyz'),
+    (e: unknown) => e instanceof ScServerError && e.code === 'RPC_ERROR',
+  );
+  await assert.rejects(
+    () => puller.pullStructure(0),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+});

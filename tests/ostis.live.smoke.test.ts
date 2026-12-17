@@ -11,9 +11,14 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createBus, createContour, createDocument, createNode, createPair, NO_PARENT } from '../src/core/document.ts';
 import { topoSort } from '../src/core/graph.ts';
-import { projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
+import { computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { ScType } from '../src/core/scType.ts';
+import { DocumentSessionStore } from '../src/input/documentSessionStore.ts';
+import { AuxAddrLedger } from '../src/ostis/auxAddrLedger.ts';
+import { GraphPuller } from '../src/ostis/graphPuller.ts';
+import { GraphPusher } from '../src/ostis/graphPusher.ts';
 import { KeynodeCache, WELL_KNOWN_KEYNODE_TYPES } from '../src/ostis/keynodeCache.ts';
 import { ScProtocolClient } from '../src/ostis/protocolClient.ts';
 import {
@@ -691,6 +696,225 @@ test(
       assert.ok(searched.some((m) => m.addrs[m.aliases['_src']!] === targetAddr));
     } finally {
       if (toDelete.length > 0) await client.deleteElements(toDelete);
+      await transport.disconnect();
+    }
+  },
+);
+
+test(
+  'Live smoke (Phase 2.2): starter KB pull/search/neighborhood + full GraphPusher <-> GraphPuller round-trip, delta, recreate, and Ctrl+Z tombstone',
+  { skip: SKIP_REASON },
+  async () => {
+    const transport = createLiveTransport();
+    await transport.connect(LIVE_WS_URL);
+    const client = new ScProtocolClient(transport);
+    const keynodes = new KeynodeCache(client);
+    const pushLedger = new AuxAddrLedger();
+    const puller = new GraphPuller(client, keynodes);
+    const pusher = new GraphPusher(client, keynodes, pushLedger);
+
+    const stamp = Date.now();
+    const wsIdtf = `ostis_live_p22_ws_${stamp}`;
+    const createdAddrsToCleanup = new Set<number>();
+
+    try {
+      // 1. Pull starter KB `ostis_studio_workspace` + search Cyrillic & ASCII + bounded hub neighborhood
+      const starter = await puller.pullStructure('ostis_studio_workspace');
+      const starterIdtfs = new Set([...starter.projection.elements.values()].map((e) => e.systemIdtf));
+      assert.equal(starterIdtfs.has('concept_ostis_system'), true);
+      assert.equal(starterIdtfs.has('concept_knowledge_base'), true);
+      assert.equal(starterIdtfs.has('concept_sc_agent'), true);
+      const pulledSys = [...starter.projection.elements.values()].find((e) => e.systemIdtf === 'concept_ostis_system')!;
+      assert.equal(pulledSys.mainIdtfs['lang_ru'], 'OSTIS-система');
+      assert.equal(pulledSys.mainIdtfs['lang_en'], 'OSTIS system');
+
+      // Note: `sc-machine.ini` uses `term_separators = " _"` so hyphenated "OSTIS-система" indexes under "OSTIS",
+      // while "База знаний" indexes under both "База" and "знаний"!
+      const cyrHits = await puller.searchByText('База');
+      assert.ok(cyrHits.some((h) => h.systemIdtf === 'concept_knowledge_base'));
+      const ostisHits = await puller.searchByText('OSTIS');
+      assert.ok(ostisHits.some((h) => h.systemIdtf === 'concept_ostis_system'));
+
+      const hubPull = await puller.pullNeighborhood('lang_ru', { maxEdges: 5 });
+      assert.ok(hubPull.projection.elements.size >= 1);
+      if ((hubPull.totalEdgeCount ?? 0) > 5) {
+        assert.equal(hubPull.truncated, true);
+      }
+
+      // 2. Full live round-trip in isolated workspace `wsIdtf`
+      const doc = createDocument();
+      const nMain = createNode(doc, {
+        scType: ScType.ConstNodeClass.value,
+        systemIdtf: `live_node_main_${stamp}`,
+        mainIdtfs: { lang_ru: `Живой узел ${stamp}`, lang_en: `Live node ${stamp}` },
+      });
+      const nSub = createNode(doc, {
+        scType: ScType.ConstNodeClass.value,
+        systemIdtf: `live_node_sub_${stamp}`,
+        mainIdtfs: { lang_ru: 'Подузел' },
+      });
+      const nLang = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_ru' });
+      const nNrel = createNode(doc, { scType: ScType.ConstNodeNonRole.value, systemIdtf: 'nrel_inclusion' });
+      const bus = createBus(doc, {
+        ownerId: nMain.id,
+        points: [
+          { x: 0, y: 0 },
+          { x: 0, y: 80 },
+        ],
+      });
+      const lInt = createNode(doc, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'int', mimeType: 'content/term', fileName: '', visible: true, data: '777' },
+      });
+      const lReal = createNode(doc, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: '5' },
+      });
+      const lPng = createNode(doc, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'data', mimeType: 'image/png', fileName: 'x.png', visible: true, data: 'AQIDBA==' },
+      });
+      const lUrl = createNode(doc, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net' },
+      });
+
+      const pTemp = createPair(doc, { scType: ScType.ConstActualTempPosArc.value, beginId: bus.id, endId: nSub.id });
+      const pFuz = createPair(doc, { scType: ScType.ConstFuzArc.value, beginId: nSub.id, endId: lInt.id });
+      const pCommon = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: nMain.id, endId: nSub.id });
+      const pAttr = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: nNrel.id, endId: pCommon.id });
+
+      const c1 = createContour(doc, {
+        systemIdtf: `live_contour_${stamp}`,
+        mainIdtfs: { lang_ru: 'Живой контур' },
+        points: [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+          { x: 100, y: 80 },
+          { x: 0, y: 80 },
+        ],
+      });
+      const nLangClone = createNode(doc, {
+        scType: ScType.ConstNodeClass.value,
+        systemIdtf: 'lang_ru',
+        parentId: c1.id,
+        visualAliasOfId: nLang.id,
+      });
+      const nVar = createNode(doc, {
+        scType: ScType.VarNode.value,
+        systemIdtf: `_live_var_${stamp}`,
+        parentId: c1.id,
+      });
+      const pVar = createPair(doc, {
+        scType: ScType.VarPermPosArc.value,
+        beginId: nLangClone.id,
+        endId: nVar.id,
+        parentId: c1.id,
+      });
+
+      const proj0 = projectDocumentSemantics(doc);
+      const rep0 = await pusher.pushProjection(proj0, {
+        workspaceIdtf: wsIdtf,
+        mutationHook: {
+          onCreatedAddrs: (addrs) => {
+            for (const a of addrs) createdAddrsToCleanup.add(a);
+          },
+        },
+      });
+      assert.equal(rep0.warnings.length, 0);
+      assert.equal(rep0.assignedAddrs.size, proj0.elements.size);
+
+      // Verify freshly created node with `nrel_system_identifier` is discoverable via `keynodes: find` on live sc-server!
+      keynodes.invalidate(`live_node_main_${stamp}`);
+      const foundMainAddr = await keynodes.findKeynode(`live_node_main_${stamp}`);
+      assert.equal(foundMainAddr, rep0.assignedAddrs.get(nMain.id));
+
+      // Pull back from live sc-server into clean DocumentSessionStore!
+      const pulled = await puller.pullStructure(wsIdtf);
+      assert.equal(pulled.warnings.length, 0);
+      const cleanStore = new DocumentSessionStore(createDocument());
+      const applied = cleanStore.applyExternalDelta(pulled.delta, { recordInHistory: false });
+      assert.equal(applied.warnings.length, 0);
+
+      const rtProj = projectDocumentSemantics(cleanStore.getDocument());
+      assert.equal(rtProj.elements.size, proj0.elements.size);
+      const rtByAddr = new Map([...rtProj.elements.values()].map((e) => [e.scAddr!, e]));
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(pTemp.id)!)?.scType, ScType.ConstActualTempPosArc.value);
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(pFuz.id)!)?.scType, ScType.ConstFuzArc.value);
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(pAttr.id)!)?.scType, ScType.ConstPermPosArc.value);
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(nVar.id)!)?.scType, ScType.VarNode.value);
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(pVar.id)!)?.scType, ScType.VarPermPosArc.value);
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(lInt.id)!)?.content?.data, '777');
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(lReal.id)!)?.content?.data, '5');
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(lPng.id)!)?.content?.mimeType, 'image/png');
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(lUrl.id)!)?.content?.kind, 'url');
+      assert.equal(rtByAddr.get(rep0.assignedAddrs.get(nMain.id)!)?.mainIdtfs['lang_ru'], `Живой узел ${stamp}`);
+
+      // 3. Live incremental delta: in-place mainIdtf edit, type erase+recreate, delete + Ctrl+Z resurrection
+      for (const [id, addr] of rep0.assignedAddrs) {
+        const el = doc.elements.get(id);
+        if (el !== undefined) el.scAddr = addr;
+      }
+      const synced0 = projectDocumentSemantics(doc);
+      const ruLinkBefore = pushLedger.getMainIdtfRecord(nMain.id, 'lang_ru')!.linkAddr;
+      const oldSubAddr = nSub.scAddr!;
+
+      nMain.mainIdtfs = { lang_ru: `Обновлённый узел ${stamp}`, lang_en: `Live node ${stamp}` };
+      nSub.scType = ScType.ConstNodeRole.value; // forces live erase + recreate + reattach of `pTemp`, `pFuz`, `pCommon`, `pAttr`!
+      const proj1 = projectDocumentSemantics(doc);
+      const delta1 = computeSemanticDelta(synced0, proj1, { ignoreScAddr: true });
+      const rep1 = await pusher.pushDelta(delta1, proj1, {
+        workspaceIdtf: wsIdtf,
+        previousProjection: synced0,
+        mutationHook: {
+          onCreatedAddrs: (addrs) => {
+            for (const a of addrs) createdAddrsToCleanup.add(a);
+          },
+        },
+      });
+      assert.equal(pushLedger.getMainIdtfRecord(nMain.id, 'lang_ru')!.linkAddr, ruLinkBefore);
+      const newSubAddr = rep1.assignedAddrs.get(nSub.id)!;
+      assert.ok(newSubAddr > 0 && newSubAddr !== oldSubAddr);
+
+      // Delete `lUrl` then resurrect with dead `scAddr` (Ctrl+Z tombstone on live server!)
+      for (const [id, addr] of rep1.assignedAddrs) {
+        const el = doc.elements.get(id);
+        if (el !== undefined) el.scAddr = addr;
+      }
+      const synced1 = projectDocumentSemantics(doc);
+      const deadUrlAddr = lUrl.scAddr!;
+      doc.elements.delete(lUrl.id);
+      const projDel = projectDocumentSemantics(doc);
+      await pusher.pushDelta(computeSemanticDelta(synced1, projDel, { ignoreScAddr: true }), projDel, {
+        workspaceIdtf: wsIdtf,
+        previousProjection: synced1,
+      });
+      assert.equal(pushLedger.isErased(deadUrlAddr), true);
+
+      doc.elements.set(lUrl.id, { ...lUrl, scAddr: deadUrlAddr });
+      const projUndo = projectDocumentSemantics(doc);
+      const repUndo = await pusher.pushDelta(
+        computeSemanticDelta(projDel, projUndo, { ignoreScAddr: true }),
+        projUndo,
+        {
+          workspaceIdtf: wsIdtf,
+          previousProjection: projDel,
+          mutationHook: {
+            onCreatedAddrs: (addrs) => {
+              for (const a of addrs) createdAddrsToCleanup.add(a);
+            },
+          },
+        },
+      );
+      const freshUrlAddr = repUndo.assignedAddrs.get(lUrl.id)!;
+      assert.ok(freshUrlAddr > 0 && freshUrlAddr !== deadUrlAddr);
+      assert.equal(nLang.parentId, NO_PARENT);
+    } finally {
+      const wsAddr = await keynodes.findKeynode(wsIdtf);
+      if (wsAddr !== null && wsAddr > 0) createdAddrsToCleanup.add(wsAddr);
+      if (createdAddrsToCleanup.size > 0) {
+        await client.deleteElements([...createdAddrsToCleanup]);
+      }
       await transport.disconnect();
     }
   },
