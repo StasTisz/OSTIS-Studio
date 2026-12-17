@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { ApplyLayoutCommand } from '../src/core/commands.ts';
-import { createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import { addElement, buildPair, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
 import { CommandHistory } from '../src/core/history.ts';
 import {
   buildDisplayLabelResolver,
@@ -16,7 +16,7 @@ import { buildSceneGeometry, NODE_RADIUS, pointInPolygon } from '../src/renderin
 import { placeAndResolveSatellites, segmentsStrictlyIntersect } from '../src/rendering/layout/bounds.ts';
 import { nodeExtent } from '../src/rendering/layout/context.ts';
 import { countTotalCrossings, minimizeCrossings } from '../src/rendering/layout/crossing.ts';
-import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
+import { computeIncrementalLayout, computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
 
 function pointToSegmentDist(p: Point, a: Point, b: Point): number {
@@ -367,4 +367,324 @@ test('edge-aware satellite placement avoids crossing a neighboring primary edge 
   assert.ok(satPos.y > 0, `expected satellite to prefer clear bottom side below y=0, got y=${satPos.y}`);
   const attachPt = { x: 200 * pairShapes.get(satPair.id)!.endDot, y: 0 };
   assert.equal(segmentsStrictlyIntersect(satPos, attachPt, a.pos, c.pos), false);
+});
+
+test('computeIncrementalLayout is pure, respects computeScgLayout({ pinnedIds }), and preserves pair-on-pair topological order', () => {
+  const doc = createDocument();
+  const pinnedA = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'pinned_a', pos: { x: 100, y: 100 } });
+  const newX = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'new_x', pos: { x: 0, y: 0 } });
+  const newY = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'new_y', pos: { x: 0, y: 0 } });
+  const attr = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_1', pos: { x: 0, y: 0 } });
+
+  // Deliberately insert attribute pair BEFORE its host pair so a single-pass clone would drop it!
+  const hostPairId = 'host_pair_later';
+  const attrPair = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: attr.id,
+    endId: hostPairId,
+  });
+  const hostPair = addElement(
+    doc,
+    buildPair(
+      doc,
+      {
+        scType: ScType.ConstCommonArc.value,
+        beginId: newX.id,
+        endId: newY.id,
+      },
+      hostPairId,
+    ),
+  );
+
+  const pinnedIds = new Set([pinnedA.id]);
+  const snap1 = computeIncrementalLayout(doc, pinnedIds);
+  const snap2 = computeScgLayout(doc, { pinnedIds });
+
+  // Purity: original document must NOT be mutated.
+  assert.deepEqual(pinnedA.pos, { x: 100, y: 100 });
+  assert.deepEqual(newX.pos, { x: 0, y: 0 });
+  assert.deepEqual(newY.pos, { x: 0, y: 0 });
+  assert.deepEqual(attr.pos, { x: 0, y: 0 });
+
+  // Both APIs produce identical deterministic snapshots.
+  assert.deepEqual(snap1, snap2);
+  assert.deepEqual(snap1.nodePositions.get(pinnedA.id), { x: 100, y: 100 });
+
+  const xPos = snap1.nodePositions.get(newX.id)!;
+  const yPos = snap1.nodePositions.get(newY.id)!;
+  const attrPos = snap1.nodePositions.get(attr.id)!;
+  assert.notDeepEqual(xPos, yPos);
+  assert.notDeepEqual(attrPos, xPos);
+  // Attribute pair must have been cloned and laid out with a valid attachment dot along `hostPair`.
+  const attrShape = snap1.pairShapes.get(attrPair.id)!;
+  assert.ok(attrShape.endDot > 0 && attrShape.endDot < 1, `expected attr endDot in (0,1), got ${attrShape.endDot}`);
+  assert.ok(snap1.pairShapes.has(hostPair.id));
+});
+
+test('computeIncrementalLayout anchors new neighbors near pinned nodes, places lang_* tags on pinned links, and expands pinned contours', () => {
+  const doc = createDocument();
+  const pinnedA = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'anchor_a', pos: { x: 100, y: 100 } });
+  const pinnedFar = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'far_z', pos: { x: 1400, y: 100 } });
+  const pinnedLink = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    pos: { x: 100, y: 360 },
+    content: { kind: 'string', data: 'Pinned link text', mimeType: 'text/plain', fileName: '', visible: true },
+  });
+  const outerContour = createContour(doc, {
+    systemIdtf: 'c_outer',
+    points: [
+      { x: 500, y: 300 },
+      { x: 760, y: 300 },
+      { x: 760, y: 480 },
+      { x: 500, y: 480 },
+    ],
+  });
+  const innerContour = createContour(doc, {
+    systemIdtf: 'c_inner',
+    parentId: outerContour.id,
+    points: [
+      { x: 530, y: 340 },
+      { x: 720, y: 340 },
+      { x: 720, y: 450 },
+      { x: 530, y: 450 },
+    ],
+  });
+  const untouchedContour = createContour(doc, {
+    systemIdtf: 'c_untouched',
+    points: [
+      { x: 900, y: 300 },
+      { x: 1050, y: 300 },
+      { x: 1050, y: 400 },
+      { x: 900, y: 400 },
+    ],
+  });
+  const pinnedInside = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'in_pinned',
+    parentId: innerContour.id,
+    pos: { x: 590, y: 395 },
+  });
+
+  const pinnedIds = new Set([
+    pinnedA.id,
+    pinnedFar.id,
+    pinnedLink.id,
+    outerContour.id,
+    innerContour.id,
+    untouchedContour.id,
+    pinnedInside.id,
+  ]);
+
+  // 1. New neighbor attached to `pinnedA` + cross-boundary attribute on `pinnedA -> neighbor`.
+  const newNeighbor = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'neighbor_b' });
+  const crossPair = createPair(doc, {
+    scType: ScType.ConstCommonArc.value,
+    beginId: pinnedA.id,
+    endId: newNeighbor.id,
+  });
+  const crossAttr = createNode(doc, { scType: ScType.ConstNodeNonRole.value, systemIdtf: 'nrel_rel' });
+  const crossAttrPair = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: crossAttr.id,
+    endId: crossPair.id,
+  });
+
+  // 2. Unpinned `lang_ru` tag on pinned visible `sc-link`.
+  const langTag = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_ru' });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: langTag.id, endId: pinnedLink.id });
+
+  // 3. New children added inside `innerContour`.
+  const newChild1 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'child_new_1',
+    parentId: innerContour.id,
+  });
+  const newChild2 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'child_new_2',
+    parentId: innerContour.id,
+  });
+  createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: newChild1.id,
+    endId: newChild2.id,
+    parentId: innerContour.id,
+  });
+
+  const snap = computeIncrementalLayout(doc, pinnedIds);
+
+  // Pinned nodes and untouched contour stay bit-exact.
+  assert.deepEqual(snap.nodePositions.get(pinnedA.id), { x: 100, y: 100 });
+  assert.deepEqual(snap.nodePositions.get(pinnedInside.id), { x: 590, y: 395 });
+  assert.deepEqual(snap.contourPoints.get(untouchedContour.id), untouchedContour.points);
+
+  // Anchoring: `newNeighbor` sits close to `pinnedA` (far closer than `pinnedFar` at x=1400).
+  const neighPos = snap.nodePositions.get(newNeighbor.id)!;
+  const distToA = Math.hypot(neighPos.x - pinnedA.pos.x, neighPos.y - pinnedA.pos.y);
+  const distToFar = Math.hypot(neighPos.x - pinnedFar.pos.x, neighPos.y - pinnedFar.pos.y);
+  assert.ok(
+    distToA < 400 && distToA < distToFar,
+    `expected neighbor anchored near A, distA=${distToA}, distFar=${distToFar}`,
+  );
+  assert.equal(snap.pairShapes.get(crossAttrPair.id)?.endDot, 0.5);
+
+  // Language tag sits cleanly beside `pinnedLink` without overlapping it.
+  const tagPos = snap.nodePositions.get(langTag.id)!;
+  const tagDist = Math.hypot(tagPos.x - pinnedLink.pos.x, tagPos.y - pinnedLink.pos.y);
+  assert.ok(tagDist > 20 && tagDist < 350, `expected lang_ru near pinnedLink, got dist=${tagDist}`);
+
+  // Nested pinned contours auto-expand to enclose all old and new children.
+  const expandedInner = snap.contourPoints.get(innerContour.id)!;
+  const expandedOuter = snap.contourPoints.get(outerContour.id)!;
+  const c1Pos = snap.nodePositions.get(newChild1.id)!;
+  const c2Pos = snap.nodePositions.get(newChild2.id)!;
+  assert.equal(pointInPolygon(expandedInner, pinnedInside.pos), true, 'pinned child must remain inside innerContour');
+  assert.equal(pointInPolygon(expandedInner, c1Pos), true, 'new child 1 must lie inside expanded innerContour');
+  assert.equal(pointInPolygon(expandedInner, c2Pos), true, 'new child 2 must lie inside expanded innerContour');
+  for (const pt of expandedInner) {
+    assert.equal(pointInPolygon(expandedOuter, pt), true, 'expanded outerContour must enclose expanded innerContour');
+  }
+});
+
+test('computeIncrementalLayout handles concave contours, contour obstacles, bottom-up nesting, 3-level chains, multiple lang tags, and pair-only additions', () => {
+  // 1. Concave L-shaped pinned contour must expand to enclose a child landing in its bbox cutout.
+  {
+    const doc = createDocument();
+    const concave = createContour(doc, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 200, y: 0 },
+        { x: 200, y: 200 },
+        { x: 400, y: 200 },
+        { x: 400, y: 400 },
+        { x: 0, y: 400 },
+      ],
+    });
+    const pinnedChild = createNode(doc, {
+      scType: ScType.ConstNode.value,
+      parentId: concave.id,
+      pos: { x: 160, y: 100 },
+    });
+    const newChild = createNode(doc, { scType: ScType.ConstNode.value, parentId: concave.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([concave.id, pinnedChild.id]));
+    const expanded = snap.contourPoints.get(concave.id)!;
+    assert.equal(pointInPolygon(expanded, pinnedChild.pos), true);
+    assert.equal(pointInPolygon(expanded, snap.nodePositions.get(newChild.id)!), true);
+  }
+
+  // 2. Root-level neighbor anchored to `pinnedA` avoids landing inside an unrelated adjacent pinned contour.
+  {
+    const doc = createDocument();
+    const pinnedA = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const unrelatedContour = createContour(doc, {
+      points: [
+        { x: 180, y: 40 },
+        { x: 380, y: 40 },
+        { x: 380, y: 200 },
+        { x: 180, y: 200 },
+      ],
+    });
+    const newB = createNode(doc, { scType: ScType.ConstNode.value });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: pinnedA.id, endId: newB.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([pinnedA.id, unrelatedContour.id]));
+    const bPos = snap.nodePositions.get(newB.id)!;
+    assert.equal(
+      pointInPolygon(unrelatedContour.points, bPos),
+      false,
+      'root neighbor must not land inside unrelated pinned contour',
+    );
+  }
+
+  // 3. Nested pinned contours receiving new children in BOTH inner and outer scopes process bottom-up without swallowing.
+  {
+    const doc = createDocument();
+    const outer = createContour(doc, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 400, y: 0 },
+        { x: 400, y: 300 },
+        { x: 0, y: 300 },
+      ],
+    });
+    const inner = createContour(doc, {
+      parentId: outer.id,
+      points: [
+        { x: 50, y: 50 },
+        { x: 180, y: 50 },
+        { x: 180, y: 180 },
+        { x: 50, y: 180 },
+      ],
+    });
+    const pinnedIn = createNode(doc, { scType: ScType.ConstNode.value, parentId: inner.id, pos: { x: 140, y: 115 } });
+    // Insert outer child BEFORE inner children to verify explicit depth sorting rather than insertion order.
+    const newOuter = createNode(doc, { scType: ScType.ConstNode.value, parentId: outer.id });
+    const newIn1 = createNode(doc, { scType: ScType.ConstNode.value, parentId: inner.id });
+    const newIn2 = createNode(doc, { scType: ScType.ConstNode.value, parentId: inner.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([outer.id, inner.id, pinnedIn.id]));
+    const innerPts = snap.contourPoints.get(inner.id)!;
+    const outerPts = snap.contourPoints.get(outer.id)!;
+    const newOuterPos = snap.nodePositions.get(newOuter.id)!;
+    assert.equal(pointInPolygon(innerPts, snap.nodePositions.get(newIn1.id)!), true);
+    assert.equal(pointInPolygon(innerPts, snap.nodePositions.get(newIn2.id)!), true);
+    assert.equal(pointInPolygon(innerPts, newOuterPos), false, 'expanded inner contour must not swallow outer sibling');
+    assert.equal(pointInPolygon(outerPts, newOuterPos), true);
+  }
+
+  // 4. Deep 3-level cross-boundary pair-on-pair-on-pair chain inserted in reverse order.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const b = createNode(doc, { scType: ScType.ConstNode.value });
+    const attr1 = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_1' });
+    const attr2 = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_2' });
+    const p3 = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: attr2.id, endId: 'p2_id' });
+    const p2 = addElement(
+      doc,
+      buildPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: attr1.id, endId: 'p1_id' }, 'p2_id'),
+    );
+    addElement(doc, buildPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id }, 'p1_id'));
+
+    const snap = computeIncrementalLayout(doc, new Set([a.id]));
+    assert.equal(snap.pairShapes.get(p2.id)?.endDot, 0.5);
+    assert.equal(snap.pairShapes.get(p3.id)?.endDot, 0.5);
+    assert.notDeepEqual(snap.nodePositions.get(attr1.id), snap.nodePositions.get(attr2.id));
+  }
+
+  // 5. Multiple `lang_*` tags on one pinned link near another pinned node do not overlap each other or the blocker.
+  {
+    const doc = createDocument();
+    const link = createNode(doc, {
+      scType: ScType.ConstNodeLink.value,
+      pos: { x: 200, y: 200 },
+      content: { kind: 'string', data: 'Термин', mimeType: 'text/plain', fileName: '', visible: true },
+    });
+    const blocker = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'blocker', pos: { x: 120, y: 230 } });
+    const langRu = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_ru' });
+    const langEn = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_en' });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: langRu.id, endId: link.id });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: langEn.id, endId: link.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([link.id, blocker.id]));
+    const ruNode = { ...langRu, pos: snap.nodePositions.get(langRu.id)! };
+    const enNode = { ...langEn, pos: snap.nodePositions.get(langEn.id)! };
+    assert.equal(boxesOverlap(ruNode, enNode), false, 'lang_ru and lang_en must not overlap each other');
+    assert.equal(boxesOverlap(ruNode, blocker), false, 'lang_ru must not overlap pinned blocker');
+    assert.equal(boxesOverlap(enNode, blocker), false, 'lang_en must not overlap pinned blocker');
+  }
+
+  // 6. Pair-only unpinned addition targeting a pinned pair still initializes `endDot` to 0.5.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 300, y: 100 } });
+    const attr = createNode(doc, { scType: ScType.ConstNodeRole.value, pos: { x: 200, y: 40 } });
+    const host = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: b.id });
+    const attrPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: attr.id, endId: host.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([a.id, b.id, attr.id, host.id]));
+    assert.equal(snap.pairShapes.get(attrPair.id)?.endDot, 0.5);
+  }
 });

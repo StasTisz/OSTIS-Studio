@@ -54,6 +54,10 @@ export class SetSystemIdtfCommand implements ScgCommand {
     }
     return null;
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
+  }
 }
 
 /** Sets or removes (when empty) an element's `nrel_main_idtf` entry for a given language id. */
@@ -109,6 +113,10 @@ export class SetMainIdtfCommand implements ScgCommand {
     }
     return null;
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
+  }
 }
 
 /** Changes a node's canonical OSTIS 0.10 `scType` bitmask and clears any heuristic `inferredScType`. */
@@ -146,6 +154,10 @@ export class SetNodeTypeCommand implements ScgCommand {
     node.scType = this.prevType;
     setInferredScType(node, this.prevInferredType);
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
+  }
 }
 
 /** Changes a pair's canonical OSTIS 0.10 `scType` bitmask and clears stale legacy format hints. */
@@ -182,6 +194,10 @@ export class SetPairTypeCommand implements ScgCommand {
     const pair = requirePair(doc, this.id);
     pair.scType = this.prevType;
     restoreLegacyFormatHints(pair, this.prevLegacyHints);
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
   }
 }
 
@@ -231,6 +247,10 @@ export class SetContentCommand implements ScgCommand {
       return merged;
     }
     return null;
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
   }
 }
 
@@ -284,6 +304,14 @@ export class ReconnectPairCommand implements ScgCommand {
     pair.beginDot = this.prev.beginDot;
     pair.endDot = this.prev.endDot;
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    const ids = [this.id];
+    if (this.patch.beginId !== undefined) ids.push(this.patch.beginId);
+    if (this.patch.endId !== undefined) ids.push(this.patch.endId);
+    if (this.prev !== undefined) ids.push(this.prev.beginId, this.prev.endId);
+    return ids;
+  }
 }
 
 /** Reverses a pair's direction (`beginId`/`endId`, `beginDot`/`endDot`, and bend point order). */
@@ -312,5 +340,9 @@ export class ReversePairCommand implements ScgCommand {
 
   undo(doc: ScgDocument): void {
     this.flip(doc);
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
   }
 }

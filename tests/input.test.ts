@@ -10,6 +10,14 @@ import {
   createPair,
   validateDocument,
 } from '../src/core/document.ts';
+import {
+  AddElementCommand,
+  MoveElementCommand,
+  RemoveElementCommand,
+  SetSystemIdtfCommand,
+  buildNode,
+} from '../src/core/commands.ts';
+import { CompositeCommand, type ScgCommand } from '../src/core/history.ts';
 import { computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { EditorController } from '../src/input/controller.ts';
 import { DocumentSessionStore } from '../src/input/documentSessionStore.ts';
@@ -1219,4 +1227,347 @@ test('applyExternalDelta disjoint pre/final cascade deletes, pair rescue on recr
   assert.equal(ctrl.getSession().getScAddrByElementId(b.id), 900);
   ctrl.toggleSelection('ghost_id');
   assert.equal(ctrl.getSelectedIds().size, 0);
+});
+
+test('unbindScAddrs clears selected or all bound ScAddrs and keeps index, revision, and notifications accurate', () => {
+  const doc = createDocument();
+  const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c' });
+  a.scAddr = 101;
+  b.scAddr = 202;
+
+  const ctrl = new EditorController(doc);
+  let notifications = 0;
+  ctrl.subscribe(() => {
+    notifications++;
+  });
+
+  // Selective unbind ignores unbound and missing ids.
+  assert.equal(ctrl.unbindScAddrs([a.id, c.id, 'missing']), 1);
+  assert.equal(a.scAddr, undefined);
+  assert.equal(b.scAddr, 202);
+  assert.equal(ctrl.getSession().getElementIdByScAddr(101), undefined);
+  assert.equal(ctrl.getSession().getElementIdByScAddr(202), b.id);
+  assert.equal(ctrl.getRevision(), 1);
+  assert.equal(notifications, 1);
+
+  // Full unbind (no args) clears remaining bindings.
+  assert.equal(ctrl.unbindScAddrs(), 1);
+  assert.equal(b.scAddr, undefined);
+  assert.equal(ctrl.getSession().getElementIdsByScAddr().size, 0);
+  assert.equal(ctrl.getRevision(), 2);
+  assert.equal(notifications, 2);
+
+  // Repeating unbind when nothing is bound is a strict no-op.
+  assert.equal(ctrl.unbindScAddrs(), 0);
+  assert.equal(ctrl.getRevision(), 2);
+  assert.equal(notifications, 2);
+});
+
+test('applyExternalDelta safely invalidates conflicting CommandHistory entries and preserves non-conflicting undo', () => {
+  const doc = createDocument();
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1', pos: { x: 10, y: 10 } });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2', pos: { x: 100, y: 10 } });
+  const ctrl = new EditorController(doc);
+
+  // Local edit on `n1`.
+  ctrl.executeCommand(new MoveElementCommand(n1.id, 30, 0));
+  assert.equal(ctrl.getHistory().undoCount, 1);
+
+  // 1. Unrelated external create does NOT invalidate local undo history.
+  const unrelatedRes = ctrl.applyExternalDelta({
+    created: [
+      {
+        id: 'n_remote',
+        kind: 'node',
+        scType: ScType.ConstNode.value,
+        systemIdtf: 'remote',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+      },
+    ],
+    updated: [],
+    deletedIds: [],
+  });
+  assert.equal(unrelatedRes.changed, true);
+  assert.equal(unrelatedRes.historyReset, false);
+  assert.deepEqual(unrelatedRes.historyConflictIds, []);
+  assert.equal(ctrl.getHistory().undoCount, 1);
+
+  // 2. External update on `n1` conflicts with local undo stack -> clears history so Ctrl+Z never clobbers/crashes.
+  const updateConflict = ctrl.applyExternalDelta({
+    created: [],
+    updated: [
+      {
+        id: n1.id,
+        kind: 'node',
+        scType: ScType.ConstNode.value,
+        systemIdtf: 'n1_from_server',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+      },
+    ],
+    deletedIds: [],
+  });
+  assert.equal(updateConflict.historyReset, true);
+  assert.deepEqual(updateConflict.historyConflictIds, [n1.id]);
+  assert.equal(ctrl.getHistory().undoCount, 0);
+  assert.equal(ctrl.undo(), false);
+
+  // 3. External delete of an element referenced on undoStack -> clears history so Ctrl+Z never throws!
+  ctrl.executeCommand(new SetSystemIdtfCommand(n2.id, 'n2_local'));
+  const deleteConflict = ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [n2.id] });
+  assert.equal(deleteConflict.historyReset, true);
+  assert.deepEqual(deleteConflict.historyConflictIds, [n2.id]);
+  assert.equal(ctrl.undo(), false);
+
+  // 4. External delete of an element referenced on redoStack -> clears redoStack so Ctrl+Shift+Z never throws!
+  ctrl.executeCommand(new MoveElementCommand(n1.id, 15, 0));
+  assert.equal(ctrl.undo(), true);
+  assert.equal(ctrl.getHistory().redoCount, 1);
+  const redoConflict = ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [n1.id] });
+  assert.equal(redoConflict.historyReset, true);
+  assert.deepEqual(redoConflict.historyConflictIds, [n1.id]);
+  assert.equal(ctrl.redo(), false);
+
+  // 5. Opaque custom command (without getAffectedElementIds) inside a CompositeCommand is conservatively invalidated.
+  const opaqueCmd: ScgCommand = {
+    label: 'Opaque custom',
+    execute() {},
+    undo() {
+      throw new Error('must not be called after conflict clear');
+    },
+  };
+  ctrl.executeCommand(
+    new CompositeCommand('Mixed tracked + opaque', [new MoveElementCommand('n_remote', 5, 0), opaqueCmd]),
+  );
+  const opaqueConflict = ctrl.applyExternalDelta({
+    created: [
+      {
+        id: 'n_after_opaque',
+        kind: 'node',
+        scType: ScType.ConstNode.value,
+        systemIdtf: 'after_opaque',
+        mainIdtfs: {},
+        parentId: NO_PARENT,
+      },
+    ],
+    updated: [],
+    deletedIds: [],
+  });
+  assert.equal(opaqueConflict.historyReset, true);
+  assert.equal(ctrl.undo(), false);
+});
+
+test('applyExternalDelta distinguishes non-conflicting references from structural, alias, and id-recreation undo conflicts', () => {
+  // 1. Non-structural edit on `n1` is PRESERVED when external delta attaches a new neighbor pair to `n1`.
+  {
+    const doc = createDocument();
+    const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1', pos: { x: 10, y: 10 } });
+    const ctrl = new EditorController(doc);
+    ctrl.executeCommand(new MoveElementCommand(n1.id, 30, 0));
+
+    const res = ctrl.applyExternalDelta({
+      created: [
+        {
+          id: 'n_agent',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'agent_node',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+        {
+          id: 'p_agent',
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: n1.id,
+          endId: 'n_agent',
+        },
+      ],
+      updated: [],
+      deletedIds: [],
+    });
+    assert.equal(res.changed, true);
+    assert.equal(res.historyReset, false);
+    assert.deepEqual(res.historyConflictIds, []);
+    assert.equal(ctrl.undo(), true);
+    assert.deepEqual(n1.pos, { x: 10, y: 10 });
+    assert.deepEqual(validateDocument(doc), []);
+  }
+
+  // 2. Structural `AddElementCommand(n1)` IS invalidated when external delta attaches a new pair to `n1` (prevents dangling pair on undo).
+  {
+    const doc = createDocument();
+    const ctrl = new EditorController(doc);
+    const localNode = buildNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'local_new' });
+    ctrl.executeCommand(new AddElementCommand(localNode));
+
+    const res = ctrl.applyExternalDelta({
+      created: [
+        {
+          id: 'n_remote',
+          kind: 'node',
+          scType: ScType.ConstNode.value,
+          systemIdtf: 'remote',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+        {
+          id: 'p_attach',
+          kind: 'pair',
+          scType: ScType.ConstPermPosArc.value,
+          systemIdtf: '',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+          beginId: localNode.id,
+          endId: 'n_remote',
+        },
+      ],
+      updated: [],
+      deletedIds: [],
+    });
+    assert.equal(res.historyReset, true);
+    assert.deepEqual(res.historyConflictIds, [localNode.id]);
+    assert.equal(ctrl.undo(), false);
+    assert.deepEqual(validateDocument(doc), []);
+  }
+
+  // 3. `RemoveElementCommand(alias)` IS invalidated when external delta deletes `hub` (prevents dangling `visualAliasOfId` on undo).
+  {
+    const doc = createDocument();
+    const hub = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'hub' });
+    const alias = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'hub', visualAliasOfId: hub.id });
+    const ctrl = new EditorController(doc);
+    ctrl.executeCommand(new RemoveElementCommand(alias.id));
+
+    const res = ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [hub.id] });
+    assert.equal(res.historyReset, true);
+    assert.deepEqual(res.historyConflictIds, [hub.id]);
+    assert.equal(ctrl.undo(), false);
+    assert.deepEqual(validateDocument(doc), []);
+  }
+
+  // 4. `RemoveElementCommand(n1)` IS invalidated when external delta recreates the same id `n1` (prevents duplicate-id throw on undo).
+  {
+    const doc = createDocument();
+    const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1' });
+    const ctrl = new EditorController(doc);
+    ctrl.executeCommand(new RemoveElementCommand(n1.id));
+
+    const res = ctrl.applyExternalDelta({
+      created: [
+        {
+          id: n1.id,
+          kind: 'node',
+          scType: ScType.ConstNodeClass.value,
+          systemIdtf: 'n1_recreated',
+          mainIdtfs: {},
+          parentId: NO_PARENT,
+        },
+      ],
+      updated: [],
+      deletedIds: [],
+    });
+    assert.equal(res.historyReset, true);
+    assert.deepEqual(res.historyConflictIds, [n1.id]);
+    assert.equal(ctrl.undo(), false);
+    assert.deepEqual(validateDocument(doc), []);
+  }
+});
+
+test('EditorController.applyExternalDelta cancels active PointerRouter gestures targeting deleted elements without throwing', () => {
+  // 1. Active `drag` gesture on deleted node -> gesture cancelled, subsequent move/up do not throw.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const other = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 300, y: 100 } });
+    const ctrl = new EditorController(doc, { tool: 'select' });
+
+    ctrl.onPointerDown(ptr({ pointerType: 'mouse', x: 100, y: 100 }));
+    assert.equal(ctrl.getGesture()?.mode, 'drag');
+
+    // Deleting an unrelated element keeps the drag gesture alive.
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [other.id] });
+    assert.equal(ctrl.getGesture()?.mode, 'drag');
+
+    // Deleting the dragged node resets the active gesture to null.
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [a.id] });
+    assert.equal(ctrl.getGesture(), null);
+    assert.doesNotThrow(() => {
+      ctrl.onPointerMove(ptr({ pointerType: 'mouse', x: 150, y: 140 }));
+      ctrl.onPointerUp(ptr({ pointerType: 'mouse', x: 150, y: 140, buttons: 0 }));
+    });
+  }
+
+  // 2. Active `vertex` gesture on deleted pair -> cancelled safely.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+    const b = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 200, y: 0 } });
+    const pair = createPair(doc, {
+      scType: ScType.ConstCommonArc.value,
+      beginId: a.id,
+      endId: b.id,
+      points: [{ x: 100, y: 50 }],
+    });
+    const ctrl = new EditorController(doc, { tool: 'select' });
+    ctrl.select([pair.id]);
+    ctrl.onPointerDown(ptr({ pointerType: 'touch', x: 100, y: 50 }));
+    assert.equal(ctrl.getGesture()?.mode, 'vertex');
+
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [pair.id] });
+    assert.equal(ctrl.getGesture(), null);
+    assert.doesNotThrow(() => {
+      ctrl.onPointerMove(ptr({ pointerType: 'touch', x: 120, y: 80 }));
+      ctrl.onPointerUp(ptr({ pointerType: 'touch', x: 120, y: 80, buttons: 0 }));
+    });
+  }
+
+  // 3. Active `pair` gesture snapped to deleted node -> cancelled safely (no dangling pair created).
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 50, y: 50 } });
+    const ctrl = new EditorController(doc, { tool: 'pair' });
+    ctrl.onPointerDown(ptr({ x: 50, y: 50 }));
+    assert.equal(ctrl.getGesture()?.mode, 'pair');
+
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [a.id] });
+    assert.equal(ctrl.getGesture(), null);
+    ctrl.onPointerUp(ptr({ x: 200, y: 50, buttons: 0 }));
+    assert.equal(byKind(doc, 'pair').length, 0);
+  }
+
+  // 4. Active `bus` gesture on deleted owner node -> cancelled safely (no dangling bus created).
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const ctrl = new EditorController(doc, { tool: 'bus' });
+    ctrl.onPointerDown(ptr({ x: 100, y: 100 }));
+    assert.equal(ctrl.getGesture()?.mode, 'bus');
+
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [a.id] });
+    assert.equal(ctrl.getGesture(), null);
+    ctrl.onPointerUp(ptr({ x: 100, y: 200, buttons: 0 }));
+    assert.equal(byKind(doc, 'bus').length, 0);
+  }
+
+  // 5. Active `eraser` gesture referencing deleted element -> cancelled safely.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const ctrl = new EditorController(doc, { tool: 'eraser' });
+    ctrl.onPointerDown(ptr({ x: 100, y: 100 }));
+    assert.equal(ctrl.getGesture()?.mode, 'eraser');
+
+    ctrl.applyExternalDelta({ created: [], updated: [], deletedIds: [a.id] });
+    assert.equal(ctrl.getGesture(), null);
+    assert.doesNotThrow(() => {
+      ctrl.onPointerUp(ptr({ x: 100, y: 100, buttons: 0 }));
+    });
+  }
 });

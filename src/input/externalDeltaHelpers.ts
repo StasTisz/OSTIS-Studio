@@ -37,6 +37,10 @@ export class SetScAddrCommand implements ScgCommand {
     if (this.prevAddr === undefined) delete el.scAddr;
     else el.scAddr = this.prevAddr;
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
+  }
 }
 
 /**

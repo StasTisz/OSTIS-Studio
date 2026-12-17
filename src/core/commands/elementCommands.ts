@@ -7,6 +7,19 @@ import { cloneElement, type ScgCommand } from '../history.ts';
 import type { Point, ScgDocument, ScgElement } from '../model.ts';
 import { requireElement, shiftElement } from './shared.ts';
 
+function collectElementRefs(element: ScgElement): string[] {
+  const ids = [element.id];
+  if (element.parentId !== NO_PARENT) ids.push(element.parentId);
+  if (element.kind === 'node' && element.visualAliasOfId !== undefined) {
+    ids.push(element.visualAliasOfId);
+  } else if (element.kind === 'pair') {
+    ids.push(element.beginId, element.endId);
+  } else if (element.kind === 'bus') {
+    ids.push(element.ownerId);
+  }
+  return ids;
+}
+
 /** Inserts a deep-cloned `ScgElement` into the document and removes it on undo. */
 export class AddElementCommand implements ScgCommand {
   readonly label: string;
@@ -25,6 +38,14 @@ export class AddElementCommand implements ScgCommand {
     if (!doc.elements.delete(this.snapshot.id)) {
       throw new Error(`Element "${this.snapshot.id}" does not exist`);
     }
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return collectElementRefs(this.snapshot);
+  }
+
+  getStructuralElementIds(): Iterable<string> {
+    return [this.snapshot.id];
   }
 }
 
@@ -50,6 +71,14 @@ export class RemoveElementCommand implements ScgCommand {
       throw new Error(`RemoveElementCommand for "${this.id}" cannot undo before execute`);
     }
     addElement(doc, cloneElement(this.removed));
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return this.removed !== undefined ? collectElementRefs(this.removed) : [this.id];
+  }
+
+  getStructuralElementIds(): Iterable<string> {
+    return [this.id];
   }
 }
 
@@ -89,6 +118,10 @@ export class MoveElementCommand implements ScgCommand {
       return new MoveElementCommand(this.id, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
     }
     return null;
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
   }
 }
 
@@ -131,6 +164,10 @@ export class MoveElementsCommand implements ScgCommand {
       return new MoveElementsCommand(this.ids, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
     }
     return null;
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return this.ids;
   }
 }
 
@@ -186,6 +223,10 @@ export class MoveVertexCommand implements ScgCommand {
       return new MoveVertexCommand(this.id, this.pointIndex, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
     }
     return null;
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
   }
 }
 
@@ -246,6 +287,10 @@ export class SetPointsCommand implements ScgCommand {
     }
     return null;
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    return [this.id];
+  }
 }
 
 /** Reparents an element to a contour (or `NO_PARENT`), rejecting contour parent cycles. */
@@ -291,6 +336,13 @@ export class SetParentCommand implements ScgCommand {
       throw new Error(`SetParentCommand for "${this.id}" cannot undo before execute`);
     }
     requireElement(doc, this.id).parentId = this.prevParentId;
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    const ids = [this.id];
+    if (this.newParentId !== NO_PARENT) ids.push(this.newParentId);
+    if (this.prevParentId !== undefined && this.prevParentId !== NO_PARENT) ids.push(this.prevParentId);
+    return ids;
   }
 }
 
@@ -382,5 +434,18 @@ export class ApplyLayoutCommand implements ScgCommand {
       throw new Error('ApplyLayoutCommand cannot undo before execute');
     }
     applyLayoutState(doc, this.before);
+  }
+
+  getAffectedElementIds(): Iterable<string> {
+    const ids = new Set<string>();
+    const addState = (state: LayoutState): void => {
+      for (const id of state.nodePositions.keys()) ids.add(id);
+      for (const id of state.pairShapes.keys()) ids.add(id);
+      for (const id of state.busPoints.keys()) ids.add(id);
+      for (const id of state.contourPoints.keys()) ids.add(id);
+    };
+    addState(this.after);
+    if (this.before !== undefined) addState(this.before);
+    return ids;
   }
 }

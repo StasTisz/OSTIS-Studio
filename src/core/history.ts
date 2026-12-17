@@ -12,6 +12,13 @@ export interface ScgCommand {
   undo(doc: ScgDocument): void;
   /** Optional coalescing (e.g. continuous drag). Return merged command or null to keep separate. */
   mergeWith?(next: ScgCommand): ScgCommand | null;
+  /** Optional element ids referenced by this command (used to detect external-delta undo conflicts). */
+  getAffectedElementIds?(): Iterable<string>;
+  /**
+   * Optional element ids whose existence this command alters (adds on execute / deletes on undo, or vice versa).
+   * Used to detect conflicts when external deltas attach new references to locally added/removed elements.
+   */
+  getStructuralElementIds?(): Iterable<string>;
 }
 
 /**
@@ -98,6 +105,47 @@ export class CompositeCommand implements ScgCommand {
       this.commands[i]?.undo(doc);
     }
   }
+
+  getAffectedElementIds(): Iterable<string> {
+    const ids = new Set<string>();
+    for (const command of this.commands) {
+      if (command.getAffectedElementIds === undefined) continue;
+      for (const id of command.getAffectedElementIds()) ids.add(id);
+    }
+    return ids;
+  }
+
+  getStructuralElementIds(): Iterable<string> {
+    const ids = new Set<string>();
+    for (const command of this.commands) {
+      if (command.getStructuralElementIds === undefined) continue;
+      for (const id of command.getStructuralElementIds()) ids.add(id);
+    }
+    return ids;
+  }
+}
+
+/** Collects affected & structural element ids from a command tree; returns `false` if any leaf command is opaque. */
+function collectTrackedCommandIds(command: ScgCommand, affectedOut: Set<string>, structuralOut: Set<string>): boolean {
+  if (command instanceof CompositeCommand) {
+    let allTracked = true;
+    for (const child of command.commands) {
+      if (!collectTrackedCommandIds(child, affectedOut, structuralOut)) allTracked = false;
+    }
+    return allTracked;
+  }
+  if (command.getAffectedElementIds === undefined) return false;
+  for (const id of command.getAffectedElementIds()) affectedOut.add(id);
+  if (command.getStructuralElementIds !== undefined) {
+    for (const id of command.getStructuralElementIds()) structuralOut.add(id);
+  }
+  return true;
+}
+
+/** Result returned by `CommandHistory.invalidateOnConflict`. */
+export interface HistoryConflictResult {
+  readonly cleared: boolean;
+  readonly conflictIds: readonly string[];
 }
 
 /** Configuration options for `CommandHistory`. */
@@ -183,5 +231,41 @@ export class CommandHistory {
   clear(): void {
     this.undoStack.length = 0;
     this.redoStack.length = 0;
+  }
+
+  /**
+   * Clears both undo and redo stacks when any pending command overlaps `mutatedIds` (directly
+   * deleted/updated/created/reparented elements), when a structural add/remove command overlaps
+   * `referencedIds` (existing elements newly referenced by external creates/reconnections), or
+   * when an opaque command without element tracking is present.
+   */
+  invalidateOnConflict(mutatedIds: ReadonlySet<string>, referencedIds?: ReadonlySet<string>): HistoryConflictResult {
+    const hasRefs = referencedIds !== undefined && referencedIds.size > 0;
+    if ((mutatedIds.size === 0 && !hasRefs) || (this.undoStack.length === 0 && this.redoStack.length === 0)) {
+      return { cleared: false, conflictIds: [] };
+    }
+    const historyIds = new Set<string>();
+    const structuralIds = new Set<string>();
+    let hasOpaque = false;
+    for (const cmd of this.undoStack) {
+      if (!collectTrackedCommandIds(cmd, historyIds, structuralIds)) hasOpaque = true;
+    }
+    for (const cmd of this.redoStack) {
+      if (!collectTrackedCommandIds(cmd, historyIds, structuralIds)) hasOpaque = true;
+    }
+    const conflictSet = new Set<string>();
+    for (const id of mutatedIds) {
+      if (historyIds.has(id)) conflictSet.add(id);
+    }
+    if (referencedIds !== undefined) {
+      for (const id of referencedIds) {
+        if (structuralIds.has(id)) conflictSet.add(id);
+      }
+    }
+    if (conflictSet.size > 0 || hasOpaque) {
+      this.clear();
+      return { cleared: true, conflictIds: [...conflictSet] };
+    }
+    return { cleared: false, conflictIds: [] };
   }
 }

@@ -13,8 +13,14 @@ import { CONTOUR_SC_TYPE } from './types.ts';
 /** Numeric address of an sc-element in `sc-memory`. */
 export type ScAddr = number;
 
+/** Default `sc_node_structure` system identifier receiving pushed top-level elements. */
+export const DEFAULT_WORKSPACE_IDTF = 'ostis_studio_workspace';
+
 /** Connection lifecycle state of a live Stage 2 `sc-server` bridge. */
-export type ScConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export type ScConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+
+/** Synchronization mode selected by the user (manual Push/Pull by default, optional live auto-sync). */
+export type ScSyncMode = 'manual' | 'live';
 
 /** Element kinds present in the semantic projection (purely graphical buses are excluded). */
 export type SemanticElementKind = 'node' | 'pair' | 'contour';
@@ -28,6 +34,11 @@ export interface SemanticElementProjection {
   readonly systemIdtf: string;
   readonly mainIdtfs: Readonly<Record<string, string>>;
   readonly parentId: string;
+  /**
+   * Unique valid contour ids containing this canonical node or any of its collapsed
+   * `visualAliasOfId` clones so `sc-memory` push preserves every `contour -> element` arc.
+   */
+  readonly memberContourIds?: readonly string[];
   readonly scAddr?: ScAddr;
   readonly content?: ScgContent;
   readonly beginId?: string;
@@ -52,15 +63,36 @@ export interface ScMemoryDelta {
   readonly deletedIds: readonly string[];
 }
 
+/** Options controlling how `computeSemanticDelta` compares two projections. */
+export interface ComputeSemanticDeltaOptions {
+  /** When `true`, differences in `scAddr` alone do not emit `updated` entries (e.g. after `bindScAddrs`). */
+  readonly ignoreScAddr?: boolean;
+}
+
+/** Optional targeting overrides for `ScMemorySyncPort` push operations. */
+export interface ScMemoryPushOptions {
+  /** System identifier of the target `sc_node_structure` workspace for newly pushed top-level elements. */
+  readonly workspaceIdtf?: string;
+}
+
 /** Summary returned by `ScMemorySyncPort` after pushing a projection or applying a delta. */
 export interface ScMemorySyncReport {
   readonly syncedCount: number;
   readonly assignedAddrs: ReadonlyMap<string, ScAddr>;
   readonly warnings: readonly string[];
+  /** Active workspace `sc_node_structure` system identifier used for top-level elements, if any. */
+  readonly workspaceIdtf?: string;
+  /** `true` when applying a remote delta cleared local `CommandHistory` due to overlapping elements. */
+  readonly historyReset?: boolean;
+  /** Local element ids whose undo/redo history conflicted with an incoming remote delta. */
+  readonly historyConflictIds?: readonly string[];
 }
 
 /** Incoming change callback invoked by a live `sc-memory` bridge when remote `ScEvent`s occur. */
 export type ScMemoryDeltaListener = (delta: ScMemoryDelta) => void;
+
+/** Lifecycle callback invoked when `ScMemorySyncPort.status` changes. */
+export type ScConnectionStatusListener = (status: ScConnectionStatus) => void;
 
 /** Classification of an incoming live `sc-memory` server notification. */
 export type ScMemoryEventKind = 'element_created' | 'element_updated' | 'element_deleted' | 'content_changed';
@@ -75,12 +107,17 @@ export interface ScMemoryEvent {
 /** Hexagonal port implemented by `src/ostis/` (Stage 2) to synchronize projections with `sc-server`. */
 export interface ScMemorySyncPort {
   readonly status: ScConnectionStatus;
+  /** Active workspace `sc_node_structure` system identifier (defaults to `DEFAULT_WORKSPACE_IDTF`). */
+  readonly workspaceIdtf: string;
   connect(endpointUrl: string): Promise<void>;
   disconnect(): Promise<void>;
-  pushProjection(projection: SemanticDocumentProjection): Promise<ScMemorySyncReport>;
-  applyDelta(delta: ScMemoryDelta): Promise<ScMemorySyncReport>;
+  setWorkspaceIdtf?(workspaceIdtf: string): void;
+  pushProjection(projection: SemanticDocumentProjection, options?: ScMemoryPushOptions): Promise<ScMemorySyncReport>;
+  applyDelta(delta: ScMemoryDelta, options?: ScMemoryPushOptions): Promise<ScMemorySyncReport>;
   /** Optional live subscription hook for Stage 2 incoming `ScEvent` deltas. */
   subscribeDelta?(listener: ScMemoryDeltaListener): () => void;
+  /** Optional lifecycle subscription hook for connection status updates. */
+  subscribeStatus?(listener: ScConnectionStatusListener): () => void;
 }
 
 /** Resolves `visualAliasOfId` chains safely (cycles collapse deterministically to the smallest id in the cycle). */
@@ -165,13 +202,25 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
     if (el.kind === 'node') {
       if (canonicalIdByElementId.get(el.id) !== el.id) continue;
       const aliases = aliasesByCanonicalId.get(el.id);
+      const resolvedParentId = resolveParentId(el.parentId);
+      const memberContours = new Set<string>();
+      if (resolvedParentId !== NO_PARENT) memberContours.add(resolvedParentId);
+      if (aliases !== undefined) {
+        for (const aliasId of aliases) {
+          const aliasEl = doc.elements.get(aliasId);
+          if (aliasEl === undefined) continue;
+          const aliasParentId = resolveParentId(aliasEl.parentId);
+          if (aliasParentId !== NO_PARENT) memberContours.add(aliasParentId);
+        }
+      }
       elements.set(el.id, {
         id: el.id,
         kind: 'node',
         scType: el.scType,
         systemIdtf: el.systemIdtf,
         mainIdtfs: { ...el.mainIdtfs },
-        parentId: resolveParentId(el.parentId),
+        parentId: resolvedParentId,
+        ...(memberContours.size > 0 ? { memberContourIds: [...memberContours] } : {}),
         ...(el.scAddr !== undefined ? { scAddr: el.scAddr } : {}),
         content: { ...el.content },
         ...(aliases !== undefined && aliases.length > 0 ? { visualAliasIds: aliases } : {}),
@@ -221,24 +270,44 @@ function recordEquals(a: Readonly<Record<string, string>>, b: Readonly<Record<st
 function contentEquals(a: ScgContent | undefined, b: ScgContent | undefined): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
-  return (
-    a.kind === b.kind &&
-    a.mimeType === b.mimeType &&
-    a.fileName === b.fileName &&
-    a.visible === b.visible &&
-    a.data === b.data
-  );
+  return a.kind === b.kind && a.mimeType === b.mimeType && a.fileName === b.fileName && a.data === b.data;
 }
 
-function projectionElementEquals(a: SemanticElementProjection, b: SemanticElementProjection): boolean {
+function effectiveMemberContourSet(el: SemanticElementProjection): Set<string> {
+  const set = new Set<string>();
+  if (el.parentId !== NO_PARENT) set.add(el.parentId);
+  if (el.memberContourIds !== undefined) {
+    for (const cid of el.memberContourIds) {
+      if (cid !== NO_PARENT) set.add(cid);
+    }
+  }
+  return set;
+}
+
+function memberContoursEqual(a: SemanticElementProjection, b: SemanticElementProjection): boolean {
+  const setA = effectiveMemberContourSet(a);
+  const setB = effectiveMemberContourSet(b);
+  if (setA.size !== setB.size) return false;
+  for (const cid of setA) {
+    if (!setB.has(cid)) return false;
+  }
+  return true;
+}
+
+function projectionElementEquals(
+  a: SemanticElementProjection,
+  b: SemanticElementProjection,
+  ignoreScAddr: boolean,
+): boolean {
   return (
     a.kind === b.kind &&
     a.scType === b.scType &&
     a.systemIdtf === b.systemIdtf &&
     a.parentId === b.parentId &&
-    a.scAddr === b.scAddr &&
+    (ignoreScAddr || a.scAddr === b.scAddr) &&
     a.beginId === b.beginId &&
     a.endId === b.endId &&
+    memberContoursEqual(a, b) &&
     recordEquals(a.mainIdtfs, b.mainIdtfs) &&
     contentEquals(a.content, b.content)
   );
@@ -246,12 +315,15 @@ function projectionElementEquals(a: SemanticElementProjection, b: SemanticElemen
 
 /**
  * Computes a deterministic `ScMemoryDelta` between two `SemanticDocumentProjection` snapshots.
- * Pure semantic diff (ignores graphical-only properties like coordinates, bends, and visual aliases).
+ * Pure semantic diff (ignores graphical-only properties like coordinates, bends, card visibility,
+ * and visual-only alias placement inside the same contours).
  */
 export function computeSemanticDelta(
   previous: SemanticDocumentProjection,
   current: SemanticDocumentProjection,
+  options: ComputeSemanticDeltaOptions = {},
 ): ScMemoryDelta {
+  const ignoreScAddr = options.ignoreScAddr === true;
   const created: SemanticElementProjection[] = [];
   const updated: SemanticElementProjection[] = [];
   const deletedIds: string[] = [];
@@ -263,7 +335,7 @@ export function computeSemanticDelta(
     } else if (prevEl.kind !== nextEl.kind) {
       deletedIds.push(id);
       created.push(nextEl);
-    } else if (!projectionElementEquals(prevEl, nextEl)) {
+    } else if (!projectionElementEquals(prevEl, nextEl, ignoreScAddr)) {
       updated.push(nextEl);
     }
   }

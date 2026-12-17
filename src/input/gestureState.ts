@@ -112,6 +112,32 @@ export const MULTI_TAP_MAX_MOVE_PX = 12;
 /** Minimum pointer displacement (screen px) before a press promotes to an element drag. */
 export const DRAG_THRESHOLD_PX = 5;
 
+/** Returns `true` when an in-progress gesture references any element id in `ids`. */
+export function gestureReferencesAny(gesture: ActiveGesture, ids: ReadonlySet<string>): boolean {
+  switch (gesture.mode) {
+    case 'pan':
+    case 'contour':
+      return false;
+    case 'drag':
+      return (gesture.tappedId !== null && ids.has(gesture.tappedId)) || gesture.targets.some((id) => ids.has(id));
+    case 'vertex':
+      return ids.has(gesture.elementId);
+    case 'pair':
+      return (
+        (gesture.beginSnap !== null && ids.has(gesture.beginSnap.elementId)) ||
+        (gesture.endSnap !== null && ids.has(gesture.endSnap.elementId))
+      );
+    case 'bus':
+      return ids.has(gesture.ownerId) || ids.has(gesture.parentId);
+    case 'eraser':
+      if (gesture.vertexTarget !== undefined && ids.has(gesture.vertexTarget.elementId)) return true;
+      for (const id of gesture.hitIds) {
+        if (ids.has(id)) return true;
+      }
+      return false;
+  }
+}
+
 /** Builds the transient `RenderOverlayState` for the current gesture, selection, and hover target. */
 export function buildRenderOverlay(
   gesture: ActiveGesture | null,

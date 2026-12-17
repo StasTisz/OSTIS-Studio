@@ -1,142 +1,259 @@
 /*
- * Incremental SCg auto-layout (`pinnedIds`): leaves elements restored from
- * `@ostis-studio-layout:v1` untouched and lays out only newly added elements (such as
- * constructs manually appended to an `.scs` file in a text editor).
+ * Pure incremental SCg auto-layout (`computeIncrementalLayout`): keeps elements in `pinnedIds`
+ * fixed in place while laying out newly added elements (from `@ostis-studio-layout:v1` edits or
+ * Stage 2 `sc-server` pulls/events):
+ * - Pure function returning `LayoutSnapshot` with zero mutation of `doc`.
+ * - Topological multi-pass cloning of pair-on-pair chains (via `incrementalSubgraph.ts`).
+ * - Collision-free placement of unpinned edge-attribute satellites and `lang_*` link tags.
+ * - Neighbor-anchored placement of new unpinned components near their pinned neighbors.
+ * - Bottom-up auto-expansion of pinned contours when new child elements are added inside them.
  */
 
-import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../../core/document.ts';
+import { NO_PARENT } from '../../core/document.ts';
 import {
-  copyInferredScType,
+  buildDisplayLabelResolver,
   type Point,
   type ScgContour,
   type ScgDocument,
   type ScgNode,
   type ScgPair,
 } from '../../core/model.ts';
-import type { Box, LayoutOptions, LayoutSnapshot } from './types.ts';
+import { isMembershipArcScType } from '../../core/types.ts';
+import { estimateLinkBox, isVisibleLink } from '../geometry.ts';
+import { nodeExtent } from './context.ts';
+import { computeFullScgLayout } from './full.ts';
+import {
+  boxAt,
+  buildEffectiveParents,
+  buildIncidentPairsMap,
+  captureInitialSnapshot,
+  computePinnedBounds,
+  emptyMutableBox,
+  initUnpinnedPairDots,
+  mergeBox,
+  obstaclesForScope,
+  overlapsAny,
+  pointsBox,
+  scopeDepth,
+  snapshotAnchorPointOf,
+} from './incrementalHelpers.ts';
+import {
+  chooseAnchoredTranslation,
+  commitSubgraph,
+  expandAffectedPinnedContours,
+  expandSinglePinnedContour,
+  findPinnedAnchors,
+  layoutSubgraphGroup,
+  splitFreeComponents,
+  type IncrementalState,
+} from './incrementalSubgraph.ts';
+import {
+  DEFAULT_COMPONENT_GAP,
+  DEFAULT_CONTOUR_PADDING,
+  type Box,
+  type LayoutOptions,
+  type LayoutSnapshot,
+} from './types.ts';
 
-type LayoutRunner = (doc: ScgDocument, options: LayoutOptions) => LayoutSnapshot;
-
-function emptyBox(): Box {
-  return { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+function stripPinnedOption(options: LayoutOptions): LayoutOptions {
+  return {
+    ...(options.layerGapX !== undefined ? { layerGapX: options.layerGapX } : {}),
+    ...(options.rowGapY !== undefined ? { rowGapY: options.rowGapY } : {}),
+    ...(options.componentGap !== undefined ? { componentGap: options.componentGap } : {}),
+    ...(options.contourPadding !== undefined ? { contourPadding: options.contourPadding } : {}),
+  };
 }
 
-function expandBox(
-  box: { minX: number; minY: number; maxX: number; maxY: number },
-  x: number,
-  y: number,
-  padX = 0,
-  padY = 0,
-): void {
-  if (x - padX < box.minX) box.minX = x - padX;
-  if (x + padX > box.maxX) box.maxX = x + padX;
-  if (y - padY < box.minY) box.minY = y - padY;
-  if (y + padY > box.maxY) box.maxY = y + padY;
-}
-
-function computePinnedBounds(doc: ScgDocument, pinnedIds: ReadonlySet<string>): Box {
-  const box = { ...emptyBox() };
-  for (const id of pinnedIds) {
-    const el = doc.elements.get(id);
-    if (el === undefined) continue;
-    if (el.kind === 'node') {
-      expandBox(box, el.pos.x, el.pos.y, 48, 28);
-    } else if (el.kind === 'contour') {
-      for (const p of el.points) expandBox(box, p.x, p.y);
-    } else if (el.kind === 'bus') {
-      for (const p of el.points) expandBox(box, p.x, p.y, 8, 8);
-    } else if (el.kind === 'pair') {
-      for (const p of el.points) expandBox(box, p.x, p.y, 8, 8);
-    }
+function placeEdgeAttributeSatellite(
+  state: IncrementalState,
+  node: ScgNode,
+  arc: ScgPair,
+  hostPairId: string,
+  perPairCount: Map<string, number>,
+): boolean {
+  const { doc, pinnedIds, snapshot, effectiveParent, resolveLabel, placedNodeBoxes, placedContourBoxes } = state;
+  const mid = snapshotAnchorPointOf(doc, hostPairId, snapshot);
+  if (mid === undefined) return false;
+  const ext = nodeExtent(node, resolveLabel);
+  const idx = perPairCount.get(hostPairId) ?? 0;
+  perPairCount.set(hostPairId, idx + 1);
+  const candidates: Point[] = [];
+  for (let tier = 0; tier < 5; tier++) {
+    const dy = 44 + (idx + tier) * 36;
+    candidates.push(
+      { x: mid.x, y: mid.y - dy },
+      { x: mid.x, y: mid.y + dy },
+      { x: mid.x + 68, y: mid.y - dy },
+      { x: mid.x - 68, y: mid.y - dy },
+      { x: mid.x + 68, y: mid.y + dy },
+    );
   }
-  return Number.isFinite(box.minX) ? box : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  const obstacles = obstaclesForScope(
+    placedNodeBoxes,
+    placedContourBoxes,
+    effectiveParent,
+    enclosingPinnedContourOf(node.id, effectiveParent, pinnedIds),
+  );
+  const chosen = candidates.find((pt) => !overlapsAny(boxAt(pt, ext), obstacles, 6, 5)) ?? candidates[0]!;
+  snapshot.nodePositions.set(node.id, chosen);
+  placedNodeBoxes.push(boxAt(chosen, ext));
+  if (!pinnedIds.has(arc.id)) {
+    const shape = snapshot.pairShapes.get(arc.id);
+    if (shape !== undefined && shape.endDot === 0) shape.endDot = 0.5;
+  }
+  return true;
 }
 
-function anchorPointOf(doc: ScgDocument, id: string): Point | undefined {
-  const el = doc.elements.get(id);
-  if (el === undefined) return undefined;
-  if (el.kind === 'node') return el.pos;
-  if (el.kind === 'bus' || el.kind === 'contour') {
-    if (el.points.length === 0) return undefined;
-    let sx = 0;
-    let sy = 0;
-    for (const p of el.points) {
-      sx += p.x;
-      sy += p.y;
-    }
-    return { x: sx / el.points.length, y: sy / el.points.length };
-  }
-  if (el.points.length > 0) return el.points[Math.floor(el.points.length / 2)];
-  const a = anchorPointOf(doc, el.beginId);
-  const b = anchorPointOf(doc, el.endId);
-  if (a === undefined || b === undefined) return a ?? b;
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+interface DeferredEdgeSatellite {
+  readonly node: ScgNode;
+  readonly arc: ScgPair;
+  readonly hostPairId: string;
 }
 
 function placeUnpinnedSatellites(
-  doc: ScgDocument,
-  pinnedIds: ReadonlySet<string>,
+  state: IncrementalState,
   unpinnedNodes: readonly ScgNode[],
-): Set<string> {
+  perPairCount: Map<string, number>,
+): { readonly handledIds: Set<string>; readonly deferredEdgeSats: DeferredEdgeSatellite[] } {
+  const {
+    doc,
+    pinnedIds,
+    snapshot,
+    effectiveParent,
+    busOwner,
+    hasBus,
+    incidentPairs,
+    resolveLabel,
+    placedNodeBoxes,
+    placedContourBoxes,
+  } = state;
   const handledIds = new Set<string>();
-  const incidentPairsByNode = new Map<string, ScgPair[]>();
-  for (const el of doc.elements.values()) {
-    if (el.kind !== 'pair') continue;
-    for (const endId of [el.beginId, el.endId]) {
-      let list = incidentPairsByNode.get(endId);
-      if (list === undefined) {
-        list = [];
-        incidentPairsByNode.set(endId, list);
+  const deferredEdgeSats: DeferredEdgeSatellite[] = [];
+  const deferredHostPairIds = new Set<string>();
+  const resolveBusId = (id: string): string => busOwner.get(id) ?? id;
+  const perLinkCount = new Map<string, number>();
+
+  // Fixed-point pass so arbitrary-depth pair-on-pair chains (e.g. attr2 -> attr1 -> crossPair)
+  // classify in dependency order before Step 3 places them.
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const node of unpinnedNodes) {
+      if (handledIds.has(node.id) || isVisibleLink(node) || hasBus.has(node.id)) continue;
+      const incident = incidentPairs.get(node.id);
+      if (incident === undefined || incident.length !== 1) continue;
+      const arc = incident[0]!;
+      if (resolveBusId(arc.beginId) !== node.id) continue;
+      const targetId = resolveBusId(arc.endId);
+      const target = doc.elements.get(targetId);
+      if (target === undefined) continue;
+
+      // 1a. Edge-attribute satellite on a pinned pair -> place immediately.
+      if (target.kind === 'pair' && pinnedIds.has(target.id)) {
+        if (placeEdgeAttributeSatellite(state, node, arc, target.id, perPairCount)) {
+          handledIds.add(node.id);
+          deferredHostPairIds.add(arc.id);
+          progress = true;
+        }
+        continue;
       }
-      list.push(el);
+
+      // 1b. Edge-attribute satellite on a cross-boundary or satellite-owned pair -> defer in dependency order.
+      if (target.kind === 'pair' && !pinnedIds.has(target.id)) {
+        const hostBeg = resolveBusId(target.beginId);
+        const hostEnd = resolveBusId(target.endId);
+        if (
+          deferredHostPairIds.has(target.id) ||
+          pinnedIds.has(hostBeg) ||
+          pinnedIds.has(hostEnd) ||
+          handledIds.has(hostBeg) ||
+          handledIds.has(hostEnd)
+        ) {
+          deferredEdgeSats.push({ node, arc, hostPairId: target.id });
+          handledIds.add(node.id);
+          deferredHostPairIds.add(arc.id);
+          progress = true;
+          continue;
+        }
+      }
+
+      // 2. Language-tag satellite (e.g. `lang_ru`) attached to a pinned visible sc-link in the same scope.
+      if (
+        target.kind === 'node' &&
+        pinnedIds.has(target.id) &&
+        isVisibleLink(target) &&
+        isMembershipArcScType(arc.scType) &&
+        (incidentPairs.get(arc.id)?.length ?? 0) === 0 &&
+        (effectiveParent.get(node.id) ?? NO_PARENT) === (effectiveParent.get(target.id) ?? NO_PARENT)
+      ) {
+        const linkPos = snapshot.nodePositions.get(target.id) ?? target.pos;
+        const linkBox = estimateLinkBox(target);
+        const ext = nodeExtent(node, resolveLabel);
+        const idx = perLinkCount.get(target.id) ?? 0;
+        perLinkCount.set(target.id, idx + 1);
+        const halfW = linkBox.width / 2;
+        const halfH = linkBox.height / 2;
+        const stepY = 34;
+        const candidates: Point[] = [
+          { x: linkPos.x - halfW - ext.right - 16, y: linkPos.y + halfH + ext.top + 6 + idx * stepY },
+          { x: linkPos.x - halfW - ext.right - 16, y: linkPos.y + idx * stepY },
+          { x: linkPos.x - halfW - ext.right - 16, y: linkPos.y - halfH - ext.bottom - 6 - idx * stepY },
+          { x: linkPos.x + halfW + ext.left + 16, y: linkPos.y + halfH + ext.top + 6 + idx * stepY },
+          { x: linkPos.x + halfW + ext.left + 16, y: linkPos.y + idx * stepY },
+          { x: linkPos.x, y: linkPos.y + halfH + ext.top + 18 + idx * stepY },
+          { x: linkPos.x, y: linkPos.y - halfH - ext.bottom - 18 - idx * stepY },
+        ];
+        for (let tier = 1; tier <= 4; tier++) {
+          candidates.push(
+            { x: linkPos.x - halfW - ext.right - 16 - tier * 48, y: linkPos.y + halfH + ext.top + 6 + idx * stepY },
+            { x: linkPos.x, y: linkPos.y + halfH + ext.top + 18 + (idx + tier) * stepY },
+          );
+        }
+        const obstacles = obstaclesForScope(
+          placedNodeBoxes,
+          placedContourBoxes,
+          effectiveParent,
+          enclosingPinnedContourOf(node.id, effectiveParent, pinnedIds),
+        );
+        const chosen = candidates.find((pt) => !overlapsAny(boxAt(pt, ext), obstacles, 6, 5)) ?? candidates[0]!;
+        snapshot.nodePositions.set(node.id, chosen);
+        placedNodeBoxes.push(boxAt(chosen, ext));
+        handledIds.add(node.id);
+        progress = true;
+      }
     }
   }
 
-  const perTargetCount = new Map<string, number>();
-  for (const node of unpinnedNodes) {
-    const incident = incidentPairsByNode.get(node.id);
-    if (incident === undefined || incident.length !== 1) continue;
-    const arc = incident[0]!;
-    if (arc.beginId !== node.id) continue;
-    const host = doc.elements.get(arc.endId);
-    if (host?.kind !== 'pair' || !pinnedIds.has(host.id)) continue;
-    const mid = anchorPointOf(doc, host.id);
-    if (mid === undefined) continue;
-    const idx = perTargetCount.get(host.id) ?? 0;
-    perTargetCount.set(host.id, idx + 1);
-    node.pos = { x: mid.x, y: mid.y - 44 - idx * 36 };
-    handledIds.add(node.id);
-  }
-  return handledIds;
+  return { handledIds, deferredEdgeSats };
 }
 
-function snapshotBounds(tempDoc: ScgDocument, snap: LayoutSnapshot, filter: (origTempId: string) => boolean): Box {
-  const box = { ...emptyBox() };
-  for (const [id, pos] of snap.nodePositions) {
-    if (!filter(id)) continue;
-    expandBox(box, pos.x, pos.y, 48, 24);
+function enclosingPinnedContourOf(
+  id: string,
+  effectiveParent: ReadonlyMap<string, string>,
+  pinnedIds: ReadonlySet<string>,
+): string {
+  let cur = effectiveParent.get(id) ?? NO_PARENT;
+  while (cur !== NO_PARENT) {
+    if (pinnedIds.has(cur)) return cur;
+    cur = effectiveParent.get(cur) ?? NO_PARENT;
   }
-  for (const [id, pts] of snap.contourPoints) {
-    if (!filter(id)) continue;
-    for (const p of pts) expandBox(box, p.x, p.y);
-  }
-  for (const [id, el] of tempDoc.elements) {
-    if (!filter(id)) continue;
-    if (el.kind === 'node' && !snap.nodePositions.has(id)) expandBox(box, el.pos.x, el.pos.y, 48, 24);
-  }
-  return Number.isFinite(box.minX) ? box : { minX: 0, minY: 0, maxX: 120, maxY: 80 };
+  return NO_PARENT;
 }
 
 /**
- * Incrementally lays out only unpinned elements while keeping `pinnedIds` (e.g. elements restored
- * from `@ostis-studio-layout:v1`) fixed in place, positioning new satellites and free subgraphs nearby.
+ * Computes an incremental `LayoutSnapshot` without mutating `doc`:
+ * preserves every element in `pinnedIds` (expanding pinned contours only if new children enter them),
+ * places unpinned satellites & `lang_*` link tags collision-free, anchors new components near their
+ * pinned neighbors, and preserves arbitrary pair-on-pair chains in topological order.
  */
-export function layoutIncremental(
+export function computeIncrementalLayout(
   doc: ScgDocument,
   pinnedIds: ReadonlySet<string>,
-  options: LayoutOptions,
-  runLayout: LayoutRunner,
-): void {
+  options: LayoutOptions = {},
+): LayoutSnapshot {
+  if (pinnedIds.size === 0) return computeFullScgLayout(doc, options);
+
+  const snapshot = captureInitialSnapshot(doc);
   const unpinnedNodes: ScgNode[] = [];
   const unpinnedContours: ScgContour[] = [];
   for (const el of doc.elements.values()) {
@@ -144,117 +261,142 @@ export function layoutIncremental(
     if (el.kind === 'node') unpinnedNodes.push(el);
     else if (el.kind === 'contour') unpinnedContours.push(el);
   }
-  if (unpinnedNodes.length === 0 && unpinnedContours.length === 0) return;
+  if (unpinnedNodes.length === 0 && unpinnedContours.length === 0) {
+    initUnpinnedPairDots(doc, pinnedIds, snapshot);
+    return snapshot;
+  }
 
-  const handledSatIds = placeUnpinnedSatellites(doc, pinnedIds, unpinnedNodes);
-  const freeNodes = unpinnedNodes.filter((n) => !handledSatIds.has(n.id));
-  if (freeNodes.length === 0 && unpinnedContours.length === 0) return;
-
-  const freeSet = new Set<string>([...freeNodes.map((n) => n.id), ...unpinnedContours.map((c) => c.id)]);
-  const tempDoc = createDocument();
-  const origToTemp = new Map<string, string>();
-  const tempToOrig = new Map<string, string>();
-
-  // Clone unpinned contours parent-first; if parent is pinned, treat as root inside tempDoc.
-  const createdContours = new Set<string>();
-  let progress = true;
-  while (createdContours.size < unpinnedContours.length && progress) {
-    progress = false;
-    for (const c of unpinnedContours) {
-      if (createdContours.has(c.id)) continue;
-      const inUnpinnedParent = freeSet.has(c.parentId) && c.parentId !== c.id;
-      if (inUnpinnedParent && !createdContours.has(c.parentId)) continue;
-      const tempParent = inUnpinnedParent ? (origToTemp.get(c.parentId) ?? NO_PARENT) : NO_PARENT;
-      const cloned = createContour(tempDoc, {
-        systemIdtf: c.systemIdtf,
-        mainIdtfs: { ...c.mainIdtfs },
-        parentId: tempParent,
-        points: c.points.map((p) => ({ x: p.x, y: p.y })),
-      });
-      origToTemp.set(c.id, cloned.id);
-      tempToOrig.set(cloned.id, c.id);
-      createdContours.add(c.id);
-      progress = true;
+  const effectiveParent = buildEffectiveParents(doc);
+  const busOwner = new Map<string, string>();
+  const hasBus = new Set<string>();
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'bus') {
+      busOwner.set(el.id, el.ownerId);
+      hasBus.add(el.ownerId);
+    }
+  }
+  const incidentPairs = buildIncidentPairsMap(doc, busOwner);
+  const resolveLabel = buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true });
+  const placedNodeBoxes: Box[] = [];
+  const placedContourBoxes = new Map<string, Box>();
+  for (const id of pinnedIds) {
+    const el = doc.elements.get(id);
+    if (el?.kind === 'node') {
+      placedNodeBoxes.push(boxAt(snapshot.nodePositions.get(id) ?? el.pos, nodeExtent(el, resolveLabel)));
+    } else if (el?.kind === 'contour') {
+      const pts = snapshot.contourPoints.get(id) ?? el.points;
+      if (pts.length >= 3) placedContourBoxes.set(id, pointsBox(pts));
     }
   }
 
-  for (const n of freeNodes) {
-    const tempParent = freeSet.has(n.parentId) ? (origToTemp.get(n.parentId) ?? NO_PARENT) : NO_PARENT;
-    const cloned = createNode(tempDoc, {
-      scType: n.scType,
-      ...copyInferredScType(n),
-      systemIdtf: n.systemIdtf,
-      mainIdtfs: { ...n.mainIdtfs },
-      content: { ...n.content },
-      parentId: tempParent,
-      pos: { x: n.pos.x, y: n.pos.y },
-    });
-    origToTemp.set(n.id, cloned.id);
-    tempToOrig.set(cloned.id, n.id);
-  }
-
-  for (const el of doc.elements.values()) {
-    if (el.kind === 'bus' && !pinnedIds.has(el.id)) {
-      const tempOwner = origToTemp.get(el.ownerId);
-      if (tempOwner === undefined) continue;
-      const clonedBus = createBus(tempDoc, {
-        ownerId: tempOwner,
-        parentId: origToTemp.get(el.parentId) ?? NO_PARENT,
-        points: el.points.map((p) => ({ x: p.x, y: p.y })),
-      });
-      origToTemp.set(el.id, clonedBus.id);
-      tempToOrig.set(clonedBus.id, el.id);
-    }
-  }
-
-  for (const el of doc.elements.values()) {
-    if (el.kind !== 'pair' || pinnedIds.has(el.id)) continue;
-    const tBeg = origToTemp.get(el.beginId);
-    const tEnd = origToTemp.get(el.endId);
-    if (tBeg === undefined || tEnd === undefined) continue;
-    const clonedPair = createPair(tempDoc, {
-      scType: el.scType,
-      beginId: tBeg,
-      endId: tEnd,
-      parentId: origToTemp.get(el.parentId) ?? NO_PARENT,
-      points: el.points.map((p) => ({ x: p.x, y: p.y })),
-      beginDot: el.beginDot,
-      endDot: el.endDot,
-    });
-    origToTemp.set(el.id, clonedPair.id);
-    tempToOrig.set(clonedPair.id, el.id);
-  }
-
-  const cleanOptions: LayoutOptions = {
-    ...(options.layerGapX !== undefined ? { layerGapX: options.layerGapX } : {}),
-    ...(options.rowGapY !== undefined ? { rowGapY: options.rowGapY } : {}),
-    ...(options.componentGap !== undefined ? { componentGap: options.componentGap } : {}),
-    ...(options.contourPadding !== undefined ? { contourPadding: options.contourPadding } : {}),
+  const state: IncrementalState = {
+    doc,
+    pinnedIds,
+    snapshot,
+    effectiveParent,
+    busOwner,
+    hasBus,
+    incidentPairs,
+    resolveLabel,
+    placedNodeBoxes,
+    placedContourBoxes,
   };
-  const snap = runLayout(tempDoc, cleanOptions);
-  const pinnedBox = computePinnedBounds(doc, pinnedIds);
-  const newBox = snapshotBounds(tempDoc, snap, () => true);
-  const dx = pinnedBox.maxX + 96 - newBox.minX;
-  const dy = pinnedBox.minY - newBox.minY;
 
-  for (const [tempId, pos] of snap.nodePositions) {
-    const orig = doc.elements.get(tempToOrig.get(tempId) ?? '');
-    if (orig?.kind === 'node') orig.pos = { x: pos.x + dx, y: pos.y + dy };
+  const perPairCount = new Map<string, number>();
+  const { handledIds, deferredEdgeSats } = placeUnpinnedSatellites(state, unpinnedNodes, perPairCount);
+  const deferredSatIds = new Set<string>(deferredEdgeSats.map((s) => s.node.id));
+  const freeNodes = unpinnedNodes.filter((n) => !handledIds.has(n.id));
+  const cleanOptions = stripPinnedOption(options);
+  const contourPadding = options.contourPadding ?? DEFAULT_CONTOUR_PADDING;
+  const componentGap = options.componentGap ?? DEFAULT_COMPONENT_GAP;
+
+  const byPinnedContour = new Map<string, Set<string>>();
+  const addFree = (id: string): void => {
+    const hostContour = enclosingPinnedContourOf(id, effectiveParent, pinnedIds);
+    let set = byPinnedContour.get(hostContour);
+    if (set === undefined) {
+      set = new Set<string>();
+      byPinnedContour.set(hostContour, set);
+    }
+    set.add(id);
+  };
+  for (const c of unpinnedContours) addFree(c.id);
+  for (const n of freeNodes) addFree(n.id);
+
+  const pinnedBox = computePinnedBounds(doc, pinnedIds, snapshot, resolveLabel);
+  const runningGlobalBox = emptyMutableBox();
+  mergeBox(runningGlobalBox, pinnedBox);
+
+  // 1. Lay out free items inside pinned contours bottom-up (deepest first), expanding each inner
+  //    contour immediately so enclosing parent contours lay out around the expanded inner bounds.
+  const pinnedContourScopes = [...byPinnedContour.keys()]
+    .filter((id) => id !== NO_PARENT)
+    .sort((a, b) => scopeDepth(b, effectiveParent) - scopeDepth(a, effectiveParent));
+
+  for (const hostContourId of pinnedContourScopes) {
+    const scopeItems = byPinnedContour.get(hostContourId)!;
+    const contour = doc.elements.get(hostContourId);
+    const contourBox = pointsBox(
+      snapshot.contourPoints.get(hostContourId) ?? (contour?.kind === 'contour' ? contour.points : []),
+    );
+    const existingInside = emptyMutableBox();
+    for (const el of doc.elements.values()) {
+      if ((effectiveParent.get(el.id) ?? NO_PARENT) !== hostContourId) continue;
+      if (!pinnedIds.has(el.id) && (!handledIds.has(el.id) || deferredSatIds.has(el.id))) continue;
+      if (el.kind === 'node') {
+        mergeBox(existingInside, boxAt(snapshot.nodePositions.get(el.id) ?? el.pos, nodeExtent(el, resolveLabel)));
+      } else if (el.kind === 'contour') {
+        mergeBox(existingInside, pointsBox(snapshot.contourPoints.get(el.id) ?? el.points));
+      }
+    }
+
+    const components = splitFreeComponents(state, scopeItems);
+    let cursorX = Number.isFinite(existingInside.maxX) ? existingInside.maxX + 64 : contourBox.minX + contourPadding;
+    const baseY = Number.isFinite(existingInside.minY) ? existingInside.minY : contourBox.minY + contourPadding + 16;
+
+    for (const comp of components) {
+      const laid = layoutSubgraphGroup(doc, pinnedIds, comp, effectiveParent, cleanOptions);
+      const { anchors, outFromPinned, inToPinned } = findPinnedAnchors(state, comp, hostContourId);
+      const obstacles = obstaclesForScope(placedNodeBoxes, placedContourBoxes, effectiveParent, hostContourId);
+      const offset =
+        anchors.length > 0
+          ? chooseAnchoredTranslation(laid.bbox, anchors, outFromPinned >= inToPinned, obstacles, cursorX)
+          : { x: cursorX - laid.bbox.minX, y: baseY - laid.bbox.minY };
+      const placed = commitSubgraph(state, laid, offset.x, offset.y);
+      cursorX = Math.max(cursorX, placed.maxX + componentGap);
+      mergeBox(runningGlobalBox, placed);
+    }
+    const expandedBox = expandSinglePinnedContour(state, hostContourId, contourPadding);
+    if (expandedBox !== null) mergeBox(runningGlobalBox, expandedBox);
   }
-  for (const [tempId, pts] of snap.contourPoints) {
-    const orig = doc.elements.get(tempToOrig.get(tempId) ?? '');
-    if (orig?.kind === 'contour') orig.points = pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-  }
-  for (const [tempId, pts] of snap.busPoints) {
-    const orig = doc.elements.get(tempToOrig.get(tempId) ?? '');
-    if (orig?.kind === 'bus') orig.points = pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-  }
-  for (const [tempId, shape] of snap.pairShapes) {
-    const orig = doc.elements.get(tempToOrig.get(tempId) ?? '');
-    if (orig?.kind === 'pair') {
-      orig.points = shape.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-      orig.beginDot = shape.beginDot;
-      orig.endDot = shape.endDot;
+
+  // 2. Lay out root-level free components, anchoring connected components near their pinned neighbors
+  //    while treating all pinned/placed contours as obstacles.
+  const rootItems = byPinnedContour.get(NO_PARENT);
+  if (rootItems !== undefined && rootItems.size > 0) {
+    const components = splitFreeComponents(state, rootItems);
+    for (const comp of components) {
+      const laid = layoutSubgraphGroup(doc, pinnedIds, comp, effectiveParent, cleanOptions);
+      const { anchors, outFromPinned, inToPinned } = findPinnedAnchors(state, comp);
+      const fallbackRightX = runningGlobalBox.maxX + 96;
+      const obstacles = obstaclesForScope(placedNodeBoxes, placedContourBoxes, effectiveParent, NO_PARENT);
+      const offset =
+        anchors.length > 0
+          ? chooseAnchoredTranslation(laid.bbox, anchors, outFromPinned >= inToPinned, obstacles, fallbackRightX)
+          : { x: fallbackRightX - laid.bbox.minX, y: pinnedBox.minY - laid.bbox.minY };
+      const placed = commitSubgraph(state, laid, offset.x, offset.y);
+      mergeBox(runningGlobalBox, placed);
     }
   }
+
+  // 3. Place deferred edge-attribute satellites targeting cross-boundary / chained pairs in dependency order.
+  for (const sat of deferredEdgeSats) {
+    placeEdgeAttributeSatellite(state, sat.node, sat.arc, sat.hostPairId, perPairCount);
+  }
+
+  // 4. Final bottom-up auto-expansion for any pinned contour that received satellites or deferred descendants.
+  expandAffectedPinnedContours(state, contourPadding);
+  initUnpinnedPairDots(doc, pinnedIds, snapshot);
+
+  return snapshot;
 }

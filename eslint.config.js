@@ -33,7 +33,58 @@ export default tseslint.config(
       'no-console': 'error',
     },
   },
-  // Layer boundary 1: `src/core/` is pure headless domain logic (no serialization, UI, rendering, input, or network).
+  // Layer boundary 0: `ts-sc-client` is a test-only contract oracle (`devDependencies`) and forbidden across all `src/`.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['ts-sc-client/*'],
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // Layer boundary 1: Legacy GWF type tables live exclusively inside `src/serialization/gwf/`.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/serialization/gwf/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['ts-sc-client/*'],
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+            {
+              group: ['**/gwf/types*', '**/gwf/types.*', '**/serialization/gwf/types*'],
+              message: 'Legacy GWF type tables are isolated inside `src/serialization/gwf/`.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // Layer boundary 2: `src/core/` is pure headless domain logic (no serialization, UI, rendering, input, or network).
   {
     files: ['src/core/**/*.ts'],
     rules: {
@@ -41,11 +92,18 @@ export default tseslint.config(
         'error',
         {
           paths: [
-            { name: 'ts-sc-client', message: '`ts-sc-client` is reserved strictly for `src/ostis/` (Phase 2).' },
+            {
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
             { name: 'react', message: '`src/core/` must remain UI/framework agnostic.' },
             { name: 'react-dom', message: '`src/core/` must remain DOM/React agnostic.' },
           ],
           patterns: [
+            {
+              group: ['ts-sc-client/*'],
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
             {
               group: [
                 '**/serialization/**',
@@ -69,7 +127,7 @@ export default tseslint.config(
       ],
     },
   },
-  // Layer boundary 2: `src/serialization/scs/` stays decoupled from GWF, rendering, input, app, and `ts-sc-client`.
+  // Layer boundary 3: `src/serialization/scs/` stays decoupled from GWF, rendering, input, app, ostis, and `ts-sc-client`.
   {
     files: ['src/serialization/scs/**/*.ts'],
     rules: {
@@ -77,20 +135,32 @@ export default tseslint.config(
         'error',
         {
           paths: [
-            { name: 'ts-sc-client', message: '`ts-sc-client` is reserved strictly for `src/ostis/` (Phase 2).' },
+            {
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
             { name: 'react', message: 'SCs codec cannot depend on React.' },
             { name: 'react-dom', message: 'SCs codec cannot depend on ReactDOM.' },
           ],
           patterns: [
             {
+              group: ['ts-sc-client/*'],
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+            {
               group: [
                 '**/gwf/**',
                 '../gwf/**',
                 '**/rendering/**',
+                '../rendering/**',
                 '**/input/**',
+                '../input/**',
                 '**/app/**',
+                '../app/**',
                 '**/ostis/**',
+                '../ostis/**',
                 '**/ide/**',
+                '../ide/**',
               ],
               message: '`src/serialization/scs/` cannot import GWF, rendering, input, app, ostis, or ide.',
             },
@@ -99,37 +169,51 @@ export default tseslint.config(
       ],
     },
   },
-  // Layer boundary 3: Legacy GWF type tables live exclusively inside `src/serialization/gwf/`.
+  // Layer boundary 4: `src/ostis/` is pure ES2023 headless wire client — only internal relative imports and `src/core/**` allowed.
   {
-    files: ['src/**/*.{ts,tsx}'],
-    ignores: ['src/serialization/gwf/**'],
+    files: ['src/ostis/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
-          paths: [{ name: 'ts-sc-client', message: '`ts-sc-client` is reserved strictly for `src/ostis/` (Phase 2).' }],
-          patterns: [
+          paths: [
             {
-              group: ['**/gwf/types*', '**/gwf/types.*'],
-              message: 'Legacy GWF type tables are isolated inside `src/serialization/gwf/`.',
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/ostis/`.',
             },
+            { name: 'react', message: '`src/ostis/` must remain headless ES2023 without React.' },
+            { name: 'react-dom', message: '`src/ostis/` must remain headless ES2023 without ReactDOM.' },
           ],
-        },
-      ],
-    },
-  },
-  // Layer boundary 4: `rendering/`, `input/`, `app/` cannot import `ts-sc-client` or legacy `gwf/types`.
-  {
-    files: ['src/rendering/**/*.{ts,tsx}', 'src/input/**/*.{ts,tsx}', 'src/app/**/*.{ts,tsx}'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [{ name: 'ts-sc-client', message: '`ts-sc-client` is reserved strictly for `src/ostis/` (Phase 2).' }],
           patterns: [
             {
-              group: ['**/serialization/gwf/types*', '**/gwf/types*'],
-              message: 'Legacy GWF type tables cannot leak into rendering, input, or app.',
+              regex: '^[^.]',
+              message: '`src/ostis/` is pure headless ES2023 with zero external or Node runtime dependencies.',
+            },
+            {
+              group: [
+                '**/app/**',
+                '**/app',
+                '../app/**',
+                './app/**',
+                '**/input/**',
+                '**/input',
+                '../input/**',
+                './input/**',
+                '**/rendering/**',
+                '**/rendering',
+                '../rendering/**',
+                './rendering/**',
+                '**/serialization/**',
+                '**/serialization',
+                '../serialization/**',
+                './serialization/**',
+                '**/gwf/**',
+                '../gwf/**',
+                '**/ide/**',
+                '**/ide',
+                '../ide/**',
+              ],
+              message: '`src/ostis/` may only import internally within `src/ostis/` or from `src/core/**`.',
             },
           ],
         },

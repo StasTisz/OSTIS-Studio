@@ -53,13 +53,7 @@ interface UpdateEntry {
 }
 
 function contentEqual(a: ScgContent, b: ScgContent): boolean {
-  return (
-    a.kind === b.kind &&
-    a.mimeType === b.mimeType &&
-    a.fileName === b.fileName &&
-    a.visible === b.visible &&
-    a.data === b.data
-  );
+  return a.kind === b.kind && a.mimeType === b.mimeType && a.fileName === b.fileName && a.data === b.data;
 }
 
 /**

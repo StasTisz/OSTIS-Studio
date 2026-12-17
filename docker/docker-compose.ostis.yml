@@ -4,15 +4,28 @@ services:
     image: ${SC_MACHINE_IMAGE:-ostis/sc-machine:0.10.2}
     restart: unless-stopped
     ports:
-      - '8090:8090'
+      - '${SC_SERVER_PORT:-8090}:8090'
     volumes:
-      - ${OSTIS_KB_DIR:-../.tmp/kb}:/knowledge-base
+      - ${OSTIS_KB_DIR:-./starter-kb}:/knowledge-base
     environment:
-      KB_PATH: /knowledge-base/repo.path
+      KB_PATH: ${KB_PATH:-/knowledge-base/repo.path}
       BINARY_PATH: /sc-machine/build/Release/bin
-      CONFIG_PATH: /knowledge-base/sc-machine.ini
+      EXTENSIONS_PATH: /sc-machine/build/Release/lib/extensions
+      CONFIG_PATH: ${CONFIG_PATH:-/knowledge-base/sc-machine.ini}
       SC_SERVER_HOST: 0.0.0.0
+      OSTIS_REBUILD_KB: ${OSTIS_REBUILD_KB:-0}
+      REBUILD_KB: ${REBUILD_KB:-0}
+    entrypoint: ['/bin/sh', '-ec']
     command:
-      - run
-      - -c
-      - /knowledge-base/sc-machine.ini
+      - |
+        if [ "$$OSTIS_REBUILD_KB" = "1" ] || [ "$$REBUILD_KB" = "1" ] || [ ! -d /knowledge-base/kb.bin ] || [ -z "$$(ls -A /knowledge-base/kb.bin 2>/dev/null)" ]; then
+          mkdir -p /knowledge-base/kb.bin
+          "$$BINARY_PATH/sc-builder" --clear -i "$$KB_PATH" -c "$$CONFIG_PATH"
+        fi
+        exec "$$BINARY_PATH/sc-machine" -c "$$CONFIG_PATH" -e "$$EXTENSIONS_PATH"
+    healthcheck:
+      test: ['CMD-SHELL', 'bash -c "exec 3<>/dev/tcp/127.0.0.1/8090 && exec 3<&- 3>&-"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s

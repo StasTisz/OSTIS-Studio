@@ -18,7 +18,7 @@ import {
   type ExternalDeltaResult,
 } from './documentSessionStore.ts';
 import { GeometryCache } from './geometryCache.ts';
-import type { ActiveGesture } from './gestureState.ts';
+import { gestureReferencesAny, type ActiveGesture } from './gestureState.ts';
 import { handleKeyDown, handleKeyUp } from './keyboard.ts';
 import { PointerRouter, type PointerRouterHost } from './pointerRouter.ts';
 import { SelectionStore } from './selectionStore.ts';
@@ -150,9 +150,20 @@ export class EditorController implements PointerRouterHost {
     if (count > 0) this.notify();
     return count;
   }
+  unbindScAddrs(elementIds?: Iterable<string>): number {
+    const count = this.session.unbindScAddrs(elementIds);
+    if (count > 0) this.notify();
+    return count;
+  }
   applyExternalDelta(delta: ScMemoryDelta, options?: ApplyExternalDeltaOptions): ExternalDeltaResult {
     const result = this.session.applyExternalDelta(delta, options);
     if (result.changed) {
+      if (result.deletedIds.length > 0) {
+        const activeGesture = this.pointerRouter.getGesture();
+        if (activeGesture !== null && gestureReferencesAny(activeGesture, new Set(result.deletedIds))) {
+          this.pointerRouter.setGesture(null);
+        }
+      }
       this.pruneMissingSelection();
       this.notify();
     }

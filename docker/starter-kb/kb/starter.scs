@@ -1,0 +1,28 @@
+sc_node_structure -> ostis_studio_workspace;;
+ostis_studio_workspace
+  => nrel_main_idtf:
+    [Рабочая область OSTIS Studio] (* <- lang_ru;; *);
+    [OSTIS Studio Workspace] (* <- lang_en;; *);;
+
+sc_node_class -> concept_ostis_system; concept_knowledge_base; concept_sc_agent; lang_ru; lang_en;;
+sc_node_non_role_relation -> nrel_main_idtf; nrel_inclusion;;
+
+concept_ostis_system
+  => nrel_main_idtf:
+    [OSTIS-система] (* <- lang_ru;; *);
+    [OSTIS system] (* <- lang_en;; *);;
+
+concept_knowledge_base
+  => nrel_main_idtf:
+    [База знаний] (* <- lang_ru;; *);
+    [Knowledge base] (* <- lang_en;; *);;
+
+concept_sc_agent
+  => nrel_main_idtf:
+    [sc-агент] (* <- lang_ru;; *);
+    [sc-agent] (* <- lang_en;; *);;
+
+ostis_studio_workspace = [*
+  concept_ostis_system -> concept_knowledge_base;;
+  concept_ostis_system -> concept_sc_agent;;
+*];;

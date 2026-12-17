@@ -1,33 +1,25 @@
 /*
  * Deterministic structural SCg auto-layout (pure ES2023, zero DOM).
  *
- * Orchestrates the phases, bottom-up over nested contours:
+ * Orchestrates full (`computeFullScgLayout`) and incremental (`computeIncrementalLayout`) layout:
  * 1. `context.ts`   — scope tree (cycle-safe), bus index, incident pairs, working positions.
  * 2. `satellites.ts`— edge attributes and link language tags taken out of the primary graph.
  * 3. `primaryGraph.ts` + `splitIntoComponents` — items, edges, footprints, components.
  * 4. `components.ts`+ `sugiyama.ts` — LR layered placement, edge routing, satellite placement.
  * 5. `packing.ts`   — shelf packing of components; the scope contour tightens around its content.
  * 6. `buses.ts`     — existing buses follow their owner nodes.
+ * 7. `incremental.ts` — pure pinned-element incremental layout for `@ostis-studio-layout:v1` & Stage 2 sync.
  *
  * The golden tests (`tests/golden.test.ts`) pin the exact coordinates on every real KBE sample.
  */
 
 import type { ScgDocument } from '../../core/model.ts';
-import { shiftUnroutedBuses } from './buses.ts';
-import { createLayoutContext } from './context.ts';
-import { layoutComponent } from './components.ts';
-import { layoutIncremental } from './incremental.ts';
-import { fitContourBox, packComponents } from './packing.ts';
-import { buildPrimaryGraph, splitIntoComponents } from './primaryGraph.ts';
-import { extractSatellites } from './satellites.ts';
+import { computeFullScgLayout } from './full.ts';
+import { computeIncrementalLayout } from './incremental.ts';
 import type { LayoutOptions, LayoutSnapshot } from './types.ts';
 
 /** Runs hierarchical SCg auto-layout (full or incremental when `options.pinnedIds` is set) and writes positions into `doc`. */
 export function layoutScgDocument(doc: ScgDocument, options: LayoutOptions = {}): void {
-  if (options.pinnedIds !== undefined && options.pinnedIds.size > 0) {
-    layoutIncremental(doc, options.pinnedIds, options, computeScgLayout);
-    return;
-  }
   const snapshot = computeScgLayout(doc, options);
   for (const [id, pos] of snapshot.nodePositions) {
     const el = doc.elements.get(id);
@@ -51,53 +43,13 @@ export function layoutScgDocument(doc: ScgDocument, options: LayoutOptions = {})
   }
 }
 
-/** Computes the new coordinates without touching the document. */
+/** Computes layout coordinates without touching the document (delegates to incremental mode when `options.pinnedIds` is non-empty). */
 export function computeScgLayout(doc: ScgDocument, options: LayoutOptions = {}): LayoutSnapshot {
-  const ctx = createLayoutContext(doc, options);
-
-  const routedBusIds = new Set<string>();
-  for (const scopeId of ctx.scopeOrder) {
-    const scopeNodes = ctx.directNodesByScope.get(scopeId) ?? [];
-    const scopeContours = ctx.directContoursByScope.get(scopeId) ?? [];
-    const directItemIds = new Set<string>([...scopeNodes.map((n) => n.id), ...scopeContours.map((c) => c.id)]);
-
-    const satellites = extractSatellites(ctx, scopeId, scopeNodes);
-    const graph = buildPrimaryGraph(
-      ctx,
-      scopeId,
-      scopeContours,
-      scopeNodes,
-      satellites.satelliteNodeIds,
-      satellites.linkTagsByLinkId,
-      satellites.edgeSatellitesByPair,
-    );
-    const components = splitIntoComponents(ctx, graph);
-
-    const laidComponents = components.map((comp) =>
-      layoutComponent(
-        ctx,
-        comp,
-        graph.primaryEdges,
-        graph.extents,
-        satellites.edgeSatellitesByPair,
-        satellites.linkTagsByLinkId,
-      ),
-    );
-    for (const lc of laidComponents) {
-      for (const bid of lc.busIds) routedBusIds.add(bid);
-    }
-
-    packComponents(ctx, laidComponents);
-    fitContourBox(ctx, scopeId, directItemIds);
+  if (options.pinnedIds !== undefined && options.pinnedIds.size > 0) {
+    return computeIncrementalLayout(doc, options.pinnedIds, options);
   }
-
-  shiftUnroutedBuses(ctx, routedBusIds);
-  return {
-    nodePositions: ctx.positions.nodePositions,
-    pairShapes: ctx.positions.pairShapes,
-    busPoints: ctx.positions.busPoints,
-    contourPoints: ctx.positions.contourPoints,
-  };
+  return computeFullScgLayout(doc, options);
 }
 
+export { computeIncrementalLayout } from './incremental.ts';
 export type { LayoutOptions, LayoutSnapshot } from './types.ts';

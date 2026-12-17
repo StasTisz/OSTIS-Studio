@@ -25,6 +25,10 @@ export interface ExternalDeltaResult {
   readonly deletedIds: readonly string[];
   readonly warnings: readonly string[];
   readonly changed: boolean;
+  /** `true` when local `CommandHistory` was cleared because the delta overlapped undo/redo entries. */
+  readonly historyReset: boolean;
+  /** Element ids that triggered `CommandHistory` invalidation (empty when `historyReset` is `false`). */
+  readonly historyConflictIds: readonly string[];
 }
 
 /**
@@ -145,8 +149,39 @@ export class DocumentSessionStore {
   }
 
   /**
+   * Clears `sc-memory` address bindings on the specified elements, or on every bound element in the
+   * document when `elementIds` is omitted (e.g. on disconnect or `sc-server` restart).
+   * Returns the number of elements whose `scAddr` was cleared.
+   */
+  unbindScAddrs(elementIds?: Iterable<string>): number {
+    let unboundCount = 0;
+    if (elementIds === undefined) {
+      for (const el of this.doc.elements.values()) {
+        if (el.scAddr === undefined) continue;
+        delete el.scAddr;
+        unboundCount++;
+      }
+    } else {
+      for (const id of elementIds) {
+        const el = this.doc.elements.get(id);
+        if (el === undefined || el.scAddr === undefined) continue;
+        delete el.scAddr;
+        unboundCount++;
+      }
+    }
+
+    if (unboundCount > 0) {
+      this.rebuildScAddrIndex();
+      this.revision++;
+    }
+    return unboundCount;
+  }
+
+  /**
    * Applies an incoming Stage 2 `ScMemoryDelta` (from `ScEvent` subscriptions or server sync)
    * atomically via core `ScgCommand`s, keeping `revision` and the `ScAddr` index in sync.
+   * When `recordInHistory` is `false` (default), safely invalidates local `CommandHistory` if any
+   * pending undo/redo command overlaps elements touched by the delta so `Ctrl+Z` never throws.
    */
   applyExternalDelta(delta: ScMemoryDelta, options: ApplyExternalDeltaOptions = {}): ExternalDeltaResult {
     const planned = planExternalDeltaCommands(this.doc, this.elementIdByScAddr, delta);
@@ -157,14 +192,42 @@ export class DocumentSessionStore {
         deletedIds: planned.deletedIds,
         warnings: planned.warnings,
         changed: false,
+        historyReset: false,
+        historyConflictIds: [],
       };
     }
 
     const composite = new CompositeCommand('Apply external sc-memory delta', planned.commands);
+    let historyReset = false;
+    let historyConflictIds: readonly string[] = [];
     if (options.recordInHistory) {
       this.history.execute(composite);
     } else {
+      // Snapshot parentId & scAddr on surviving elements so implicit orphan reparenting and
+      // ScAddr evictions are accurately classified as direct mutations without over-invalidating
+      // unrelated non-structural commands on referenced endpoints/containers.
+      const prevParentById = new Map<string, string>();
+      const prevAddrById = new Map<string, ScAddr | undefined>();
+      for (const el of this.doc.elements.values()) {
+        prevParentById.set(el.id, el.parentId);
+        prevAddrById.set(el.id, el.scAddr);
+      }
       composite.execute(this.doc);
+      const mutatedIds = new Set<string>([...planned.deletedIds, ...planned.updatedIds, ...planned.createdIds]);
+      for (const el of this.doc.elements.values()) {
+        if (prevParentById.has(el.id)) {
+          if (prevParentById.get(el.id) !== el.parentId || prevAddrById.get(el.id) !== el.scAddr) {
+            mutatedIds.add(el.id);
+          }
+        }
+      }
+      const referencedIds = new Set<string>();
+      for (const id of composite.getAffectedElementIds()) {
+        if (!mutatedIds.has(id)) referencedIds.add(id);
+      }
+      const conflict = this.history.invalidateOnConflict(mutatedIds, referencedIds);
+      historyReset = conflict.cleared;
+      historyConflictIds = conflict.conflictIds;
     }
     this.rebuildScAddrIndex();
     this.revision++;
@@ -174,6 +237,8 @@ export class DocumentSessionStore {
       deletedIds: planned.deletedIds,
       warnings: planned.warnings,
       changed: true,
+      historyReset,
+      historyConflictIds,
     };
   }
 

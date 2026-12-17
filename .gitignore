@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .tmp/
+docker/starter-kb/kb.bin/
 
 # Re-creatable external clones
 standards/ostis-standard/
@@ -13,6 +14,7 @@ IDEA.md
 ROADMAP.md
 .agents/
 docs/code-map.md
+docs/architecture.md
 plans/
 backups/
 *.tar.gz
