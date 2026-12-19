@@ -7,7 +7,16 @@
 
 import { isValidSystemIdtf } from '../core/model.ts';
 import type { ScAddr } from '../core/ostisBoundary.ts';
+import { isSupportedFormatIdtf } from './contentCodec.ts';
 import type { PullServiceKeynodes, RawPulledElement } from './graphPullHelpers.ts';
+import { isValidWireSystemIdtf } from './wireValidation.ts';
+
+function isMemberOfNestedContour(el: RawPulledElement, rootAddr: ScAddr): boolean {
+  for (const cAddr of el.memberOfContours.keys()) {
+    if (cAddr !== rootAddr) return true;
+  }
+  return false;
+}
 
 function addIncident(map: Map<ScAddr, Set<ScAddr>>, target: ScAddr, connector: ScAddr): void {
   let set = map.get(target);
@@ -99,15 +108,20 @@ export function foldInternalAuxiliaryTriples(
 
     // 1. Fold `X => nrel_system_identifier: [sys_idtf]`
     const sysNrelArc = findSingleIncomingFrom(el.addr, service.nrelSystemIdtfAddr, rawElements, incoming, outgoing);
+    const sysNrelEl = sysNrelArc !== undefined ? rawElements.get(sysNrelArc) : undefined;
     if (
       sysNrelArc !== undefined &&
       rootAddr !== service.nrelSystemIdtfAddr &&
       rootAddr !== dest.addr &&
+      !isMemberOfNestedContour(el, rootAddr) &&
+      !(sysNrelEl !== undefined && isMemberOfNestedContour(sysNrelEl, rootAddr)) &&
+      !isMemberOfNestedContour(dest, rootAddr) &&
       dest.scType.isLink() &&
       !dest.scType.isClass() &&
       dest.linkContent?.type === 'string' &&
       totalIncidentCount(dest.addr, incoming, outgoing) === 1 &&
-      isValidSystemIdtf(String(dest.linkContent.value))
+      isValidSystemIdtf(String(dest.linkContent.value)) &&
+      isValidWireSystemIdtf(String(dest.linkContent.value))
     ) {
       const idtf = String(dest.linkContent.value);
       if (target.systemIdtf === undefined || target.systemIdtf === idtf) {
@@ -121,16 +135,19 @@ export function foldInternalAuxiliaryTriples(
       continue;
     }
 
-    // 2. Fold `link => nrel_format: format_*`
+    // 2. Fold `link => nrel_format: format_*` (only built-in formats supported losslessly by contentCodec, M15)
     const fmtNrelArc = findSingleIncomingFrom(el.addr, service.nrelFormatAddr, rawElements, incoming, outgoing);
+    const fmtNrelEl = fmtNrelArc !== undefined ? rawElements.get(fmtNrelArc) : undefined;
     const fmtIdtf = service.formatIdtfByAddr.get(dest.addr) ?? dest.systemIdtf;
     if (
       fmtNrelArc !== undefined &&
       rootAddr !== service.nrelFormatAddr &&
       rootAddr !== dest.addr &&
+      !isMemberOfNestedContour(el, rootAddr) &&
+      !(fmtNrelEl !== undefined && isMemberOfNestedContour(fmtNrelEl, rootAddr)) &&
       target.scType.isLink() &&
       fmtIdtf !== undefined &&
-      fmtIdtf.startsWith('format_')
+      isSupportedFormatIdtf(fmtIdtf)
     ) {
       if (target.formatIdtf === undefined || target.formatIdtf === fmtIdtf) {
         target.formatIdtf = fmtIdtf;
@@ -146,8 +163,12 @@ export function foldInternalAuxiliaryTriples(
     // 3. Collect clean `X => nrel_main_idtf: [text] (* <- lang_*;; *)` candidates
     if (!foldMainIdtf || rootAddr === service.nrelMainIdtfAddr || rootAddr === dest.addr) continue;
     const mainNrelArc = findSingleIncomingFrom(el.addr, service.nrelMainIdtfAddr, rawElements, incoming, outgoing);
+    const mainNrelEl = mainNrelArc !== undefined ? rawElements.get(mainNrelArc) : undefined;
     if (
       mainNrelArc === undefined ||
+      isMemberOfNestedContour(el, rootAddr) ||
+      (mainNrelEl !== undefined && isMemberOfNestedContour(mainNrelEl, rootAddr)) ||
+      isMemberOfNestedContour(dest, rootAddr) ||
       !dest.scType.isLink() ||
       dest.scType.isClass() ||
       dest.linkContent?.type !== 'string' ||
@@ -171,6 +192,7 @@ export function foldInternalAuxiliaryTriples(
           incArc === undefined ||
           incArc.srcAddr === undefined ||
           incArc.srcAddr === rootAddr ||
+          isMemberOfNestedContour(incArc, rootAddr) ||
           !incArc.scType.isMembershipArc() ||
           !incArc.scType.isPos() ||
           totalIncidentCount(incArcAddr, incoming, outgoing) !== 0
@@ -247,9 +269,12 @@ export function foldInternalAuxiliaryTriples(
     candidateServiceNodes.add(service.nrelMainIdtfAddr);
   }
 
-  // Hide service nodes only when they have no remaining non-folded edges and are not the pulled root.
+  // Hide service nodes only when they have no remaining non-folded edges, are not the pulled root,
+  // and are not explicit members of a nested contour (M4).
   for (const svcAddr of candidateServiceNodes) {
-    if (svcAddr <= 0 || svcAddr === rootAddr || !rawElements.has(svcAddr)) continue;
+    if (svcAddr <= 0 || svcAddr === rootAddr) continue;
+    const svcEl = rawElements.get(svcAddr);
+    if (svcEl === undefined || isMemberOfNestedContour(svcEl, rootAddr)) continue;
     let hasSurvivingEdge = false;
     for (const c of incoming.get(svcAddr) ?? []) {
       if (!foldedAddrs.has(c)) {

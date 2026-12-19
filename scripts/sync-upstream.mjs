@@ -19,75 +19,104 @@ const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOCK_PATH = resolve(ROOT_DIR, 'standards/upstream.lock.json');
 const COMPOSE_PATH = resolve(ROOT_DIR, 'docker/docker-compose.ostis.yml');
 
-function normalizeImageArg(raw) {
+export const FETCH_TIMEOUT_MS = 15_000;
+
+const VALID_IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._/@:-]*$/;
+const COMPOSE_IMAGE_RE = /^([ \t]*image:\s*)(?:\$\{SC_MACHINE_IMAGE:-([^}\r\n]+)\}|(ostis\/sc-machine:[^\s#\r\n]+))/m;
+
+class CliUsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'CliUsageError';
+  }
+}
+
+export function normalizeImageArg(raw) {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.startsWith('-')) {
-    console.error(`Invalid --image value: "${raw}"`);
-    process.exit(2);
+  if (!trimmed || trimmed.startsWith('-') || !VALID_IMAGE_RE.test(trimmed)) {
+    throw new CliUsageError(`Invalid --image value: "${raw}"`);
   }
   return trimmed.includes('/') || trimmed.includes(':') ? trimmed : `ostis/sc-machine:${trimmed}`;
+}
+
+function normalizeRefArg(raw, flagLabel) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) {
+    throw new CliUsageError(`Invalid ${flagLabel} value: "${raw}"`);
+  }
+  return trimmed;
 }
 
 function readRequiredArgValue(argv, index, flagName) {
   const value = argv[index + 1];
   if (!value || value.startsWith('-')) {
-    console.error(`Missing value for ${flagName}`);
-    process.exit(2);
+    throw new CliUsageError(`Missing value for ${flagName}`);
   }
   return value;
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let checkOnly = false;
   let ref = null;
   let image = null;
+  let help = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--check') {
       checkOnly = true;
     } else if (arg === '--ref') {
-      ref = readRequiredArgValue(argv, i++, '--ref').trim();
+      ref = normalizeRefArg(readRequiredArgValue(argv, i++, '--ref'), '--ref');
     } else if (arg?.startsWith('--ref=')) {
-      const val = arg.slice('--ref='.length).trim();
-      if (!val || val.startsWith('-')) {
-        console.error(`Invalid --ref value: "${arg}"`);
-        process.exit(2);
-      }
-      ref = val;
+      ref = normalizeRefArg(arg.slice('--ref='.length), '--ref');
     } else if (arg === '--image') {
       image = normalizeImageArg(readRequiredArgValue(argv, i++, '--image'));
     } else if (arg?.startsWith('--image=')) {
       image = normalizeImageArg(arg.slice('--image='.length));
     } else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/sync-upstream.mjs [--ref <branch|tag|sha>] [--image <image|tag>] [--check]');
-      process.exit(0);
+      help = true;
     } else {
-      console.error(`Unknown argument: ${arg}`);
-      process.exit(2);
+      throw new CliUsageError(`Unknown argument: ${arg}`);
     }
   }
-  return { checkOnly, ref, image };
+  return { checkOnly, ref, image, help };
 }
 
-function sha256Hex(content) {
+export function sha256Hex(content) {
   return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
-function extractConnectorsFromGrammar(grammarText) {
+function stripBlockComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+export function extractConnectorsFromGrammar(grammarText) {
   const match = grammarText.match(/connector\s+returns\s*\[[^\]]+\]\s*:([\s\S]*?)\n\s*;/);
   if (!match) {
     throw new Error('Could not locate rule `connector` in scs.g4');
   }
-  const body = match[1];
-  const [activePart, deprecatedPart = ''] = body.split('// deprecated');
-  const extractLiterals = (chunk) => [...chunk.matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  return {
-    active: extractLiterals(activePart),
-    deprecated: extractLiterals(deprecatedPart),
-  };
+  // Remove C++ action block `{ ... }` if present and strip block comments before scanning literals.
+  const withoutBlocks = stripBlockComments(match[1]).replace(/\{[\s\S]*$/, '');
+  const active = [];
+  const deprecated = [];
+  let inDeprecated = false;
+
+  for (const rawLine of withoutBlocks.split(/\r?\n/)) {
+    const commentIdx = rawLine.indexOf('//');
+    const codePart = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
+    const commentPart = commentIdx >= 0 ? rawLine.slice(commentIdx + 2) : '';
+
+    for (const literalMatch of codePart.matchAll(/'([^']+)'/g)) {
+      if (inDeprecated) deprecated.push(literalMatch[1]);
+      else active.push(literalMatch[1]);
+    }
+    if (!inDeprecated && /^\s*deprecated\b/i.test(commentPart)) {
+      inDeprecated = true;
+    }
+  }
+  return { active, deprecated };
 }
 
-function diffSets(prevList, nextList) {
+export function diffSets(prevList, nextList) {
   const prev = new Set(prevList);
   const next = new Set(nextList);
   const added = nextList.filter((item) => !prev.has(item));
@@ -95,9 +124,69 @@ function diffSets(prevList, nextList) {
   return { added, removed };
 }
 
+export function buildRawGrammarUrl(repo, ref, upstreamPath) {
+  const encodedRef = ref.split('/').map(encodeURIComponent).join('/');
+  const encodedPath = upstreamPath.split('/').map(encodeURIComponent).join('/');
+  return `https://raw.githubusercontent.com/${repo}/${encodedRef}/${encodedPath}`;
+}
+
+export function extractComposeDefaultImage(composeText) {
+  const match = COMPOSE_IMAGE_RE.exec(composeText);
+  return match ? (match[2] ?? match[3] ?? null) : null;
+}
+
+export function applyComposeImageUpdate(composeText, nextImage) {
+  if (!COMPOSE_IMAGE_RE.test(composeText)) {
+    throw new Error('Could not locate sc-machine `image:` entry in docker/docker-compose.ostis.yml');
+  }
+  return composeText.replace(COMPOSE_IMAGE_RE, (_match, prefix) => `${prefix}\${SC_MACHINE_IMAGE:-${nextImage}}`);
+}
+
+export function evaluateSyncState({ localGrammar, upstreamGrammar, lock, ref, nextImage, composeText }) {
+  const localHash = sha256Hex(localGrammar);
+  const upstreamHash = sha256Hex(upstreamGrammar);
+  const localConnectors = extractConnectorsFromGrammar(localGrammar);
+  const upstreamConnectors = extractConnectorsFromGrammar(upstreamGrammar);
+  const activeDiff = diffSets(localConnectors.active, upstreamConnectors.active);
+  const deprecatedDiff = diffSets(localConnectors.deprecated, upstreamConnectors.deprecated);
+  const imageChanged = nextImage !== lock.scMachineImage;
+  const lockGrammarDrifted =
+    lock.scsGrammar.sha256 !== upstreamHash ||
+    lock.scsGrammar.connectorCount !== upstreamConnectors.active.length ||
+    lock.scsGrammar.deprecatedConnectorCount !== upstreamConnectors.deprecated.length;
+
+  const hasCompose = composeText !== null;
+  const composeDefaultImage = hasCompose ? extractComposeDefaultImage(composeText) : null;
+  const composeDrifted = hasCompose && composeDefaultImage !== nextImage;
+  const inSync =
+    localHash === upstreamHash && !lockGrammarDrifted && ref === lock.scMachineRef && !imageChanged && !composeDrifted;
+
+  // Validate compose replacement upfront before writing any files to keep sync atomic.
+  const updatedCompose =
+    !inSync && hasCompose && (imageChanged || composeDrifted)
+      ? applyComposeImageUpdate(composeText, nextImage)
+      : composeText;
+
+  return {
+    inSync,
+    localHash,
+    upstreamHash,
+    localConnectors,
+    upstreamConnectors,
+    activeDiff,
+    deprecatedDiff,
+    imageChanged,
+    lockGrammarDrifted,
+    composeDefaultImage,
+    composeDrifted,
+    updatedCompose,
+  };
+}
+
 async function fetchText(url) {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'ostis-studio-upstream-sync' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} fetching ${url}`);
@@ -107,19 +196,39 @@ async function fetchText(url) {
 
 async function fetchLatestCommitSha(repo, path, ref) {
   const url = `https://api.github.com/repos/${repo}/commits?sha=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}&per_page=1`;
-  const res = await fetch(url, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'ostis-studio-upstream-sync',
-    },
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  return Array.isArray(data) && data[0]?.sha ? data[0].sha : null;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ostis-studio-upstream-sync',
+      },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return {
+        sha: null,
+        warning: `Could not fetch upstream commit SHA (HTTP ${res.status}); keeping existing lock commit`,
+      };
+    }
+    const data = await res.json();
+    const sha = Array.isArray(data) && typeof data[0]?.sha === 'string' ? data[0].sha : null;
+    if (sha === null) {
+      return { sha: null, warning: 'GitHub commits API returned no commit SHA; keeping existing lock commit' };
+    }
+    return { sha, warning: null };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return { sha: null, warning: `Could not fetch upstream commit SHA (${detail}); keeping existing lock commit` };
+  }
 }
 
 async function main() {
-  const { checkOnly, ref: argRef, image: argImage } = parseArgs(process.argv.slice(2));
+  const { checkOnly, ref: argRef, image: argImage, help } = parseArgs(process.argv.slice(2));
+  if (help) {
+    console.log('Usage: node scripts/sync-upstream.mjs [--ref <branch|tag|sha>] [--image <image|tag>] [--check]');
+    return;
+  }
+
   const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
   const ref = argRef ?? lock.scMachineRef ?? 'main';
   const nextImage = argImage ?? lock.scMachineImage;
@@ -129,64 +238,45 @@ async function main() {
   const grammarUpstreamPath = lock.scsGrammar.upstreamPath;
 
   const localGrammar = readFileSync(grammarLocalPath, 'utf8');
-  const localHash = sha256Hex(localGrammar);
-  const localConnectors = extractConnectorsFromGrammar(localGrammar);
-
-  const rawUrl = `https://raw.githubusercontent.com/${repo}/${ref}/${grammarUpstreamPath}`;
+  const rawUrl = buildRawGrammarUrl(repo, ref, grammarUpstreamPath);
   console.log(`Fetching ${rawUrl} ...`);
   const upstreamGrammar = await fetchText(rawUrl);
-  const upstreamHash = sha256Hex(upstreamGrammar);
-  const upstreamConnectors = extractConnectorsFromGrammar(upstreamGrammar);
 
-  const activeDiff = diffSets(localConnectors.active, upstreamConnectors.active);
-  const deprecatedDiff = diffSets(localConnectors.deprecated, upstreamConnectors.deprecated);
-  const imageChanged = nextImage !== lock.scMachineImage;
-  const lockGrammarDrifted =
-    lock.scsGrammar.sha256 !== upstreamHash ||
-    lock.scsGrammar.connectorCount !== upstreamConnectors.active.length ||
-    lock.scsGrammar.deprecatedConnectorCount !== upstreamConnectors.deprecated.length;
   const hasCompose = existsSync(COMPOSE_PATH);
-  const composeImageMatch = hasCompose
-    ? readFileSync(COMPOSE_PATH, 'utf8').match(
-        /image:\s*\$\{SC_MACHINE_IMAGE:-([^}]+)\}|image:\s*(ostis\/sc-machine:[^\s]+)/,
-      )
-    : null;
-  const composeDefaultImage = composeImageMatch ? (composeImageMatch[1] ?? composeImageMatch[2]) : null;
-  const composeDrifted = hasCompose && composeDefaultImage !== nextImage;
+  const composeText = hasCompose ? readFileSync(COMPOSE_PATH, 'utf8') : null;
+  const state = evaluateSyncState({ localGrammar, upstreamGrammar, lock, ref, nextImage, composeText });
 
-  if (
-    localHash === upstreamHash &&
-    !lockGrammarDrifted &&
-    ref === lock.scMachineRef &&
-    !imageChanged &&
-    !composeDrifted
-  ) {
+  if (state.inSync) {
     console.log(
-      `Upstream scs.g4 is already in sync (${upstreamConnectors.active.length} active + ${upstreamConnectors.deprecated.length} deprecated connectors, image=${lock.scMachineImage}, sha256=${upstreamHash.slice(0, 12)}).`,
+      `Upstream scs.g4 is already in sync (${state.upstreamConnectors.active.length} active + ${state.upstreamConnectors.deprecated.length} deprecated connectors, image=${lock.scMachineImage}, sha256=${state.upstreamHash.slice(0, 12)}).`,
     );
     return;
   }
 
-  if (imageChanged) {
+  if (state.imageChanged) {
     console.log(`sc-machine image change: ${lock.scMachineImage} -> ${nextImage}`);
   }
-  if (composeDrifted) {
+  if (state.composeDrifted) {
     console.log(
-      `docker/docker-compose.ostis.yml image drift: ${composeDefaultImage ?? '(missing/unrecognized image line)'} -> ${nextImage}`,
+      `docker/docker-compose.ostis.yml image drift: ${state.composeDefaultImage ?? '(missing/unrecognized image line)'} -> ${nextImage}`,
     );
   }
-  if (lockGrammarDrifted && localHash === upstreamHash) {
+  if (state.lockGrammarDrifted && state.localHash === state.upstreamHash) {
     console.log('standards/upstream.lock.json scsGrammar metadata differs from local scs.g4.');
   }
-  if (localHash !== upstreamHash) {
+  if (state.localHash !== state.upstreamHash) {
     console.log('Upstream scs.g4 differs from local copy:');
-    if (activeDiff.added.length > 0) console.log(`  + Added active connectors: ${activeDiff.added.join(' ')}`);
-    if (activeDiff.removed.length > 0) console.log(`  - Removed active connectors: ${activeDiff.removed.join(' ')}`);
-    if (deprecatedDiff.added.length > 0) {
-      console.log(`  + Added deprecated connectors: ${deprecatedDiff.added.join(' ')}`);
+    if (state.activeDiff.added.length > 0) {
+      console.log(`  + Added active connectors: ${state.activeDiff.added.join(' ')}`);
     }
-    if (deprecatedDiff.removed.length > 0) {
-      console.log(`  - Removed deprecated connectors: ${deprecatedDiff.removed.join(' ')}`);
+    if (state.activeDiff.removed.length > 0) {
+      console.log(`  - Removed active connectors: ${state.activeDiff.removed.join(' ')}`);
+    }
+    if (state.deprecatedDiff.added.length > 0) {
+      console.log(`  + Added deprecated connectors: ${state.deprecatedDiff.added.join(' ')}`);
+    }
+    if (state.deprecatedDiff.removed.length > 0) {
+      console.log(`  - Removed deprecated connectors: ${state.deprecatedDiff.removed.join(' ')}`);
     }
   }
 
@@ -195,8 +285,11 @@ async function main() {
     process.exit(1);
   }
 
-  const commitSha = (await fetchLatestCommitSha(repo, grammarUpstreamPath, ref)) ?? lock.scsGrammar.commit;
-  writeFileSync(grammarLocalPath, upstreamGrammar, 'utf8');
+  const commitResult = await fetchLatestCommitSha(repo, grammarUpstreamPath, ref);
+  if (commitResult.warning !== null) {
+    console.warn(`Warning: ${commitResult.warning}`);
+  }
+  const commitSha = commitResult.sha ?? lock.scsGrammar.commit;
 
   const updatedLock = {
     ...lock,
@@ -205,21 +298,16 @@ async function main() {
     scsGrammar: {
       ...lock.scsGrammar,
       commit: commitSha,
-      sha256: upstreamHash,
-      connectorCount: upstreamConnectors.active.length,
-      deprecatedConnectorCount: upstreamConnectors.deprecated.length,
+      sha256: state.upstreamHash,
+      connectorCount: state.upstreamConnectors.active.length,
+      deprecatedConnectorCount: state.upstreamConnectors.deprecated.length,
     },
   };
-  writeFileSync(LOCK_PATH, `${JSON.stringify(updatedLock, null, 2)}\n`, 'utf8');
 
-  if ((imageChanged || composeDrifted) && existsSync(COMPOSE_PATH)) {
-    const compose = readFileSync(COMPOSE_PATH, 'utf8');
-    const imageRe = /image:\s*\$\{SC_MACHINE_IMAGE:-[^}]+\}|image:\s*ostis\/sc-machine:[^\s]+/;
-    if (!imageRe.test(compose)) {
-      throw new Error('Could not locate sc-machine `image:` entry in docker/docker-compose.ostis.yml');
-    }
-    const updatedCompose = compose.replace(imageRe, `image: \${SC_MACHINE_IMAGE:-${nextImage}}`);
-    writeFileSync(COMPOSE_PATH, updatedCompose, 'utf8');
+  writeFileSync(grammarLocalPath, upstreamGrammar, 'utf8');
+  writeFileSync(LOCK_PATH, `${JSON.stringify(updatedLock, null, 2)}\n`, 'utf8');
+  if (hasCompose && (state.imageChanged || state.composeDrifted) && state.updatedCompose !== null) {
+    writeFileSync(COMPOSE_PATH, state.updatedCompose, 'utf8');
     console.log(`Updated docker/docker-compose.ostis.yml default image to ${nextImage}.`);
   }
 
@@ -227,7 +315,10 @@ async function main() {
   console.log('Next step: run `npm run check:upstream` to verify mapping tables and sc-builder.');
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+const isMainModule = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(err instanceof CliUsageError ? 2 : 1);
+  });
+}

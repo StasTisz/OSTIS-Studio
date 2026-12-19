@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { byKind, validateDocument } from '../src/core/document.ts';
 import { getDisplayIdtf } from '../src/core/model.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
-import { readScs } from '../src/serialization/scs/read.ts';
+import { readScs, ScsParseError } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 import { assertValidScs } from './helpers/scsCheck.ts';
 
@@ -172,4 +172,49 @@ test('foldMainIdtf guards preserve link meta-arcs, pair refs, untagged links, co
   ]) {
     assert.ok(exported.text.includes(text), `round-trip lost text "${text}"`);
   }
+});
+
+test('foldMainIdtf and hubBusThreshold honor boundary thresholds, variable/shared guards, and propagate parse errors', () => {
+  // 1. hubBusThreshold boundary: threshold - 1 branches => 0 buses; threshold branches => 1 bus
+  const makeHubScs = (branches: number): string => {
+    const targets = Array.from({ length: branches }, (_, i) => `t_${i}`).join('; ');
+    return `sc_node_class -> hub;;\nsc_node -> ${targets};;\nhub -> ${targets};;\n`;
+  };
+  const below = readScs(makeHubScs(3), { hubBusThreshold: 4 });
+  assert.equal(byKind(below.document, 'bus').length, 0, 'hub below threshold must not get ScgBus');
+  const atThreshold = readScs(makeHubScs(4), { hubBusThreshold: 4 });
+  assert.equal(byKind(atThreshold.document, 'bus').length, 1, 'hub at threshold must receive ScgBus');
+  const disabled = readScs(makeHubScs(8), { hubBusThreshold: 0 });
+  assert.equal(byKind(disabled.document, 'bus').length, 0, 'hubBusThreshold: 0 disables hub buses');
+
+  // 2. Variable nrel_main_idtf arcs (`_=>`), variable lang_* arcs (`_->`), and shared links are NOT destructively folded
+  const guardedScs = `
+    sc_node_class -> lang_ru; concept_var_arc; concept_var_lang; concept_shared_a; concept_shared_b;;
+    sc_node_non_role_relation -> nrel_main_idtf;;
+    concept_var_arc _=> nrel_main_idtf: [Переменная дуга] (* <- lang_ru;; *);;
+    concept_var_lang => nrel_main_idtf: [Переменный язык] (* <-_ lang_ru;; *);;
+    shared_link = [Общая ссылка];;
+    lang_ru -> shared_link;;
+    concept_shared_a => nrel_main_idtf: shared_link;;
+    concept_shared_b => nrel_main_idtf: shared_link;;
+  `;
+  const guarded = readScs(guardedScs, { foldMainIdtf: true });
+  assert.deepEqual(guarded.warnings, []);
+  assert.deepEqual(validateDocument(guarded.document), []);
+  const nodes = byKind(guarded.document, 'node');
+  assert.equal(nodes.find((n) => n.systemIdtf === 'concept_var_arc')?.mainIdtfs['lang_ru'], undefined);
+  assert.equal(nodes.find((n) => n.systemIdtf === 'concept_var_lang')?.mainIdtfs['lang_ru'], undefined);
+  assert.ok(
+    nodes.some((n) => n.content.data === 'Общая ссылка'),
+    'shared mainIdtf link must not be deleted',
+  );
+  const exported = writeScs(guarded.document);
+  assertValidScs(exported.text);
+
+  // 3. Invalid SCs still throws ScsParseError with line/column even when folding/hubBus options are enabled
+  assert.throws(
+    () => readScs('concept_a => nrel_main_idtf: [unclosed', { foldMainIdtf: true, hubBusThreshold: 4 }),
+    (err: unknown) =>
+      err instanceof ScsParseError && err.line === 1 && err.column >= 1 && /unclosed|content/i.test(err.message),
+  );
 });

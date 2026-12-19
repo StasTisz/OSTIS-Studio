@@ -45,16 +45,19 @@ export function readScs(input: string, options: ScsReadOptions = {}): ScsReadRes
   }
 
   const preservedLinkCounts = new Map<string, number>();
+  const layoutNodeKeys = new Set<string>();
   for (const [key, entry] of Object.entries(layout.nodes)) {
+    layoutNodeKeys.add(key);
     if (!key.includes('link:')) continue;
     const baseKey = key.replace(/#\d+$/, '');
     preservedLinkCounts.set(baseKey, (preservedLinkCounts.get(baseKey) ?? 0) + 1 + (entry.aliases?.length ?? 0));
   }
   const built = buildDocumentFromIr(ir, {
     ...options,
-    foldMainIdtf: layout.foldMainIdtf ?? options.foldMainIdtf ?? true,
+    foldMainIdtf: options.foldMainIdtf ?? layout.foldMainIdtf ?? true,
     preserveTopologyForLayout: true,
     preservedLinkCounts,
+    layoutNodeKeys,
   });
   const restoredIds = applyScsLayout(built.document, layout);
   return {

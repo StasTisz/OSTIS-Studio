@@ -11,9 +11,10 @@ import {
   NODE_RADIUS,
   NODE_VAR_HALF,
   closestDotOnPolyline,
+  contourDepth,
+  effectiveContourArea,
   isVisibleLink,
   pointInPolygon,
-  polygonArea,
   type LinkBox,
   type SceneGeometry,
 } from './geometry.ts';
@@ -79,6 +80,8 @@ export function hitTest(
   toleranceScene: number,
   options: HitTestOptions = {},
 ): HitResult | null {
+  if (!Number.isFinite(scenePoint.x) || !Number.isFinite(scenePoint.y)) return null;
+  const tol = Number.isFinite(toleranceScene) && toleranceScene >= 0 ? toleranceScene : 0;
   const excludeIds = options.excludeIds;
   const elements: ScgElement[] = [...doc.elements.values()].reverse();
 
@@ -86,7 +89,7 @@ export function hitTest(
   let bestNode: HitResult | null = null;
   for (const el of elements) {
     if (el.kind !== 'node' || excludeIds?.has(el.id)) continue;
-    const dist = hitNode(el, scenePoint, toleranceScene, geometry.linkBoxes.get(el.id));
+    const dist = hitNode(el, scenePoint, tol, geometry.linkBoxes.get(el.id));
     if (dist !== null && (bestNode === null || dist < bestNode.distance)) {
       bestNode = {
         elementId: el.id,
@@ -106,7 +109,7 @@ export function hitTest(
     const poly = geometry.pairPolylines.get(el.id);
     if (poly === undefined || poly.length < 2) continue;
     const hit = closestDotOnPolyline(poly, scenePoint);
-    if (hit.distance <= toleranceScene + PAIR_HIT_HALF_WIDTH) {
+    if (hit.distance <= tol + PAIR_HIT_HALF_WIDTH) {
       if (bestPair === null || hit.distance < bestPair.distance) {
         bestPair = {
           elementId: el.id,
@@ -127,7 +130,7 @@ export function hitTest(
     const poly = geometry.busPolylines.get(el.id) ?? el.points;
     if (poly.length < 2) continue;
     const hit = closestDotOnPolyline(poly, scenePoint);
-    if (hit.distance <= toleranceScene + BUS_WIDTH / 2) {
+    if (hit.distance <= tol + BUS_WIDTH / 2) {
       if (bestBus === null || hit.distance < bestBus.distance) {
         bestBus = {
           elementId: el.id,
@@ -141,18 +144,25 @@ export function hitTest(
   }
   if (bestBus !== null) return bestBus;
 
-  // 4. Contours (prefer smallest-area nested contour containing/bordering the point).
-  let bestContour: { hit: HitResult; area: number } | null = null;
+  // 4. Contours (prefer deepest nested contour, then smallest effective area; ignore <3 points).
+  let bestContour: { hit: HitResult; depth: number; area: number } | null = null;
   for (const el of elements) {
     if (el.kind !== 'contour' || excludeIds?.has(el.id)) continue;
     const contour: ScgContour = el;
+    if (contour.points.length < 3) continue;
     const edgeHit = closestDotOnPolyline(contour.points, scenePoint, true);
     const inside = pointInPolygon(contour.points, scenePoint);
-    if (inside || edgeHit.distance <= toleranceScene) {
-      const area = polygonArea(contour.points);
+    if (inside || edgeHit.distance <= tol) {
+      const depth = contourDepth(doc, contour);
+      const area = effectiveContourArea(contour.points);
       const distance = inside ? 0 : edgeHit.distance;
-      if (bestContour === null || area < bestContour.area) {
+      if (
+        bestContour === null ||
+        depth > bestContour.depth ||
+        (depth === bestContour.depth && area < bestContour.area)
+      ) {
         bestContour = {
+          depth,
           area,
           hit: {
             elementId: contour.id,
@@ -178,6 +188,16 @@ export function hitTestScreen(
   pointerKind: PointerKind,
   options?: HitTestOptions,
 ): HitResult | null {
+  if (
+    !Number.isFinite(viewport.zoom) ||
+    viewport.zoom <= 0 ||
+    !Number.isFinite(viewport.panX) ||
+    !Number.isFinite(viewport.panY) ||
+    !Number.isFinite(screenPoint.x) ||
+    !Number.isFinite(screenPoint.y)
+  ) {
+    return null;
+  }
   const scenePoint = screenToScene(viewport, screenPoint);
   const toleranceScene = DEFAULT_HIT_TOLERANCE_PX[pointerKind] / viewport.zoom;
   return hitTest(doc, geometry, scenePoint, toleranceScene, options);
@@ -217,8 +237,9 @@ export function hitHandle(
   scenePoint: Point,
   toleranceScene: number,
 ): HandleHit | null {
-  if (selectedIds.size === 0) return null;
-  const maxDist = toleranceScene + HANDLE_HIT_RADIUS;
+  if (selectedIds.size === 0 || !Number.isFinite(scenePoint.x) || !Number.isFinite(scenePoint.y)) return null;
+  const tol = Number.isFinite(toleranceScene) && toleranceScene >= 0 ? toleranceScene : 0;
+  const maxDist = tol + HANDLE_HIT_RADIUS;
 
   let bestVertex: HandleHit | null = null;
   let bestMidpoint: HandleHit | null = null;
@@ -250,8 +271,8 @@ export function hitHandle(
           const a = poly[i];
           const b = poly[i + 1];
           if (a === undefined || b === undefined) continue;
-          const midX = (a.x + b.x) / 2;
-          const midY = (a.y + b.y) / 2;
+          const midX = a.x * 0.5 + b.x * 0.5;
+          const midY = a.y * 0.5 + b.y * 0.5;
           const dist = Math.hypot(scenePoint.x - midX, scenePoint.y - midY);
           if (dist <= maxDist && (bestMidpoint === null || dist < bestMidpoint.distance)) {
             bestMidpoint = {
@@ -274,12 +295,20 @@ export function hitHandle(
  * Finds an existing bend vertex on any element (selected or not) that can be safely erased
  * without violating minimum point counts (`pair` >= 0, `bus` > 2, `contour` > 3).
  */
-export function hitErasableVertex(doc: ScgDocument, scenePoint: Point, toleranceScene: number): HandleHit | null {
-  const maxDist = toleranceScene + HANDLE_HIT_RADIUS;
+export function hitErasableVertex(
+  doc: ScgDocument,
+  scenePoint: Point,
+  toleranceScene: number,
+  excludeIds?: ReadonlySet<string>,
+): HandleHit | null {
+  if (!Number.isFinite(scenePoint.x) || !Number.isFinite(scenePoint.y)) return null;
+  const tol = Number.isFinite(toleranceScene) && toleranceScene >= 0 ? toleranceScene : 0;
+  const maxDist = tol + HANDLE_HIT_RADIUS;
   let best: HandleHit | null = null;
+  const elements = [...doc.elements.values()].reverse();
 
-  for (const el of doc.elements.values()) {
-    if (el.kind === 'node') continue;
+  for (const el of elements) {
+    if (el.kind === 'node' || excludeIds?.has(el.id)) continue;
     if (el.kind === 'bus' && el.points.length <= 2) continue;
     if (el.kind === 'contour' && el.points.length <= 3) continue;
 

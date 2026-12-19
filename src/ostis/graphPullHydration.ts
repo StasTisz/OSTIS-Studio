@@ -23,6 +23,7 @@ import {
   type ScTemplateParams,
   type ScTemplateTriple,
 } from './types.ts';
+import { isValidWireSystemIdtf } from './wireValidation.ts';
 
 /** Resolves a target `ScAddr` or `system_idtf` string read-only, throwing on invalid/missing targets. */
 export async function resolvePullTargetAddr(
@@ -45,24 +46,6 @@ export async function resolvePullTargetAddr(
     throw new ScServerError('RPC_ERROR', `Element with system identifier "${trimmed}" was not found in sc-memory`);
   }
   return found;
-}
-
-/** Finds link `ScAddr`s matching `query` via substring search, degrading to exact match if disabled. */
-export async function findLinkAddrsByTextQuery(
-  client: ScGraphPullPort,
-  query: string,
-  options?: ScRpcCallOptions,
-): Promise<ScAddr[]> {
-  try {
-    const rows = await client.searchLinksByContentSubstrings([query], options);
-    return rows[0] ?? [];
-  } catch (err) {
-    if (err instanceof ScServerError && err.code === 'RPC_ERROR') {
-      const rows = await client.searchLinksByContents([query], options);
-      return rows[0] ?? [];
-    }
-    throw err;
-  }
 }
 
 const KNOWN_FORMAT_IDTFS: readonly string[] = [
@@ -147,7 +130,7 @@ export function makeReverseAnyRelationTemplate(linkAddr: ScAddr): ScTemplateInpu
 }
 
 /** Builds a unified forward relation template `[srcAddr, VarCommonArc:_arc, Unknown:_dest]` + `[Unknown:_rel, VarPermPosArc:_nrel, _arc]`. */
-function makeForwardAnyRelationTemplate(srcAddr: ScAddr): ScTemplateInput {
+export function makeForwardAnyRelationTemplate(srcAddr: ScAddr): ScTemplateInput {
   return triplesTemplate([
     [
       { type: 'addr', value: srcAddr },
@@ -436,7 +419,7 @@ export async function hydratePulledIdentifiers(
 
   for (const item of pendingSys) {
     const text = textByLink.get(item.linkAddr);
-    if (text === undefined || !isValidSystemIdtf(text)) continue;
+    if (text === undefined || !isValidSystemIdtf(text) || !isValidWireSystemIdtf(text)) continue;
     const el = rawElements.get(item.targetAddr);
     if (el === undefined || el.systemIdtf !== undefined) continue;
     el.systemIdtf = text;
@@ -460,22 +443,21 @@ export async function hydratePulledIdentifiers(
     if (langs === undefined) continue;
     const el = rawElements.get(item.targetAddr);
     if (el === undefined) continue;
-    const isSharedLink = (mainLinkRefCounts.get(item.linkAddr) ?? 0) > 1;
+    const targetRefCount = mainLinkRefCounts.get(item.linkAddr) ?? 0;
+    // Treat links shared across multiple targets OR tagged with multiple languages as shared (M14).
+    const isSharedLink = targetRefCount > 1 || langs.length > 1;
     for (const { lang, langArcAddr } of langs) {
       if (el.mainIdtfs.has(lang)) continue;
+      const baseRecord = {
+        linkAddr: item.linkAddr,
+        commonArcAddr: item.commonArcAddr,
+        nrelArcAddr: item.nrelArcAddr,
+        langArcAddr,
+        text,
+      };
       el.mainIdtfs.set(lang, {
         text,
-        ...(isSharedLink
-          ? {}
-          : {
-              record: {
-                linkAddr: item.linkAddr,
-                commonArcAddr: item.commonArcAddr,
-                nrelArcAddr: item.nrelArcAddr,
-                langArcAddr,
-                text,
-              },
-            }),
+        ...(isSharedLink ? { sharedRecord: baseRecord } : { record: baseRecord }),
       });
     }
   }

@@ -28,6 +28,14 @@ import {
   type ScTemplateTripleItem,
 } from '../../src/ostis/types.ts';
 import { toLinkContentTypeCode, unwrapScTypeBits } from '../../src/ostis/wireCodec.ts';
+import {
+  assertFloat32Value,
+  assertInt32Value,
+  assertScAddr,
+  assertSearchNumericValue,
+  isValidWireSystemIdtf,
+} from '../../src/ostis/wireValidation.ts';
+import type { CapturedWireFrame, MockWebSocket } from './mockScSocket.ts';
 
 interface StoredElement {
   readonly addr: ScAddr;
@@ -58,7 +66,10 @@ function matchesTemplateType(actualBits: number, requiredBits: number): boolean 
  */
 export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynodeQueryPort {
   private nextAddr = 1;
+  private nextEventId = 0;
+  private readonly freeAddrs: ScAddr[] = [];
   private readonly elements = new Map<ScAddr, StoredElement>();
+  readonly activeEvents = new Map<number, { readonly type: string; readonly addr: ScAddr }>();
 
   readonly rpcCounts = {
     checkElements: 0,
@@ -161,9 +172,113 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   /* ----------------------------------------------------- Protocol Port Methods */
 
+  /**
+   * Simulates `ScProtocolClient.checkElements` (which bisects raw `InvalidParams` into `ScType.Unknown`).
+   * For raw `sc-server@0.10.2` wire-level `InvalidParams` behavior, see `handleWireFrame` below.
+   */
   async checkElements(addrs: readonly ScAddr[]): Promise<ScType[]> {
     this.rpcCounts.checkElements++;
-    return addrs.map((addr) => this.elements.get(addr)?.type ?? ScType.Unknown);
+    for (let i = 0; i < addrs.length; i++) {
+      assertScAddr(addrs[i]!, `Mock check_elements[${i}]`, 'check_elements', true);
+    }
+    return addrs.map((addr) => (addr === 0 ? ScType.Unknown : (this.elements.get(addr)?.type ?? ScType.Unknown)));
+  }
+
+  /**
+   * Simulates raw `sc-server@0.10.2` wire frames faithfully (including non-atomic `events.create` leaks,
+   * unattributed `content` crashes with prefix mutation, `InvalidParams` on deleted `check_elements`,
+   * and `InvalidParams` on invalid `keynodes` system identifiers).
+   */
+  handleWireFrame(frame: CapturedWireFrame, socket: MockWebSocket): void {
+    const reply = (status: 0 | 1, payload: unknown, errors: unknown = []): void => {
+      socket.simulateJsonMessage({ id: frame.id, status, event: 0, payload, errors });
+    };
+    if (frame.type === 'check_elements') {
+      const addrs = frame.payload as number[];
+      const out: number[] = [];
+      for (const addr of addrs) {
+        if (addr === 0) {
+          out.push(0);
+          continue;
+        }
+        const el = this.elements.get(addr);
+        if (el === undefined) {
+          reply(0, null, 'InvalidParams: Specified sc-element sc-address is invalid to get sc-type.\nLine:477');
+          return;
+        }
+        out.push(el.type.value);
+      }
+      reply(1, out);
+      return;
+    }
+    if (frame.type === 'content') {
+      const items = frame.payload as Array<{ command: string; addr?: number; type?: string; data?: string | number }>;
+      if (items[0]?.command === 'get') {
+        const out: Array<{ type: string; value: string | number }> = [];
+        for (const item of items) {
+          const el = this.elements.get(item.addr!);
+          if (el === undefined || !el.type.isLink() || this.unreadableLinkAddrs.has(el.addr)) {
+            reply(0, null, 'InvalidParams: Specified sc-element is not a link.\nLine:706');
+            return;
+          }
+          out.push({ type: el.contentType ?? 'string', value: el.contentValue ?? '' });
+        }
+        reply(1, out);
+        return;
+      }
+      if (items[0]?.command === 'set') {
+        const out: number[] = [];
+        for (const item of items) {
+          const el = this.elements.get(item.addr!);
+          if (el === undefined || !el.type.isLink()) {
+            reply(0, null, 'InvalidParams: Specified sc-element is not a link.\nLine:666');
+            return;
+          }
+          el.contentType = item.type === 'binary' ? 'string' : (item.type as 'int' | 'float' | 'string');
+          el.contentValue = item.data;
+          out.push(1);
+        }
+        reply(1, out);
+        return;
+      }
+    }
+    if (frame.type === 'keynodes') {
+      const reqs = frame.payload as Array<{ command: string; idtf: string; elType?: number }>;
+      const out: number[] = [];
+      for (const req of reqs) {
+        if (!isValidWireSystemIdtf(req.idtf)) {
+          reply(0, null, 'InvalidParams: Specified system identifier is invalid.\nLine:1191');
+          return;
+        }
+        const existing = this.findBySystemIdtfSync(req.idtf);
+        if (existing > 0) out.push(existing);
+        else if (req.command === 'find') out.push(0);
+        else out.push(this.seedKeynode(req.idtf, new ScType(req.elType!)));
+      }
+      reply(1, out);
+      return;
+    }
+    if (frame.type === 'events') {
+      const req = frame.payload as { create?: Array<{ type: string; addr: number }>; delete?: number[] };
+      if (req.create) {
+        const created: number[] = [];
+        for (const spec of req.create) {
+          if (!this.elements.has(spec.addr)) {
+            reply(0, null, 'InvalidParams: Specified sc-element sc-address is invalid.\nLine:174');
+            return;
+          }
+          const id = this.nextEventId++;
+          this.activeEvents.set(id, { type: spec.type, addr: spec.addr });
+          created.push(id);
+        }
+        reply(1, created);
+        return;
+      }
+      if (req.delete) {
+        for (const id of req.delete) this.activeEvents.delete(id);
+        reply(1, req.delete);
+      }
+    }
   }
 
   async createElements(items: readonly ScConstructionItem[]): Promise<ScAddr[]> {
@@ -193,6 +308,11 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
           throw new ScServerError('VALIDATION_ERROR', `Mock create_elements[${i}]: expected link`);
         }
         const code = toLinkContentTypeCode(item.contentType);
+        if (code === SC_LINK_CONTENT_TYPE.Int) {
+          assertInt32Value(item.content as number, `Mock create_elements[${i}]`, 'create_elements');
+        } else if (code === SC_LINK_CONTENT_TYPE.Float) {
+          assertFloat32Value(item.content as number, `Mock create_elements[${i}]`, 'create_elements');
+        }
         const addr = this.allocElement(scType);
         const el = this.elements.get(addr)!;
         el.contentType =
@@ -212,6 +332,7 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
           }
           return created[ref.value]!;
         }
+        assertScAddr(ref.value, `Mock create_elements[${i}] endpoint addr`, 'create_elements', false);
         if (!this.elements.has(ref.value)) {
           throw new ScServerError('RPC_ERROR', `Mock create_elements[${i}]: endpoint addr ${ref.value} does not exist`);
         }
@@ -227,18 +348,23 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async deleteElements(addrs: readonly ScAddr[]): Promise<boolean> {
     this.rpcCounts.deleteElements++;
+    for (let i = 0; i < addrs.length; i++) {
+      assertScAddr(addrs[i]!, `Mock delete_elements[${i}]`, 'delete_elements', true);
+    }
     if (this.failNextDeleteElementsError !== null) {
       const err = this.failNextDeleteElementsError;
       this.failNextDeleteElementsError = null;
       throw err;
     }
 
-    // Cascade-erase incident connectors recursively, matching `sc-memory` semantics.
+    // Cascade-erase incident connectors recursively, matching `sc-memory` semantics,
+    // and recycle freed `ScAddr`s via LIFO free-list just like `ostis/sc-machine:0.10.2`.
     const queue = [...addrs];
     while (queue.length > 0) {
       const target = queue.shift()!;
       if (!this.elements.has(target)) continue;
       this.elements.delete(target);
+      this.freeAddrs.push(target);
       for (const el of this.elements.values()) {
         if (el.src === target || el.trg === target) {
           queue.push(el.addr);
@@ -255,7 +381,10 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
       this.failNextSetLinkContentsError = null;
       throw err;
     }
-    return items.map((item) => {
+    return items.map((item, idx) => {
+      assertScAddr(item.addr, `Mock content[set][${idx}].addr`, 'content', false);
+      if (item.type === 'int') assertInt32Value(item.data as number, `Mock content[set][${idx}]`, 'content');
+      if (item.type === 'float') assertFloat32Value(item.data as number, `Mock content[set][${idx}]`, 'content');
       const el = this.elements.get(item.addr);
       if (el === undefined || !el.type.isLink()) {
         throw new ScServerError('RPC_ERROR', `Mock content[set]: addr ${item.addr} is not a live link`);
@@ -268,6 +397,9 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async getLinkContentsSettled(addrs: readonly ScAddr[]): Promise<ScBatchItemOutcome<ScLinkContentValue>[]> {
     this.rpcCounts.getLinkContentsSettled++;
+    for (let i = 0; i < addrs.length; i++) {
+      assertScAddr(addrs[i]!, `Mock content[get][${i}].addr`, 'content', false);
+    }
     return addrs.map((addr) => {
       if (this.unreadableLinkAddrs.has(addr)) {
         return { ok: false, error: `Simulated unreadable link ${addr}` };
@@ -288,7 +420,8 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async searchLinksByContents(contents: readonly (string | number)[]): Promise<ScAddr[][]> {
     this.rpcCounts.searchLinksByContents++;
-    return contents.map((query) => {
+    return contents.map((query, idx) => {
+      if (typeof query === 'number') assertSearchNumericValue(query, `Mock content[find][${idx}]`);
       const hits: ScAddr[] = [];
       for (const el of this.elements.values()) {
         if (el.type.isLink() && el.contentValue === query) hits.push(el.addr);
@@ -299,14 +432,21 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async searchLinksByContentSubstrings(substrings: readonly string[]): Promise<ScAddr[][]> {
     this.rpcCounts.searchLinksByContentSubstrings++;
+    for (let i = 0; i < substrings.length; i++) {
+      if (substrings[i]!.length === 0) {
+        throw new ScServerError('VALIDATION_ERROR', `Mock content[find_links_by_substr][${i}] must be non-empty`, {
+          action: 'content',
+        });
+      }
+    }
     if (this.disableSubstringSearch) {
       throw new ScServerError('RPC_ERROR', 'search_by_substring is disabled', { action: 'content' });
     }
+    // Live `sc-server@0.10.2` `find_links_by_substr` is case-sensitive!
     return substrings.map((sub) => {
-      const lower = sub.toLowerCase();
       const hits: ScAddr[] = [];
       for (const el of this.elements.values()) {
-        if (el.type.isLink() && typeof el.contentValue === 'string' && el.contentValue.toLowerCase().includes(lower)) {
+        if (el.type.isLink() && typeof el.contentValue === 'string' && el.contentValue.includes(sub)) {
           hits.push(el.addr);
         }
       }
@@ -316,6 +456,16 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async queryKeynodes(requests: readonly ScKeynodeRequest[]): Promise<ScAddr[]> {
     this.rpcCounts.queryKeynodes++;
+    for (let i = 0; i < requests.length; i++) {
+      const req = requests[i]!;
+      if (!isValidWireSystemIdtf(req.idtf)) {
+        throw new ScServerError(
+          'VALIDATION_ERROR',
+          `Mock keynodes[${i}].idtf must be a valid non-empty ASCII system identifier, got ${JSON.stringify(req.idtf)}`,
+          { action: 'keynodes' },
+        );
+      }
+    }
     return requests.map((req) => {
       const found = this.findBySystemIdtfSync(req.idtf);
       if (found > 0) return found;
@@ -401,7 +551,7 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
   /* ----------------------------------------------------- Internal Helpers */
 
   private allocElement(type: ScType, src?: ScAddr, trg?: ScAddr): ScAddr {
-    const addr = this.nextAddr++;
+    const addr = this.freeAddrs.pop() ?? this.nextAddr++;
     this.elements.set(addr, { addr, type, src, trg });
     return addr;
   }

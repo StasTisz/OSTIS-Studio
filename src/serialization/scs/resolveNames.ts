@@ -6,7 +6,14 @@
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgDocument, ScgNode } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
-import { isScsIdtfConst, isValidScsSystemIdtf, mapNodeToScs, SCS_RESERVED_KEYNODES } from './mapping.ts';
+import {
+  isDeprecatedReservedKeynode,
+  isScsIdtfConst,
+  isValidScsSystemIdtf,
+  isValidScsUrlLiteral,
+  mapNodeToScs,
+  SCS_RESERVED_KEYNODES,
+} from './mapping.ts';
 import {
   collectElementMainIdtfs,
   type MutableScopePlan,
@@ -15,7 +22,7 @@ import {
 } from './resolveTypes.ts';
 
 function createEmptyScopePlan(): MutableScopePlan {
-  return { nodeIds: [], contourIds: [], pairsBeforeContours: [], pairsAfterContours: [] };
+  return { nodeIds: [], contourIds: [], contourStage: [], pairsBeforeContours: [], pairsAfterContours: [] };
 }
 
 function isTextLikeLink(element: ScgNode): boolean {
@@ -40,16 +47,32 @@ export function buildCanonicalNodeMap(
   doc: ScgDocument,
   mappedKeynodes: ReadonlyMap<string, string>,
   drawnMainIdtfs: ReadonlyMap<string, Record<string, string>>,
+  warnings?: string[],
 ): Map<string, string> {
+  const warnedAliasCycles = new Set<string>();
   const explicitCanon = (id: string): string => {
-    const seen = new Set<string>([id]);
+    const path: string[] = [id];
+    const indexById = new Map<string, number>([[id, 0]]);
     let current = id;
     for (;;) {
       const el = doc.elements.get(current);
       if (el?.kind !== 'node' || el.visualAliasOfId === undefined) return current;
       const next = doc.elements.get(el.visualAliasOfId);
-      if (next?.kind !== 'node' || seen.has(next.id)) return current;
-      seen.add(next.id);
+      if (next?.kind !== 'node') return current;
+      const cycleStart = indexById.get(next.id);
+      if (cycleStart !== undefined) {
+        let minId = path[cycleStart]!;
+        for (let i = cycleStart + 1; i < path.length; i++) {
+          if (path[i]! < minId) minId = path[i]!;
+        }
+        if (warnings !== undefined && !warnedAliasCycles.has(minId)) {
+          warnedAliasCycles.add(minId);
+          warnings.push(`Node "${minId}": visualAliasOfId cycle broken`);
+        }
+        return minId;
+      }
+      indexById.set(next.id, path.length);
+      path.push(next.id);
       current = next.id;
     }
   };
@@ -57,12 +80,16 @@ export function buildCanonicalNodeMap(
   const firstBySemanticKey = new Map<string, string>();
   const semanticAliasOf = new Map<string, string>();
 
-  // Reserve explicit user nodes with a standard keynode `systemIdtf` so mapped GWF clones can reuse them cleanly.
+  // Reserve explicit user nodes with a standard keynode `systemIdtf` per scope so mapped GWF clones reuse them cleanly.
   const explicitStdByIdtf = new Map<string, string>();
   for (const element of doc.elements.values()) {
     if (element.kind !== 'node' || explicitCanon(element.id) !== element.id) continue;
-    if (element.systemIdtf !== '' && !explicitStdByIdtf.has(element.systemIdtf)) {
-      explicitStdByIdtf.set(element.systemIdtf, element.id);
+    if (element.content.kind !== 'empty' || !ScType.from(element.scType).isConst()) continue;
+    if (element.systemIdtf !== '') {
+      const scopedStdKey = `${element.parentId}\0${element.systemIdtf}`;
+      if (!explicitStdByIdtf.has(scopedStdKey)) {
+        explicitStdByIdtf.set(scopedStdKey, element.id);
+      }
     }
   }
 
@@ -75,9 +102,10 @@ export function buildCanonicalNodeMap(
 
     const mappedStd = mappedKeynodes.get(element.id);
     if (mappedStd !== undefined) {
-      const target = explicitStdByIdtf.get(mappedStd) ?? firstBySemanticKey.get(`std\0${mappedStd}`);
+      const scopedStdKey = `${element.parentId}\0${mappedStd}`;
+      const target = explicitStdByIdtf.get(scopedStdKey) ?? firstBySemanticKey.get(`std\0${scopedStdKey}`);
       if (target === undefined) {
-        firstBySemanticKey.set(`std\0${mappedStd}`, element.id);
+        firstBySemanticKey.set(`std\0${scopedStdKey}`, element.id);
       } else if (target !== element.id) {
         semanticAliasOf.set(element.id, target);
       }
@@ -96,9 +124,9 @@ export function buildCanonicalNodeMap(
     let key: string | undefined;
     if (element.systemIdtf === '') {
       if (entries.length > 0) {
-        key = `main\0${element.scType}\0${entriesKey}`;
+        key = `main\0${element.parentId}\0${element.scType}\0${entriesKey}`;
       }
-    } else if (isValidScsSystemIdtf(element.systemIdtf) && !SCS_RESERVED_KEYNODES.has(element.systemIdtf)) {
+    } else if (isValidScsSystemIdtf(element.systemIdtf) && !isDeprecatedReservedKeynode(element.systemIdtf)) {
       key = `sys\0${element.parentId}\0${element.scType}\0${element.systemIdtf}\0${entriesKey}`;
     }
     if (key === undefined) continue;
@@ -134,19 +162,24 @@ export function resolveScopes(
     if (element.kind === 'contour') contourIds.add(element.id);
   }
 
-  // Contours taking part in a parentId cycle leave the cycle and move to the top level.
+  // Contours taking part in a parentId cycle leave the cycle and move to the top level;
+  // non-cyclic children pointing into a cycle keep their valid parent contour.
   const cyclicContours = new Set<string>();
   for (const element of doc.elements.values()) {
     if (element.kind !== 'contour') continue;
-    const visited = new Set<string>([element.id]);
+    const indexById = new Map<string, number>([[element.id, 0]]);
+    let step = 1;
     let current = element.parentId;
     while (contourIds.has(current)) {
-      if (visited.has(current)) {
-        cyclicContours.add(element.id);
-        warnings.push(`Contour "${element.id}": parent cycle broken, moved to top level`);
+      const cycleStart = indexById.get(current);
+      if (cycleStart !== undefined) {
+        if (cycleStart === 0) {
+          cyclicContours.add(element.id);
+          warnings.push(`Contour "${element.id}": parent cycle broken, moved to top level`);
+        }
         break;
       }
-      visited.add(current);
+      indexById.set(current, step++);
       const parent = doc.elements.get(current);
       if (parent?.kind !== 'contour') break;
       current = parent.parentId;
@@ -189,7 +222,8 @@ export function resolveNodesAndContours(
   nodes: Map<string, ResolvedNode>;
   contours: Map<string, ResolvedContour>;
 } {
-  const usedIds = new Set<string>(mappedKeynodes.values());
+  const blockedStdIdtfs = new Set<string>();
+  const usedIds = new Set<string>();
   for (const element of doc.elements.values()) {
     if (
       element.kind === 'node' &&
@@ -197,13 +231,21 @@ export function resolveNodesAndContours(
     ) {
       continue;
     }
-    if (
-      (element.kind === 'node' || element.kind === 'contour') &&
-      isValidScsSystemIdtf(element.systemIdtf) &&
-      !SCS_RESERVED_KEYNODES.has(element.systemIdtf)
-    ) {
-      usedIds.add(element.systemIdtf);
+    if (element.kind === 'node' || element.kind === 'contour') {
+      const disallowedReserved =
+        element.kind === 'node' && element.content.kind === 'empty'
+          ? isDeprecatedReservedKeynode(element.systemIdtf)
+          : SCS_RESERVED_KEYNODES.has(element.systemIdtf);
+      if (isValidScsSystemIdtf(element.systemIdtf) && !disallowedReserved) {
+        usedIds.add(element.systemIdtf);
+        if (element.kind === 'contour' || element.content.kind !== 'empty' || !ScType.from(element.scType).isConst()) {
+          blockedStdIdtfs.add(element.systemIdtf);
+        }
+      }
     }
+  }
+  for (const stdId of mappedKeynodes.values()) {
+    if (!blockedStdIdtfs.has(stdId)) usedIds.add(stdId);
   }
 
   let nodeCounter = 0;
@@ -242,7 +284,7 @@ export function resolveNodesAndContours(
       if (mapped.warning !== undefined) warnings.push(`Node "${element.id}": ${mapped.warning}`);
 
       const stdKeynode = mappedKeynodes.get(element.id);
-      if (stdKeynode !== undefined) {
+      if (stdKeynode !== undefined && !blockedStdIdtfs.has(stdKeynode)) {
         nodes.set(element.id, {
           element,
           scsId: stdKeynode,
@@ -263,24 +305,30 @@ export function resolveNodesAndContours(
         ? rawMainIdtfs.filter((entry) => entry.text !== element.content.data)
         : rawMainIdtfs;
       const effectiveSystemIdtf = isRedundantLinkSystemIdtf(element) ? '' : element.systemIdtf;
+      const isEffectiveUrl = element.content.kind === 'url' && isValidScsUrlLiteral(element.content.data);
+      const idConstancy: 'const' | 'var' = isEffectiveUrl ? 'const' : mapped.constancy;
+      const disallowedReserved =
+        element.content.kind === 'empty'
+          ? isDeprecatedReservedKeynode(effectiveSystemIdtf)
+          : SCS_RESERVED_KEYNODES.has(effectiveSystemIdtf);
 
       let scsId: string;
       if (effectiveSystemIdtf === '') {
-        scsId = allocNodeId(mapped.constancy);
+        scsId = allocNodeId(idConstancy);
       } else if (
         isValidScsSystemIdtf(effectiveSystemIdtf) &&
-        !SCS_RESERVED_KEYNODES.has(effectiveSystemIdtf) &&
-        isScsIdtfConst(effectiveSystemIdtf) === (mapped.constancy === 'const')
+        !disallowedReserved &&
+        isScsIdtfConst(effectiveSystemIdtf) === (idConstancy === 'const')
       ) {
         scsId = effectiveSystemIdtf;
       } else {
-        scsId = allocNodeId(mapped.constancy);
+        scsId = allocNodeId(idConstancy);
         if (!mainIdtfs.some((entry) => entry.text === effectiveSystemIdtf)) {
           mainIdtfs.push({ text: effectiveSystemIdtf });
         }
         const why = !isValidScsSystemIdtf(effectiveSystemIdtf)
           ? 'is not a valid SCs system identifier'
-          : SCS_RESERVED_KEYNODES.has(effectiveSystemIdtf)
+          : disallowedReserved
             ? 'is a reserved keynode'
             : 'has a "_" prefix that contradicts the node constancy';
         warnings.push(

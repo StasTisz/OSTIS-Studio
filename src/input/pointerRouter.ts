@@ -43,7 +43,12 @@ export class PointerRouter implements TouchHost {
     this.gesture = gesture;
   }
 
-  /** Cancels any active gesture, pen lock, and touch tracking state (used on tool switch / doc load). */
+  /** True when a pointer gesture, active pen lock, or touch burst is currently in progress. */
+  hasActiveState(): boolean {
+    return this.gesture !== null || this.activePenPointerId !== null || this.touchTracker.size > 0;
+  }
+
+  /** Cancels any active gesture, pen lock, and touch tracking state (used on tool switch / doc load / reset). */
   reset(): void {
     this.gesture = null;
     this.activePenPointerId = null;
@@ -61,9 +66,9 @@ export class PointerRouter implements TouchHost {
   }
 
   onPointerDown(sample: PointerSample): void {
-    // Stylus priority / palm rejection: ignore touch while pen is active, and cancel
+    // Stylus priority / palm rejection: ignore touch and mouse while pen is active, and cancel
     // ongoing touch gestures immediately if the pen touches down.
-    if (sample.pointerType === 'touch' && this.activePenPointerId !== null) return;
+    if (sample.pointerType !== 'pen' && this.activePenPointerId !== null) return;
     if (sample.pointerType === 'pen') {
       if (this.touchTracker.size > 0) this.touchTracker.clear();
       if (this.gesture !== null && this.gesture.pointerId !== sample.pointerId) this.gesture = null;
@@ -84,7 +89,7 @@ export class PointerRouter implements TouchHost {
   }
 
   onPointerMove(sample: PointerSample): void {
-    if (sample.pointerType === 'touch' && this.activePenPointerId !== null) return;
+    if (sample.pointerType !== 'pen' && this.activePenPointerId !== null) return;
     if (sample.pointerType === 'touch') {
       this.touchTracker.move(sample);
       return;
@@ -99,6 +104,7 @@ export class PointerRouter implements TouchHost {
           this.host.getGeometry(),
           screenToScene(vp, { x: sample.x, y: sample.y }),
           DEFAULT_HIT_TOLERANCE_PX[sample.pointerType] / vp.zoom,
+          { excludeIds: this.host.getHiddenIds() },
         );
         if (this.selection.setHoveredId(hit?.elementId ?? null)) this.host.notify();
       }

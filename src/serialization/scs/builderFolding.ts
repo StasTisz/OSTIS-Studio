@@ -74,6 +74,7 @@ function buildPreservedBudget(
   ir: ScsIr,
   preservedLinkCounts: ReadonlyMap<string, number> | undefined,
   foldCandidateLinkKeys: ReadonlySet<string>,
+  layoutNodeKeys?: ReadonlySet<string>,
 ): Map<string, number> {
   if (preservedLinkCounts === undefined || preservedLinkCounts.size === 0) return new Map();
   const remaining = new Map(preservedLinkCounts);
@@ -93,6 +94,14 @@ function buildPreservedBudget(
   for (const decl of ir.declaredInlineLinks) {
     if (!decl.ref.url && !decl.ref.isVar) consume(decl.scopeIrId, decl.ref.key, decl.ref.data);
   }
+  for (const [scopeKey, link] of ir.namedLinksByScope) {
+    if (link.url || link.isVar) continue;
+    const sepIdx = scopeKey.indexOf('\0');
+    const name = sepIdx >= 0 ? scopeKey.slice(sepIdx + 1) : scopeKey;
+    const explicitKey = buildScopedKey(irScopeKey(ir, link.scopeIrId), name);
+    if (layoutNodeKeys !== undefined && layoutNodeKeys.has(explicitKey)) continue;
+    consume(link.scopeIrId, `named:${scopeKey}`, link.data);
+  }
   return remaining;
 }
 
@@ -105,6 +114,7 @@ function buildPreservedBudget(
 export function analyzeFoldableMainIdtfs(
   ir: ScsIr,
   preservedLinkCounts?: ReadonlyMap<string, number>,
+  layoutNodeKeys?: ReadonlySet<string>,
 ): MainIdtfFoldPlan {
   const referencedPairIrIds = new Set<string>();
   const triplesTouchingLink = new Map<string, IrTriple[]>();
@@ -180,7 +190,7 @@ export function analyzeFoldableMainIdtfs(
     foldCandidateLinkKeys.add(t.dst.key);
   }
 
-  const remainingPreserved = buildPreservedBudget(ir, preservedLinkCounts, foldCandidateLinkKeys);
+  const remainingPreserved = buildPreservedBudget(ir, preservedLinkCounts, foldCandidateLinkKeys, layoutNodeKeys);
   const foldedMainTriples = new Map<string, FoldedMainIdtf>();
   const foldedTagTripleIds = new Set<string>();
   const foldedServiceNames = new Set<string>();

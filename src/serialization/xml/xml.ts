@@ -50,6 +50,27 @@ export function xmlAttr(element: XmlElement, name: string): string | undefined {
 }
 
 const NAME = /[A-Za-z_:][-A-Za-z0-9._:]*/y;
+const XML_NAME_EXACT = /^[A-Za-z_:][-A-Za-z0-9._:]*$/;
+/** Maximum element nesting depth accepted by `parseXml` before throwing `XmlError`. */
+export const MAX_XML_DEPTH = 512;
+
+/** True when `name` is a valid XML 1.0 attribute/element name in our supported ASCII subset. */
+export function isValidXmlName(name: string): boolean {
+  return XML_NAME_EXACT.test(name);
+}
+
+/** True when `cp` is allowed by XML 1.0 Fifth Edition `Char` production. */
+function isValidXmlCodePoint(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
 const PREDEFINED_ENTITIES: Record<string, string> = {
   lt: '<',
   gt: '>',
@@ -71,11 +92,11 @@ function decodeEntities(raw: string, fail: Fail): string {
     if (semi < 0) fail('unterminated entity reference', amp);
     const name = raw.slice(amp + 1, semi);
     if (name.startsWith('#')) {
-      const hex = name[1] === 'x' || name[1] === 'X';
+      const hex = name[1] === 'x';
       const digits = name.slice(hex ? 2 : 1);
       if (!(hex ? /^[0-9a-f]+$/i : /^[0-9]+$/).test(digits)) fail(`malformed character reference "&${name};"`, amp);
       const codePoint = Number.parseInt(digits, hex ? 16 : 10);
-      if (codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+      if (!isValidXmlCodePoint(codePoint)) {
         fail(`character reference "&${name};" is out of range`, amp);
       }
       out += String.fromCodePoint(codePoint);
@@ -98,6 +119,8 @@ class Reader {
 
   parse(): XmlDocument {
     if (this.source.charCodeAt(0) === 0xfeff) this.pos = 1;
+    const docStart = this.pos;
+    this.validateRawXmlChars(docStart);
     let declaration: XmlAttribute[] = [];
     let root: XmlElement | undefined;
     for (;;) {
@@ -105,14 +128,41 @@ class Reader {
       if (this.done()) break;
       if (this.at('<!--')) this.skipComment();
       else if (this.at('<?')) {
-        const instruction = this.readProcessingInstruction();
+        const piStart = this.pos;
+        const instruction = this.readProcessingInstruction(piStart === docStart && root === undefined);
         if (root === undefined && instruction.name === 'xml') declaration = instruction.attrs;
       } else if (this.at('<!')) this.fail('declarations such as DOCTYPE are not supported');
       else if (root !== undefined) this.fail('unexpected content after the root element');
-      else root = this.readElement();
+      else root = this.readElement(1);
     }
     if (root === undefined) throw new XmlError('the document has no root element', 1, 1);
     return { declaration, root };
+  }
+
+  private validateRawXmlChars(start: number): void {
+    for (let i = start; i < this.source.length; i++) {
+      const code = this.source.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const low = this.source.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          i++;
+          continue;
+        }
+        this.fail(
+          `invalid XML 1.0 character (lone surrogate U+${code.toString(16).toUpperCase().padStart(4, '0')})`,
+          i,
+        );
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        this.fail(
+          `invalid XML 1.0 character (lone surrogate U+${code.toString(16).toUpperCase().padStart(4, '0')})`,
+          i,
+        );
+      }
+      if (!isValidXmlCodePoint(code)) {
+        this.fail(`invalid XML 1.0 character U+${code.toString(16).toUpperCase().padStart(4, '0')}`, i);
+      }
+    }
   }
 
   /* ------------------------------------------------------------ scanners */
@@ -148,23 +198,37 @@ class Reader {
   }
 
   private skipComment(): void {
-    const end = this.source.indexOf('-->', this.pos + 4);
+    const contentStart = this.pos + 4;
+    const end = this.source.indexOf('-->', contentStart);
     if (end < 0) this.fail('unterminated comment');
+    const body = this.source.slice(contentStart, end);
+    const badDoubleDash = body.indexOf('--');
+    if (badDoubleDash >= 0) this.fail('comment cannot contain "--"', contentStart + badDoubleDash);
+    if (body.endsWith('-')) this.fail('comment cannot end with "--->"', end - 1);
     this.pos = end + 3;
   }
 
-  private readProcessingInstruction(): { name: string; attrs: XmlAttribute[] } {
+  private readProcessingInstruction(allowXmlDecl: boolean): { name: string; attrs: XmlAttribute[] } {
+    const piStart = this.pos;
     this.pos += 2;
     const name = this.readName();
+    if (name.toLowerCase() === 'xml' && (!allowXmlDecl || name !== 'xml')) {
+      this.fail('XML declaration is only allowed at the very start of the document', piStart);
+    }
     const attrs: XmlAttribute[] = [];
     for (;;) {
+      const beforeSpace = this.pos;
       this.skipSpace();
       if (this.done()) this.fail(`processing instruction "<?${name}" is not closed`);
       if (this.at('?>')) {
         this.pos += 2;
         return { name, attrs };
       }
+      const attrStart = this.pos;
       const attrName = this.readName();
+      if (attrStart === beforeSpace) {
+        this.fail(`expected whitespace before attribute "${attrName}" in "<?${name}"`, attrStart);
+      }
       this.skipSpace();
       if (!this.at('=')) this.fail(`expected "=" after attribute "${attrName}" in "<?${name}"`);
       this.pos++;
@@ -177,24 +241,28 @@ class Reader {
   private readAttrValue(owner: string, attrName: string): string {
     const quote = this.source[this.pos];
     if (quote !== '"' && quote !== "'") this.fail(`expected a quoted value for attribute "${attrName}" in <${owner}>`);
-    const end = this.source.indexOf(quote, this.pos + 1);
+    const valueStart = this.pos + 1;
+    const end = this.source.indexOf(quote, valueStart);
     if (end < 0) this.fail(`unterminated value of attribute "${attrName}" in <${owner}>`);
-    const raw = this.source.slice(this.pos + 1, end);
+    const raw = this.source.slice(valueStart, end);
     this.pos = end + 1;
-    if (raw.includes('<')) this.fail(`attribute "${attrName}" in <${owner}> contains "<"`);
+    if (raw.includes('<'))
+      this.fail(`attribute "${attrName}" in <${owner}> contains "<"`, valueStart + raw.indexOf('<'));
     // XML attribute-value normalisation: literal whitespace becomes a single space.
-    return decodeEntities(raw.replace(/[\t\n\r]/g, ' '), (message) => this.fail(message, this.pos));
+    return decodeEntities(raw.replace(/[\t\n\r]/g, ' '), (message, at) => this.fail(message, valueStart + at));
   }
 
   /* ------------------------------------------------------------ elements */
 
-  private readElement(): XmlElement {
+  private readElement(depth: number): XmlElement {
     const offset = this.pos;
+    if (depth > MAX_XML_DEPTH) this.fail(`maximum XML nesting depth (${MAX_XML_DEPTH}) exceeded`, offset);
     this.pos++; // '<'
     const name = this.readName();
     const attrs: XmlAttribute[] = [];
     let hasChildren = true;
     for (;;) {
+      const beforeSpace = this.pos;
       this.skipSpace();
       if (this.done()) this.fail(`unexpected end of document inside <${name}>`);
       if (this.at('>')) {
@@ -206,7 +274,11 @@ class Reader {
         hasChildren = false;
         break;
       }
+      const attrStart = this.pos;
       const attrName = this.readName();
+      if (attrStart === beforeSpace) {
+        this.fail(`expected whitespace before attribute "${attrName}" in <${name}>`, attrStart);
+      }
       this.skipSpace();
       if (!this.at('=')) this.fail(`expected "=" after attribute "${attrName}" in <${name}>`);
       this.pos++;
@@ -240,15 +312,19 @@ class Reader {
         text += this.source.slice(this.pos, end);
         this.pos = end + 3;
       } else if (this.at('<?')) {
-        this.readProcessingInstruction();
+        this.readProcessingInstruction(false);
       } else if (this.at('<!')) {
         this.fail('declarations are not supported inside elements');
       } else if (this.at('<')) {
-        children.push(this.readElement());
+        children.push(this.readElement(depth + 1));
       } else {
-        const end = this.source.indexOf('<', this.pos);
+        const textStart = this.pos;
+        const end = this.source.indexOf('<', textStart);
         const stop = end < 0 ? this.source.length : end;
-        text += decodeEntities(this.source.slice(this.pos, stop), (message) => this.fail(message));
+        const raw = this.source.slice(textStart, stop);
+        const cdataEnd = raw.indexOf(']]>');
+        if (cdataEnd >= 0) this.fail('character data cannot contain "]]>"', textStart + cdataEnd);
+        text += decodeEntities(raw, (message, at) => this.fail(message, textStart + at));
         this.pos = stop;
       }
     }
@@ -263,23 +339,23 @@ export function parseXml(source: string): XmlDocument {
 
 /* -------------------------------------------------------------- writer */
 
-function isInvalidXmlCodeUnit(code: number): boolean {
-  return (
-    code <= 0x08 ||
-    code === 0x0b ||
-    code === 0x0c ||
-    (code >= 0x0e && code <= 0x1f) ||
-    code === 0xfffe ||
-    code === 0xffff
-  );
-}
-
-/** Removes characters XML 1.0 forbids (control characters, non-characters). */
+/** Removes characters XML 1.0 forbids (control characters, non-characters, and lone surrogates). */
 export function stripInvalidXmlChars(text: string): string {
   let out = '';
   let segmentStart = 0;
   for (let i = 0; i < text.length; i++) {
-    if (isInvalidXmlCodeUnit(text.charCodeAt(i))) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        i++;
+        continue;
+      }
+      if (i > segmentStart) out += text.slice(segmentStart, i);
+      segmentStart = i + 1;
+      continue;
+    }
+    if ((code >= 0xdc00 && code <= 0xdfff) || !isValidXmlCodePoint(code)) {
       if (i > segmentStart) out += text.slice(segmentStart, i);
       segmentStart = i + 1;
     }
@@ -355,6 +431,7 @@ export class XmlWriter {
   }
 
   end(name: string): this {
+    if (this.depth === 0) throw new XmlError(`cannot close <${name}>: no open element`, 1, 1);
     this.parts.push(`${'    '.repeat(--this.depth)}</${name}>\n`);
     return this;
   }

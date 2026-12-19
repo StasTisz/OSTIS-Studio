@@ -6,7 +6,6 @@
  */
 
 import {
-  ReconnectPairCommand,
   SetContentCommand,
   SetMainIdtfCommand,
   SetNodeTypeCommand,
@@ -19,22 +18,30 @@ import type { ScgCommand } from '../core/history.ts';
 import { isValidSystemIdtf, type ScgContent, type ScgDocument, type ScgElement } from '../core/model.ts';
 import type { ScAddr, ScMemoryDelta, SemanticElementProjection } from '../core/ostisBoundary.ts';
 import { isValidNodeScType, isValidPairScType, syncNodeLinkBit } from '../core/types.ts';
+import { reconcileMemberContourAliasesForUpdatedNode } from './externalDeltaAliases.ts';
 import {
+  computeResolvableCreatedIds,
   mapProjId,
   planCreatedContours,
   planCreatedNodes,
   planCreatedPairs,
   resolveParentId,
   type DeltaCreateContext,
+  type LivePairEndpoints,
 } from './externalDeltaCreate.ts';
 import {
   ScAddrClaimTracker,
   appendDeleteCommands,
+  closeFinalDeletesForLivePairs,
   computeCascadeDeleteSet,
   computeNodeAndBusDeleteSet,
+  filterAcyclicPairReconnects,
   planContourParentCommands,
+  planPairReconnectCommands,
   resolveSemanticEndpointId,
   resolveTargetByIdOrAddr,
+  sanitizeScAddr,
+  type DesiredPairReconnect,
   type PlannedPairEndpoints,
 } from './externalDeltaHelpers.ts';
 
@@ -65,11 +72,17 @@ function resolveDesiredPairEndpoint(
   rawCurrentId: string,
   incomingId: string | undefined,
   projectionIdToLocalId: ReadonlyMap<string, string>,
+  replacedInPhase3: ReadonlyMap<string, string>,
   deletedIds: ReadonlySet<string>,
   knownElementIds: ReadonlySet<string>,
 ): { readonly reconnectTo?: string; readonly missingTarget?: boolean } {
   if (incomingId === undefined) return {};
-  const mappedIncoming = mapProjId(incomingId, projectionIdToLocalId);
+  let mappedIncoming = mapProjId(incomingId, projectionIdToLocalId);
+  const seen = new Set<string>();
+  while (replacedInPhase3.has(mappedIncoming) && !seen.has(mappedIncoming)) {
+    seen.add(mappedIncoming);
+    mappedIncoming = replacedInPhase3.get(mappedIncoming)!;
+  }
   if (!deletedIds.has(rawCurrentId) && resolveSemanticEndpointId(doc, rawCurrentId) === mappedIncoming) {
     return {};
   }
@@ -84,6 +97,8 @@ function planElementUpdate(
   currentParentId: string,
   ctx: DeltaCreateContext,
   finalDeleteSet: ReadonlySet<string>,
+  allDeletedIds: ReadonlySet<string>,
+  desiredPairReconnects: Map<string, DesiredPairReconnect>,
 ): void {
   if (proj.systemIdtf !== target.systemIdtf) {
     ctx.commands.push(new SetSystemIdtfCommand(target.id, proj.systemIdtf));
@@ -91,10 +106,10 @@ function planElementUpdate(
 
   const allLangs = new Set<string>([...Object.keys(target.mainIdtfs), ...Object.keys(proj.mainIdtfs)]);
   for (const lang of allLangs) {
-    const prevVal = target.mainIdtfs[lang] ?? '';
-    const nextVal = proj.mainIdtfs[lang] ?? '';
+    const prevVal = Object.hasOwn(target.mainIdtfs, lang) ? target.mainIdtfs[lang]! : '';
+    const nextVal = Object.hasOwn(proj.mainIdtfs, lang) ? proj.mainIdtfs[lang]! : '';
     if (prevVal === nextVal) continue;
-    if (!isValidSystemIdtf(lang)) {
+    if (!isValidSystemIdtf(lang) || lang === '__proto__') {
       ctx.warnings.push(`External delta "${target.id}": skipped invalid language idtf "${lang}"`);
       continue;
     }
@@ -102,8 +117,9 @@ function planElementUpdate(
   }
 
   // Contour parent moves are validated and ordered separately in `planContourParentCommands`.
+  let nextParentId = currentParentId;
   if (target.kind !== 'contour') {
-    const nextParentId = resolveParentId(
+    nextParentId = resolveParentId(
       proj.parentId,
       ctx.projectionIdToLocalId,
       ctx.validContours,
@@ -116,7 +132,8 @@ function planElementUpdate(
     }
   }
 
-  ctx.addrTracker.claimForUpdated(target.id, proj.scAddr, ctx.commands);
+  const validAddr = sanitizeScAddr(target.id, proj.scAddr, ctx.warnings);
+  ctx.addrTracker.claimForUpdated(target.id, validAddr, ctx.commands);
 
   if (target.kind === 'node') {
     // Run `SetContentCommand` before `SetNodeTypeCommand` so `syncNodeLinkBit` never overrides `proj.scType`.
@@ -131,37 +148,43 @@ function planElementUpdate(
       else
         ctx.warnings.push(`External delta node "${target.id}": ignored invalid scType 0x${proj.scType.toString(16)}`);
     }
+    reconcileMemberContourAliasesForUpdatedNode(doc, target, proj, nextParentId, ctx, allDeletedIds);
   } else if (target.kind === 'pair') {
     if (proj.scType !== target.scType) {
       if (isValidPairScType(proj.scType)) ctx.commands.push(new SetPairTypeCommand(target.id, proj.scType));
       else
         ctx.warnings.push(`External delta pair "${target.id}": ignored invalid scType 0x${proj.scType.toString(16)}`);
     }
+    const liveEnds = ctx.livePairEndpoints.get(target.id);
+    const liveBeginId = liveEnds?.beginId ?? target.beginId;
+    const liveEndId = liveEnds?.endId ?? target.endId;
     const beginPlan = resolveDesiredPairEndpoint(
       doc,
-      target.beginId,
+      liveBeginId,
       proj.beginId,
       ctx.projectionIdToLocalId,
+      ctx.replacedInPhase3,
       finalDeleteSet,
       ctx.knownElementIds,
     );
     const endPlan = resolveDesiredPairEndpoint(
       doc,
-      target.endId,
+      liveEndId,
       proj.endId,
       ctx.projectionIdToLocalId,
+      ctx.replacedInPhase3,
       finalDeleteSet,
       ctx.knownElementIds,
     );
     if (beginPlan.missingTarget || endPlan.missingTarget) {
       ctx.warnings.push(`External delta pair "${target.id}": skipped reconnect to missing endpoint`);
     } else if (beginPlan.reconnectTo !== undefined || endPlan.reconnectTo !== undefined) {
-      ctx.commands.push(
-        new ReconnectPairCommand(target.id, {
-          ...(beginPlan.reconnectTo !== undefined ? { beginId: beginPlan.reconnectTo } : {}),
-          ...(endPlan.reconnectTo !== undefined ? { endId: endPlan.reconnectTo } : {}),
-        }),
-      );
+      desiredPairReconnects.set(target.id, {
+        ...(beginPlan.reconnectTo !== undefined ? { beginId: beginPlan.reconnectTo } : {}),
+        ...(endPlan.reconnectTo !== undefined ? { endId: endPlan.reconnectTo } : {}),
+        targetBeginId: beginPlan.reconnectTo ?? liveBeginId,
+        targetEndId: endPlan.reconnectTo ?? liveEndId,
+      });
     }
   }
 }
@@ -171,22 +194,51 @@ function buildPlannedPairEndpoints(
   entries: Iterable<UpdateEntry>,
   projectionIdToLocalId: ReadonlyMap<string, string>,
   staticDeletes: ReadonlySet<string>,
-  potentialCreatedIds: ReadonlySet<string>,
+  potentialCreated: readonly SemanticElementProjection[],
 ): Map<string, PlannedPairEndpoints> {
+  const potentialCreatedIds = computeResolvableCreatedIds(doc, potentialCreated, projectionIdToLocalId, staticDeletes);
+  const baseEndpoints = new Map<string, PlannedPairEndpoints>();
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'pair' && !staticDeletes.has(el.id)) {
+      baseEndpoints.set(el.id, { beginId: el.beginId, endId: el.endId });
+    }
+  }
+  for (const proj of potentialCreated) {
+    if (proj.kind === 'pair' && proj.beginId !== undefined && proj.endId !== undefined) {
+      baseEndpoints.set(proj.id, {
+        beginId: mapProjId(proj.beginId, projectionIdToLocalId),
+        endId: mapProjId(proj.endId, projectionIdToLocalId),
+      });
+    }
+  }
+
+  const desiredReconnects = new Map<string, PlannedPairEndpoints>();
   const planned = new Map<string, PlannedPairEndpoints>();
   for (const { target, proj } of entries) {
     if (target.kind !== 'pair') continue;
-    const mapEnd = (raw: string, incoming: string | undefined): string => {
-      if (incoming === undefined) return raw;
+    const mapEnd = (raw: string, incoming: string | undefined): { readonly id: string; readonly missing: boolean } => {
+      if (incoming === undefined) return { id: raw, missing: false };
       const mapped = mapProjId(incoming, projectionIdToLocalId);
-      if (!staticDeletes.has(raw) && resolveSemanticEndpointId(doc, raw) === mapped) return raw;
+      if (!staticDeletes.has(raw) && resolveSemanticEndpointId(doc, raw) === mapped) return { id: raw, missing: false };
       const targetExists = (doc.elements.has(mapped) && !staticDeletes.has(mapped)) || potentialCreatedIds.has(mapped);
-      return targetExists ? mapped : raw;
+      return targetExists ? { id: mapped, missing: false } : { id: raw, missing: true };
     };
-    planned.set(target.id, {
-      beginId: mapEnd(target.beginId, proj.beginId),
-      endId: mapEnd(target.endId, proj.endId),
-    });
+    const nextBegin = mapEnd(target.beginId, proj.beginId);
+    const nextEnd = mapEnd(target.endId, proj.endId);
+    // Atomic check (IN-C8): if either endpoint is missing, Phase 3 skips the entire reconnect.
+    if (nextBegin.missing || nextEnd.missing) {
+      planned.set(target.id, { beginId: target.beginId, endId: target.endId });
+      continue;
+    }
+    if (nextBegin.id !== target.beginId || nextEnd.id !== target.endId) {
+      desiredReconnects.set(target.id, { beginId: nextBegin.id, endId: nextEnd.id });
+    }
+    planned.set(target.id, { beginId: target.beginId, endId: target.endId });
+  }
+
+  const accepted = filterAcyclicPairReconnects(baseEndpoints, desiredReconnects);
+  for (const [id, ep] of accepted) {
+    planned.set(id, ep);
   }
   return planned;
 }
@@ -219,7 +271,7 @@ function classifyDeltaItems(
 
   // Preliminary pass over `delta.updated` so pair reconnections rescue pairs from cascade-delete
   // before we decide whether a `delta.created` item is recycling a doomed element's `scAddr`.
-  const candidateCreatedIds = new Set<string>(delta.created.filter((p) => isCreatableProjection(p)).map((p) => p.id));
+  const candidateCreated = delta.created.filter((p) => isCreatableProjection(p));
   const prelimProjToLocal = new Map<string, string>();
   const prelimUpdates: UpdateEntry[] = [];
   for (const proj of delta.updated) {
@@ -233,7 +285,7 @@ function classifyDeltaItems(
     prelimUpdates,
     prelimProjToLocal,
     staticExplicitDeletes,
-    candidateCreatedIds,
+    candidateCreated,
   );
   const prelimCascadeDeletes = computeCascadeDeleteSet(doc, explicitDeleteIds, prelimPairEndpoints);
 
@@ -274,13 +326,13 @@ function classifyDeltaItems(
     }
   }
 
-  const potentialCreatedIds = new Set<string>(toCreate.filter((p) => isCreatableProjection(p)).map((p) => p.id));
+  const potentialCreated = toCreate.filter((p) => isCreatableProjection(p));
   const plannedPairEndpoints = buildPlannedPairEndpoints(
     doc,
     updateMap.values(),
     projectionIdToLocalId,
     staticExplicitDeletes,
-    potentialCreatedIds,
+    potentialCreated,
   );
 
   const preDeleteSet = computeCascadeDeleteSet(doc, recreatedIds, plannedPairEndpoints);
@@ -316,6 +368,7 @@ export function planExternalDeltaCommands(
   const knownElementIds = new Set<string>();
   const effectiveParentById = new Map<string, string>();
   const currentContourParents = new Map<string, string>();
+  const livePairEndpoints = new Map<string, LivePairEndpoints>();
   for (const el of doc.elements.values()) {
     // Contours in `finalDeleteSet` are still live in `doc` during Phase 3, so `currentContourParents`
     // must include them to keep intermediate cycle checks accurate while planning contour moves.
@@ -326,6 +379,14 @@ export function planExternalDeltaCommands(
     knownElementIds.add(el.id);
     effectiveParentById.set(el.id, el.parentId);
     if (el.kind === 'contour') validContours.add(el.id);
+    else if (el.kind === 'pair') {
+      livePairEndpoints.set(el.id, {
+        beginId: el.beginId,
+        endId: el.endId,
+        beginDot: el.beginDot,
+        endDot: el.endDot,
+      });
+    }
   }
 
   // 1. Pre-delete replaced IDs (if any) so recreated elements never collide on id.
@@ -340,10 +401,15 @@ export function planExternalDeltaCommands(
     doc,
     knownElementIds,
     validContours,
+    allDeletedIds,
+    reservedCreateIds: new Set(toCreate.map((p) => p.id)),
     projectionIdToLocalId,
     addrTracker: new ScAddrClaimTracker(doc, allDeletedIds),
     currentContourParents,
     effectiveParentById,
+    livePairEndpoints,
+    removedInPhase3: new Set<string>(),
+    replacedInPhase3: new Map<string, string>(),
     commands,
     createdIds,
     warnings,
@@ -354,19 +420,41 @@ export function planExternalDeltaCommands(
   planCreatedNodes(toCreate, ctx);
   planCreatedPairs(toCreate, ctx);
 
-  // 3. Apply surviving updates (non-parent properties first, then cycle-safe ordered contour moves).
+  // 3. Apply surviving updates: contours/nodes first so obsolete alias/bus cleanup never overwrites
+  //    pair reconnections arriving in the same delta, then pairs (with cycle-safe topological ordering),
+  //    then cycle-safe ordered contour moves.
   const desiredContourMoves = new Map<string, string>();
+  const desiredPairReconnects = new Map<string, DesiredPairReconnect>();
   const updatedIdSet = new Set<string>();
-  for (const { target, proj } of updateMap.values()) {
-    if (allDeletedIds.has(target.id)) continue;
+  const orderedUpdates = [...updateMap.values()].sort(
+    (a, b) => (a.target.kind === 'pair' ? 1 : 0) - (b.target.kind === 'pair' ? 1 : 0),
+  );
+  for (const { target, proj } of orderedUpdates) {
+    if (allDeletedIds.has(target.id) || ctx.removedInPhase3.has(target.id)) continue;
     const beforeCount = commands.length;
     const liveParent = effectiveParentById.get(target.id) ?? target.parentId;
-    planElementUpdate(doc, target, proj, liveParent, ctx, finalDeleteSet);
+    planElementUpdate(doc, target, proj, liveParent, ctx, finalDeleteSet, allDeletedIds, desiredPairReconnects);
     if (target.kind === 'contour') {
       const nextParent = resolveParentId(proj.parentId, projectionIdToLocalId, validContours, target.id, warnings);
       if (nextParent !== liveParent) desiredContourMoves.set(target.id, nextParent);
     }
     if (commands.length > beforeCount) updatedIdSet.add(target.id);
+  }
+  if (desiredPairReconnects.size > 0) {
+    const reconnectedIds = planPairReconnectCommands(livePairEndpoints, desiredPairReconnects, commands, warnings);
+    for (const id of reconnectedIds) {
+      updatedIdSet.add(id);
+      const rec = desiredPairReconnects.get(id);
+      const cur = livePairEndpoints.get(id);
+      if (rec !== undefined && cur !== undefined) {
+        livePairEndpoints.set(id, {
+          beginId: rec.targetBeginId,
+          endId: rec.targetEndId,
+          beginDot: cur.beginDot,
+          endDot: cur.endDot,
+        });
+      }
+    }
   }
   if (desiredContourMoves.size > 0) {
     const resolvedContourParents = planContourParentCommands(
@@ -380,14 +468,30 @@ export function planExternalDeltaCommands(
       if (resolvedContourParents.get(id) !== currentContourParents.get(id)) updatedIdSet.add(id);
     }
   }
+  for (const id of ctx.removedInPhase3) updatedIdSet.delete(id);
 
-  // 4. Final deletes: reparent only remaining orphans whose post-update parent is deleted, then remove.
+  // 4. Final deletes: close `finalDeleteSet` against actual post-Phase-3 `livePairEndpoints` so no pair can
+  //    survive with an endpoint deleted in Phase 3/4, then reparent orphans and remove in dependency order.
+  closeFinalDeletesForLivePairs(
+    doc,
+    livePairEndpoints,
+    finalDeleteSet,
+    allDeletedIds,
+    ctx.removedInPhase3,
+    updatedIdSet,
+  );
   const createdIdSet = new Set(createdIds);
-  const removedInPhase1 = new Set<string>();
+  const removedInPhase1 = new Set<string>(ctx.removedInPhase3);
   for (const id of preDeleteSet) {
     if (!createdIdSet.has(id)) removedInPhase1.add(id);
   }
   appendDeleteCommands(doc, finalDeleteSet, effectiveParentById, commands, undefined, removedInPhase1);
 
-  return { commands, createdIds, updatedIds: [...updatedIdSet], deletedIds: [...allDeletedIds], warnings };
+  return {
+    commands,
+    createdIds,
+    updatedIds: [...updatedIdSet],
+    deletedIds: [...new Set([...allDeletedIds, ...ctx.removedInPhase3])],
+    warnings,
+  };
 }

@@ -7,8 +7,8 @@
  */
 
 import { NO_PARENT } from './document.ts';
-import type { ScgContent, ScgDocument } from './model.ts';
-import { CONTOUR_SC_TYPE } from './types.ts';
+import { isValidSystemIdtf, type ScgContent, type ScgDocument, type ScgNode } from './model.ts';
+import { CONTOUR_SC_TYPE, ScType } from './types.ts';
 
 /** Numeric address of an sc-element in `sc-memory`. */
 export type ScAddr = number;
@@ -144,10 +144,25 @@ function resolveCanonicalNodeId(doc: ScgDocument, startId: string): string {
   }
 }
 
+function isLinkScgNode(node: ScgNode): boolean {
+  return ScType.from(node.scType).isLink() || node.content.kind !== 'empty';
+}
+
+function pickMoreSpecificNodeScType(baseType: number, candidateType: number): number {
+  if (candidateType === baseType) return baseType;
+  const cand = ScType.from(candidateType);
+  if (cand.isLink()) return baseType;
+  if (baseType === ScType.Node.value && cand.isNode()) return candidateType;
+  if (baseType === ScType.ConstNode.value && cand.isConst()) return candidateType;
+  if (baseType === ScType.VarNode.value && cand.isVar()) return candidateType;
+  return baseType;
+}
+
 /**
  * Projects a graphical `ScgDocument` into clean OSTIS 0.10 semantics ready for `sc-memory` sync:
- * excludes `ScgBus`, merges `visualAliasOfId` clones, resolves `parentId` to valid contours,
- * assigns `CONTOUR_SC_TYPE` to contours, and strictly strips heuristic `inferredScType`.
+ * excludes `ScgBus`, merges `visualAliasOfId` clones and non-link nodes sharing a valid `systemIdtf`,
+ * resolves `parentId` to valid contours, assigns `CONTOUR_SC_TYPE` to contours, and strictly strips
+ * heuristic `inferredScType`.
  */
 export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProjection {
   const contourIds = new Set<string>();
@@ -155,12 +170,43 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
     if (el.kind === 'contour') contourIds.add(el.id);
   }
 
+  const aliasRootByNodeId = new Map<string, string>();
+  const canonicalBySystemIdtf = new Map<string, string>();
+  // Contours (`sc_node_structure`) take precedence when a non-link node references the same valid `systemIdtf`.
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'contour' && isValidSystemIdtf(el.systemIdtf) && !canonicalBySystemIdtf.has(el.systemIdtf)) {
+      canonicalBySystemIdtf.set(el.systemIdtf, el.id);
+    }
+  }
+  for (const el of doc.elements.values()) {
+    if (el.kind !== 'node') continue;
+    const aliasRoot = resolveCanonicalNodeId(doc, el.id);
+    aliasRootByNodeId.set(el.id, aliasRoot);
+    if (aliasRoot === el.id && !isLinkScgNode(el) && isValidSystemIdtf(el.systemIdtf)) {
+      const existingCanonId = canonicalBySystemIdtf.get(el.systemIdtf);
+      if (existingCanonId === undefined) {
+        canonicalBySystemIdtf.set(el.systemIdtf, el.id);
+      } else if (el.scAddr !== undefined) {
+        // Prefer an already-bound node over an unbound node so merging never orphans/deletes a live `scAddr`.
+        const existingCanon = doc.elements.get(existingCanonId);
+        if (existingCanon?.kind === 'node' && existingCanon.scAddr === undefined) {
+          canonicalBySystemIdtf.set(el.systemIdtf, el.id);
+        }
+      }
+    }
+  }
+
   const canonicalIdByElementId = new Map<string, string>();
   const aliasesByCanonicalId = new Map<string, string[]>();
 
   for (const el of doc.elements.values()) {
     if (el.kind === 'node') {
-      const canonId = resolveCanonicalNodeId(doc, el.id);
+      const aliasRoot = aliasRootByNodeId.get(el.id) ?? el.id;
+      const rootEl = doc.elements.get(aliasRoot);
+      const canonId =
+        rootEl?.kind === 'node' && !isLinkScgNode(rootEl) && isValidSystemIdtf(rootEl.systemIdtf)
+          ? (canonicalBySystemIdtf.get(rootEl.systemIdtf) ?? aliasRoot)
+          : aliasRoot;
       canonicalIdByElementId.set(el.id, canonId);
       if (canonId !== el.id) {
         let list = aliasesByCanonicalId.get(canonId);
@@ -190,8 +236,8 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
     return canonicalIdByElementId.get(rawId) ?? rawId;
   };
 
-  const resolveParentId = (parentId: string): string => {
-    return parentId !== NO_PARENT && contourIds.has(parentId) ? parentId : NO_PARENT;
+  const resolveParentId = (parentId: string, elementId: string): string => {
+    return parentId !== NO_PARENT && parentId !== elementId && contourIds.has(parentId) ? parentId : NO_PARENT;
   };
 
   const elements = new Map<string, SemanticElementProjection>();
@@ -202,26 +248,44 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
     if (el.kind === 'node') {
       if (canonicalIdByElementId.get(el.id) !== el.id) continue;
       const aliases = aliasesByCanonicalId.get(el.id);
-      const resolvedParentId = resolveParentId(el.parentId);
+      let resolvedParentId = resolveParentId(el.parentId, el.id);
+      let mergedScType = el.scType;
+      let mergedScAddr = el.scAddr;
+      const mergedMainIdtfs: Record<string, string> = { ...el.mainIdtfs };
       const memberContours = new Set<string>();
       if (resolvedParentId !== NO_PARENT) memberContours.add(resolvedParentId);
       if (aliases !== undefined) {
         for (const aliasId of aliases) {
           const aliasEl = doc.elements.get(aliasId);
-          if (aliasEl === undefined) continue;
-          const aliasParentId = resolveParentId(aliasEl.parentId);
-          if (aliasParentId !== NO_PARENT) memberContours.add(aliasParentId);
+          if (aliasEl?.kind !== 'node') continue;
+          const aliasParentId = resolveParentId(aliasEl.parentId, el.id);
+          if (aliasParentId === NO_PARENT) {
+            resolvedParentId = NO_PARENT;
+          } else {
+            memberContours.add(aliasParentId);
+          }
+          if (mergedScAddr === undefined && aliasEl.scAddr !== undefined) {
+            mergedScAddr = aliasEl.scAddr;
+          }
+          if (aliasEl.visualAliasOfId === undefined) {
+            mergedScType = pickMoreSpecificNodeScType(mergedScType, aliasEl.scType);
+          }
+          for (const [lang, text] of Object.entries(aliasEl.mainIdtfs)) {
+            if (text.length > 0 && (mergedMainIdtfs[lang] === undefined || mergedMainIdtfs[lang] === '')) {
+              mergedMainIdtfs[lang] = text;
+            }
+          }
         }
       }
       elements.set(el.id, {
         id: el.id,
         kind: 'node',
-        scType: el.scType,
+        scType: mergedScType,
         systemIdtf: el.systemIdtf,
-        mainIdtfs: { ...el.mainIdtfs },
+        mainIdtfs: mergedMainIdtfs,
         parentId: resolvedParentId,
         ...(memberContours.size > 0 ? { memberContourIds: [...memberContours] } : {}),
-        ...(el.scAddr !== undefined ? { scAddr: el.scAddr } : {}),
+        ...(mergedScAddr !== undefined ? { scAddr: mergedScAddr } : {}),
         content: { ...el.content },
         ...(aliases !== undefined && aliases.length > 0 ? { visualAliasIds: aliases } : {}),
       });
@@ -229,14 +293,36 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
     }
 
     if (el.kind === 'contour') {
+      const aliases = aliasesByCanonicalId.get(el.id);
+      const resolvedParentId = resolveParentId(el.parentId, el.id);
+      let mergedScAddr = el.scAddr;
+      const mergedMainIdtfs: Record<string, string> = { ...el.mainIdtfs };
+      const memberContours = new Set<string>();
+      if (resolvedParentId !== NO_PARENT && resolvedParentId !== el.id) memberContours.add(resolvedParentId);
+      if (aliases !== undefined) {
+        for (const aliasId of aliases) {
+          const aliasEl = doc.elements.get(aliasId);
+          if (aliasEl?.kind !== 'node') continue;
+          const aliasParentId = resolveParentId(aliasEl.parentId, el.id);
+          if (aliasParentId !== NO_PARENT && aliasParentId !== el.id) memberContours.add(aliasParentId);
+          if (mergedScAddr === undefined && aliasEl.scAddr !== undefined) mergedScAddr = aliasEl.scAddr;
+          for (const [lang, text] of Object.entries(aliasEl.mainIdtfs)) {
+            if (text.length > 0 && (mergedMainIdtfs[lang] === undefined || mergedMainIdtfs[lang] === '')) {
+              mergedMainIdtfs[lang] = text;
+            }
+          }
+        }
+      }
       elements.set(el.id, {
         id: el.id,
         kind: 'contour',
         scType: CONTOUR_SC_TYPE,
         systemIdtf: el.systemIdtf,
-        mainIdtfs: { ...el.mainIdtfs },
-        parentId: resolveParentId(el.parentId),
-        ...(el.scAddr !== undefined ? { scAddr: el.scAddr } : {}),
+        mainIdtfs: mergedMainIdtfs,
+        parentId: resolvedParentId,
+        ...(memberContours.size > 0 ? { memberContourIds: [...memberContours] } : {}),
+        ...(mergedScAddr !== undefined ? { scAddr: mergedScAddr } : {}),
+        ...(aliases !== undefined && aliases.length > 0 ? { visualAliasIds: aliases } : {}),
       });
       continue;
     }
@@ -247,7 +333,7 @@ export function projectDocumentSemantics(doc: ScgDocument): SemanticDocumentProj
       scType: el.scType,
       systemIdtf: el.systemIdtf,
       mainIdtfs: { ...el.mainIdtfs },
-      parentId: resolveParentId(el.parentId),
+      parentId: resolveParentId(el.parentId, el.id),
       ...(el.scAddr !== undefined ? { scAddr: el.scAddr } : {}),
       beginId: resolveEndpointId(el.beginId),
       endId: resolveEndpointId(el.endId),

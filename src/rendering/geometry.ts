@@ -5,10 +5,11 @@
 
 import { topoSort } from '../core/graph.ts';
 import type { Point, ScgDocument, ScgElement, ScgPair } from '../core/model.ts';
-import { isNotDefineNodeScType } from '../core/types.ts';
+import { isNotDefineNodeScType, isVarNodeScType } from '../core/types.ts';
 import {
   NODE_NOT_DEFINE_RADIUS,
   NODE_RADIUS,
+  NODE_VAR_HALF,
   crossContour,
   crossNode,
   estimateLinkBox,
@@ -149,34 +150,13 @@ function orderPairsTopologically(doc: ScgDocument): ScgPair[] {
   return [...ordered, ...cyclic].map((id) => pairsById.get(id)!);
 }
 
-/**
- * Computes scene polylines for all buses and pairs (in topological dependency order),
- * visible link boxes, and overall scene bounds.
- */
-export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
-  const linkBoxes = new Map<string, LinkBox>();
-  for (const el of doc.elements.values()) {
-    if (el.kind === 'node' && isVisibleLink(el)) {
-      linkBoxes.set(el.id, estimateLinkBox(el));
-    }
-  }
-
-  const busPolylines = new Map<string, readonly Point[]>();
-  for (const el of doc.elements.values()) {
-    if (el.kind !== 'bus') continue;
-    const pts = el.points.map((p) => ({ x: p.x, y: p.y }));
-    const owner = doc.elements.get(el.ownerId);
-    if (owner?.kind === 'node' && pts.length >= 2 && pts[1] !== undefined) {
-      pts[0] = crossNode(owner, pts[1], linkBoxes.get(owner.id));
-    }
-    busPolylines.set(el.id, pts);
-  }
-
-  const pairPolylines = new Map<string, readonly Point[]>();
-  for (const pair of orderPairsTopologically(doc)) {
-    pairPolylines.set(pair.id, resolvePairPolyline(doc, pair, linkBoxes, busPolylines, pairPolylines));
-  }
-
+function computeSceneBounds(
+  doc: ScgDocument,
+  linkBoxes: ReadonlyMap<string, LinkBox>,
+  busPolylines: ReadonlyMap<string, readonly Point[]>,
+  pairPolylines: ReadonlyMap<string, readonly Point[]>,
+  excludeIds?: ReadonlySet<string>,
+): Rect | null {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -190,6 +170,7 @@ export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
   };
 
   for (const el of doc.elements.values()) {
+    if (excludeIds?.has(el.id)) continue;
     switch (el.kind) {
       case 'node': {
         const box = linkBoxes.get(el.id);
@@ -197,7 +178,11 @@ export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
           expand(el.pos.x - box.width / 2, el.pos.y - box.height / 2);
           expand(el.pos.x + box.width / 2, el.pos.y + box.height / 2);
         } else {
-          const r = isNotDefineNodeScType(el.scType) ? NODE_NOT_DEFINE_RADIUS : NODE_RADIUS;
+          const r = isNotDefineNodeScType(el.scType)
+            ? NODE_NOT_DEFINE_RADIUS
+            : isVarNodeScType(el.scType)
+              ? NODE_VAR_HALF
+              : NODE_RADIUS;
           expand(el.pos.x - r, el.pos.y - r);
           expand(el.pos.x + r, el.pos.y + r);
         }
@@ -222,6 +207,55 @@ export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
     }
   }
 
-  const bounds: Rect | null = Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+}
+
+/** Computes bounding box of visible elements in `doc`, excluding any ids in `excludeIds`. */
+export function computeVisibleBounds(
+  doc: ScgDocument,
+  geometry: SceneGeometry,
+  excludeIds?: ReadonlySet<string>,
+): Rect | null {
+  if (excludeIds === undefined || excludeIds.size === 0) return geometry.bounds;
+  return computeSceneBounds(doc, geometry.linkBoxes, geometry.busPolylines, geometry.pairPolylines, excludeIds);
+}
+
+/**
+ * Computes scene polylines for all buses and pairs (in topological dependency order),
+ * visible link boxes, and overall scene bounds.
+ */
+export function buildSceneGeometry(doc: ScgDocument): SceneGeometry {
+  const linkBoxes = new Map<string, LinkBox>();
+  for (const el of doc.elements.values()) {
+    if (el.kind === 'node' && isVisibleLink(el)) {
+      linkBoxes.set(el.id, estimateLinkBox(el));
+    }
+  }
+
+  const busPolylines = new Map<string, readonly Point[]>();
+  for (const el of doc.elements.values()) {
+    if (el.kind !== 'bus') continue;
+    const pts = el.points.map((p) => ({ x: p.x, y: p.y }));
+    const owner = doc.elements.get(el.ownerId);
+    if (owner?.kind === 'node' && pts.length >= 2) {
+      let target = pts[1]!;
+      for (let k = 1; k < pts.length; k++) {
+        const pt = pts[k]!;
+        if (Math.hypot(pt.x - owner.pos.x, pt.y - owner.pos.y) > 1e-6) {
+          target = pt;
+          break;
+        }
+      }
+      pts[0] = crossNode(owner, target, linkBoxes.get(owner.id));
+    }
+    busPolylines.set(el.id, pts);
+  }
+
+  const pairPolylines = new Map<string, readonly Point[]>();
+  for (const pair of orderPairsTopologically(doc)) {
+    pairPolylines.set(pair.id, resolvePairPolyline(doc, pair, linkBoxes, busPolylines, pairPolylines));
+  }
+
+  const bounds = computeSceneBounds(doc, linkBoxes, busPolylines, pairPolylines);
   return { pairPolylines, busPolylines, linkBoxes, bounds };
 }

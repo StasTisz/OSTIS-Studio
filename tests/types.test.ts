@@ -3,11 +3,21 @@ import { test } from 'node:test';
 import {
   CANONICAL_NODE_TYPES_010,
   CANONICAL_PAIR_TYPES_010,
+  SC_TYPE_CONST,
+  SC_TYPE_NODE,
+  SC_TYPE_NODE_CLASS,
+  SC_TYPE_NODE_LINK,
+  SC_TYPE_NODE_ROLE,
+  SC_TYPE_VAR,
   ScType,
   decomposeConnectorScType,
   decomposeNodeScType,
+  isMembershipArcScType,
   isNotDefineNodeScType,
+  isValidNodeScType,
+  isValidPairScType,
   isVarNodeScType,
+  syncNodeLinkBit,
 } from '../src/core/types.ts';
 import {
   gwfNodeTypeToScType,
@@ -139,4 +149,117 @@ test('decomposeNodeScType and decomposeConnectorScType agree with isGwfArcScType
   for (const scType of CANONICAL_PAIR_TYPES_010) {
     assert.equal(decomposeConnectorScType(scType).kind === 'membership_arc', isGwfArcScType(scType));
   }
+});
+
+test('syncNodeLinkBit handles both coerceIncompatible=false (GWF import) and coerceIncompatible=true (interactive)', () => {
+  // Removing content clears only the link subtype bit while preserving node constancy & class
+  assert.equal(syncNodeLinkBit(ScType.ConstNodeLink.value, false), ScType.ConstNode.value);
+  assert.equal(syncNodeLinkBit(ScType.VarNodeLink.value, false), ScType.VarNode.value);
+  assert.equal(syncNodeLinkBit(ScType.NodeLink.value, false), ScType.Node.value);
+  assert.equal(syncNodeLinkBit(ScType.ConstNodeLinkClass.value, false), ScType.ConstNodeClass.value);
+  assert.equal(syncNodeLinkBit(ScType.VarNodeLinkClass.value, false), ScType.VarNodeClass.value);
+  assert.equal(syncNodeLinkBit(ScType.ConstNodeRole.value, false), ScType.ConstNodeRole.value);
+
+  // Adding content to compatible subtypes (general / class) sets SC_TYPE_NODE_LINK regardless of coerceIncompatible
+  for (const coerce of [false, true]) {
+    assert.equal(syncNodeLinkBit(ScType.ConstNode.value, true, coerce), ScType.ConstNodeLink.value);
+    assert.equal(syncNodeLinkBit(ScType.VarNode.value, true, coerce), ScType.VarNodeLink.value);
+    assert.equal(syncNodeLinkBit(ScType.Node.value, true, coerce), ScType.NodeLink.value);
+    assert.equal(syncNodeLinkBit(ScType.ConstNodeClass.value, true, coerce), ScType.ConstNodeLinkClass.value);
+    assert.equal(syncNodeLinkBit(ScType.VarNodeClass.value, true, coerce), ScType.VarNodeLinkClass.value);
+    assert.equal(syncNodeLinkBit(ScType.NodeClass.value, true, coerce), ScType.NodeLinkClass.value);
+  }
+
+  // Incompatible subtypes with coerceIncompatible=false preserve original node type untouched
+  const incompatibleConst = [
+    ScType.ConstNodeTuple.value,
+    ScType.ConstNodeStructure.value,
+    ScType.ConstNodeRole.value,
+    ScType.ConstNodeNonRole.value,
+    ScType.ConstNodeSuperclass.value,
+    ScType.ConstNodeMaterial.value,
+  ];
+  for (const bits of incompatibleConst) {
+    assert.equal(syncNodeLinkBit(bits, true, false), bits);
+    assert.equal(syncNodeLinkBit(bits, true, true), ScType.ConstNodeLink.value);
+  }
+  const incompatibleVar = [
+    ScType.VarNodeTuple.value,
+    ScType.VarNodeStructure.value,
+    ScType.VarNodeRole.value,
+    ScType.VarNodeNonRole.value,
+    ScType.VarNodeSuperclass.value,
+    ScType.VarNodeMaterial.value,
+  ];
+  for (const bits of incompatibleVar) {
+    assert.equal(syncNodeLinkBit(bits, true, false), bits);
+    assert.equal(syncNodeLinkBit(bits, true, true), ScType.VarNodeLink.value);
+  }
+  assert.equal(syncNodeLinkBit(ScType.NodeRole.value, true, false), ScType.NodeRole.value);
+  assert.equal(syncNodeLinkBit(ScType.NodeRole.value, true, true), ScType.NodeLink.value);
+});
+
+test('isValidNodeScType, isValidPairScType, and isMembershipArcScType validate positive and negative bitmasks', () => {
+  for (const nodeType of [...ALL_GWF_NODE_TYPES, ScType.ConstNodeLink.value, ScType.VarNodeLinkClass.value]) {
+    assert.equal(isValidNodeScType(nodeType), true, `expected valid node 0x${nodeType.toString(16)}`);
+    assert.equal(isValidPairScType(nodeType), false, `node must not be valid pair 0x${nodeType.toString(16)}`);
+    assert.equal(isMembershipArcScType(nodeType), false);
+  }
+
+  for (const pairType of CANONICAL_PAIR_TYPES_010) {
+    assert.equal(isValidPairScType(pairType), true, `expected valid pair 0x${pairType.toString(16)}`);
+    assert.equal(isValidNodeScType(pairType), false, `pair must not be valid node 0x${pairType.toString(16)}`);
+    const expectedMembership = decomposeConnectorScType(pairType).kind === 'membership_arc';
+    assert.equal(isMembershipArcScType(pairType), expectedMembership);
+  }
+
+  // Negative / corrupt bitmasks
+  for (const bad of [
+    ScType.Unknown.value,
+    -1,
+    Number.NaN,
+    0x10001,
+    SC_TYPE_NODE | SC_TYPE_CONST | SC_TYPE_VAR,
+    SC_TYPE_NODE_LINK | SC_TYPE_NODE_ROLE,
+    SC_TYPE_NODE_CLASS | SC_TYPE_NODE_ROLE,
+  ]) {
+    assert.equal(isValidNodeScType(bad), false, `corrupt mask must fail isValidNodeScType: ${String(bad)}`);
+    assert.equal(isValidPairScType(bad), false, `corrupt mask must fail isValidPairScType: ${String(bad)}`);
+  }
+});
+
+test('0.10 to GWF downgrade warnings report actuality loss, partial arcs, and constancy-unspecified subtypes', () => {
+  const actualPos = scTypeToGwfPairType(ScType.ConstActualTempPosArc.value);
+  assert.equal(actualPos.gwfType, 'arc/const/pos/temp');
+  assert.match(actualPos.warning ?? '', /"actual" actuality/);
+
+  const inactualNeg = scTypeToGwfPairType(ScType.VarInactualTempNegArc.value);
+  assert.equal(inactualNeg.gwfType, 'arc/var/neg/temp');
+  assert.match(inactualNeg.warning ?? '', /"inactual" actuality/);
+
+  const partialFuz = scTypeToGwfPairType(ScType.FuzArc.value);
+  assert.equal(partialFuz.gwfType, 'arc/-/-');
+  assert.match(partialFuz.warning ?? '', /Partial fuzzy arc/);
+
+  const partialPos = scTypeToGwfPairType(ScType.ConstPosArc.value);
+  assert.equal(partialPos.gwfType, 'arc/-/-');
+  assert.match(partialPos.warning ?? '', /Partial 0\.10 arc/);
+
+  const genericConn = scTypeToGwfPairType(ScType.Connector.value);
+  assert.equal(genericConn.gwfType, 'pair/orient');
+  assert.match(genericConn.warning ?? '', /no direct GWF representation/);
+
+  // Node with semantic subtype but unspecified constancy warns on downgrade to node/-/not_define
+  const unspecifiedClass = scTypeToGwfNodeType(ScType.NodeClass.value);
+  assert.equal(unspecifiedClass.gwfType, 'node/-/not_define');
+  assert.match(unspecifiedClass.warning ?? '', /unspecified constancy/);
+
+  const unspecifiedLinkClass = scTypeToGwfNodeType(ScType.NodeLinkClass.value);
+  assert.equal(unspecifiedLinkClass.gwfType, 'node/-/not_define');
+  assert.match(unspecifiedLinkClass.warning ?? '', /unspecified constancy/);
+
+  // ConstNodeLinkClass drops link bit in type string (content element preserves link status in GWF)
+  const constLinkClass = scTypeToGwfNodeType(ScType.ConstNodeLinkClass.value);
+  assert.equal(constLinkClass.gwfType, 'node/const/group');
+  assert.equal(constLinkClass.warning, undefined);
 });

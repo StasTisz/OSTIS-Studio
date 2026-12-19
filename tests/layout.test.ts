@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { ApplyLayoutCommand } from '../src/core/commands.ts';
-import { addElement, buildPair, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
+import {
+  NO_PARENT,
+  addElement,
+  buildNode,
+  buildPair,
+  createBus,
+  createContour,
+  createDocument,
+  createNode,
+  createPair,
+  validateDocument,
+} from '../src/core/document.ts';
 import { CommandHistory } from '../src/core/history.ts';
 import {
   buildDisplayLabelResolver,
@@ -532,6 +543,11 @@ test('computeIncrementalLayout anchors new neighbors near pinned nodes, places l
   const tagPos = snap.nodePositions.get(langTag.id)!;
   const tagDist = Math.hypot(tagPos.x - pinnedLink.pos.x, tagPos.y - pinnedLink.pos.y);
   assert.ok(tagDist > 20 && tagDist < 350, `expected lang_ru near pinnedLink, got dist=${tagDist}`);
+  assert.equal(
+    boxesOverlap({ ...langTag, pos: tagPos }, pinnedLink),
+    false,
+    'lang_ru satellite must not overlap pinnedLink bounding box',
+  );
 
   // Nested pinned contours auto-expand to enclose all old and new children.
   const expandedInner = snap.contourPoints.get(innerContour.id)!;
@@ -686,5 +702,847 @@ test('computeIncrementalLayout handles concave contours, contour obstacles, bott
 
     const snap = computeIncrementalLayout(doc, new Set([a.id, b.id, attr.id, host.id]));
     assert.equal(snap.pairShapes.get(attrPair.id)?.endDot, 0.5);
+  }
+});
+
+test('full layout routes ScgBus trunks with distinct dots and L6 incremental layout anchors unpinned bus to pinned owner', () => {
+  // 1. Full layout routes a hub bus with 3 branches cleanly from its owner node
+  {
+    const doc = createDocument();
+    const hub = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'hub' });
+    const bus = createBus(doc, {
+      ownerId: hub.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 40 },
+      ],
+    });
+    const t1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 't1' });
+    const t2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 't2' });
+    const t3 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 't3' });
+    const p1 = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: t1.id });
+    const p2 = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: t2.id });
+    const p3 = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: t3.id });
+
+    layoutScgDocument(doc);
+    assert.ok(bus.points.length >= 2);
+    assert.ok(Math.hypot(bus.points[0]!.x - hub.pos.x, bus.points[0]!.y - hub.pos.y) < 1e-6);
+    const busLen = bus.points.slice(1).reduce((s, pt, idx) => {
+      const prev = bus.points[idx]!;
+      return s + Math.hypot(pt.x - prev.x, pt.y - prev.y);
+    }, 0);
+    assert.ok(busLen >= 40, `expected routed bus length >= 40, got ${busLen}`);
+    const dots = [p1.beginDot, p2.beginDot, p3.beginDot];
+    for (const d of dots) {
+      assert.ok(d > 0 && d < bus.points.length - 1, `bus dot out of range: ${d}`);
+    }
+    assert.equal(new Set(dots.map((d) => d.toFixed(4))).size, 3);
+  }
+
+  // 2. L6: Unpinned ScgBus on a pinned owner (both bus-only incremental and inside a pinned contour)
+  {
+    const doc = createDocument();
+    const contour = createContour(doc, {
+      points: [
+        { x: 60, y: 60 },
+        { x: 180, y: 60 },
+        { x: 180, y: 140 },
+        { x: 60, y: 140 },
+      ],
+    });
+    const pinnedOwner = createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: 'pinned_hub',
+      parentId: contour.id,
+      pos: { x: 120, y: 100 },
+    });
+    const pinnedTarget = createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: 'pinned_target',
+      pos: { x: 320, y: 140 },
+    });
+    const unpinnedBus = createBus(doc, {
+      ownerId: pinnedOwner.id,
+      parentId: contour.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 80 },
+      ],
+    });
+    const unpinnedPair = createPair(doc, {
+      scType: ScType.ConstPermPosArc.value,
+      beginId: unpinnedBus.id,
+      endId: pinnedTarget.id,
+    });
+
+    const snap = computeIncrementalLayout(doc, new Set([contour.id, pinnedOwner.id, pinnedTarget.id]));
+    const pts = snap.busPoints.get(unpinnedBus.id)!;
+    assert.deepEqual(pts[0], { x: 120, y: 100 }, 'L6: unpinned bus start must anchor to pinned owner position');
+    assert.deepEqual(pts[1], { x: 120, y: 180 }, 'L6: unpinned bus trunk must translate relative to pinned owner');
+    const dot = snap.pairShapes.get(unpinnedPair.id)!.beginDot;
+    assert.ok(dot > 0 && dot < 1, `expected initialized bus dot in (0, 1), got ${dot}`);
+
+    // Pinned contour expands to enclose the newly positioned bus
+    const expandedContour = snap.contourPoints.get(contour.id)!;
+    for (const pt of pts) {
+      assert.equal(pointInPolygon(expandedContour, pt), true, 'pinned contour must expand to enclose unpinned bus');
+    }
+  }
+
+  // 3. L6 edge cases: satellite on bus-originating pair sees moved bus position, zero-length bus recovers,
+  //    multi-segment polyline bus spreads dots across segments, and concave L-contour encloses bus.
+  {
+    const doc = createDocument();
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'owner', pos: { x: 400, y: 300 } });
+    const target = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'target', pos: { x: 600, y: 300 } });
+    const bus = createBus(doc, {
+      ownerId: owner.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 40 },
+        { x: 0, y: 80 },
+      ],
+    });
+    const pair1 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: bus.id, endId: target.id });
+    const pair2 = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: target.id });
+    const attr = createNode(doc, { scType: ScType.ConstNodeRole.value, systemIdtf: 'rrel_1' });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: attr.id, endId: pair1.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([owner.id, target.id]));
+    const attrPos = snap.nodePositions.get(attr.id)!;
+    const distFromTrueMid = Math.hypot(attrPos.x - 500, attrPos.y - 320);
+    assert.ok(
+      distFromTrueMid < 120,
+      `L6: edge-attribute satellite on unpinned bus pair must anchor near moved midpoint, got dist=${distFromTrueMid.toFixed(1)}`,
+    );
+    const d1 = snap.pairShapes.get(pair1.id)!.beginDot;
+    const d2 = snap.pairShapes.get(pair2.id)!.beginDot;
+    assert.ok(d1 > 0 && d1 < 2 && d2 > 0 && d2 < 2 && d2 > 1, `expected polyline dots across 2 segments: ${d1}, ${d2}`);
+  }
+  {
+    const doc = createDocument();
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const degenerateBus = createBus(doc, {
+      ownerId: owner.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+      ],
+    });
+    const snap = computeIncrementalLayout(doc, new Set([owner.id]));
+    const pts = snap.busPoints.get(degenerateBus.id)!;
+    assert.deepEqual(pts[0], { x: 100, y: 100 });
+    assert.ok(Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y) >= 40, 'zero-length bus must get default span');
+  }
+  {
+    const doc = createDocument();
+    const concave = createContour(doc, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 200, y: 0 },
+        { x: 200, y: 200 },
+        { x: 400, y: 200 },
+        { x: 400, y: 400 },
+        { x: 0, y: 400 },
+      ],
+    });
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, parentId: concave.id, pos: { x: 180, y: 180 } });
+    const bus = createBus(doc, {
+      ownerId: owner.id,
+      parentId: concave.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ],
+    });
+    const snap = computeIncrementalLayout(doc, new Set([concave.id, owner.id]));
+    const expanded = snap.contourPoints.get(concave.id)!;
+    for (const pt of snap.busPoints.get(bus.id)!) {
+      assert.equal(pointInPolygon(expanded, pt), true, 'concave pinned contour must expand to cover unpinned bus');
+    }
+  }
+});
+
+test('layout handles degenerate graphs: empty doc, single node, cyclic contours, allPinned, and unknown pinnedIds', () => {
+  // Empty document
+  const emptyDoc = createDocument();
+  const emptySnap = computeScgLayout(emptyDoc);
+  assert.equal(emptySnap.nodePositions.size, 0);
+  assert.equal(emptySnap.pairShapes.size, 0);
+  assert.equal(emptySnap.busPoints.size, 0);
+  assert.equal(emptySnap.contourPoints.size, 0);
+  assert.doesNotThrow(() => layoutScgDocument(emptyDoc));
+
+  // Single-node document
+  const singleDoc = createDocument();
+  const solo = createNode(singleDoc, { scType: ScType.ConstNode.value, systemIdtf: 'solo' });
+  layoutScgDocument(singleDoc);
+  assert.ok(Number.isFinite(solo.pos.x) && Number.isFinite(solo.pos.y));
+
+  // Cyclic parentId contours (`c1 <-> c2`) must terminate with finite coordinates
+  const cyclicDoc = createDocument();
+  const c1 = createContour(cyclicDoc, {
+    systemIdtf: 'c1',
+    points: [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+    ],
+  });
+  const c2 = createContour(cyclicDoc, {
+    systemIdtf: 'c2',
+    parentId: c1.id,
+    points: [
+      { x: 10, y: 10 },
+      { x: 40, y: 10 },
+      { x: 40, y: 40 },
+    ],
+  });
+  c1.parentId = c2.id;
+  const nInC1 = createNode(cyclicDoc, { scType: ScType.ConstNode.value, parentId: c1.id });
+  const nInC2 = createNode(cyclicDoc, { scType: ScType.ConstNode.value, parentId: c2.id });
+  layoutScgDocument(cyclicDoc);
+  for (const el of cyclicDoc.elements.values()) {
+    if (el.kind === 'node') {
+      assert.ok(Number.isFinite(el.pos.x) && Number.isFinite(el.pos.y));
+    } else if (el.kind === 'contour') {
+      assert.ok(el.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+    }
+  }
+  assert.ok(pointInPolygon(c1.points, nInC1.pos) || pointInPolygon(c2.points, nInC2.pos));
+
+  // Incremental layout with allPinned + non-existent pinned IDs leaves every element bit-exact
+  const pinDoc = createDocument();
+  const pA = createNode(pinDoc, { scType: ScType.ConstNode.value, pos: { x: 42, y: 84 } });
+  const pB = createNode(pinDoc, { scType: ScType.ConstNode.value, pos: { x: 199, y: 211 } });
+  const pEdge = createPair(pinDoc, { scType: ScType.ConstPermPosArc.value, beginId: pA.id, endId: pB.id });
+  const allSnap = computeIncrementalLayout(pinDoc, new Set([pA.id, pB.id, pEdge.id, 'ghost_pinned_999']));
+  assert.deepEqual(allSnap.nodePositions.get(pA.id), { x: 42, y: 84 });
+  assert.deepEqual(allSnap.nodePositions.get(pB.id), { x: 199, y: 211 });
+  assert.deepEqual(allSnap.pairShapes.get(pEdge.id), { points: [], beginDot: 0, endDot: 0 });
+});
+
+test('minimizeCrossings untangles >= 3 layers and handles empty / single-element layers safely', () => {
+  // 4-layer graph with crossings across every layer boundary
+  const layers = [
+    ['l0_a', 'l0_b', 'l0_c'],
+    ['l1_c', 'l1_a', 'l1_b'],
+    ['l2_b', 'l2_c', 'l2_a'],
+    ['l3_a', 'l3_c', 'l3_b'],
+  ];
+  const layerOf = new Map<string, number>();
+  for (let i = 0; i < layers.length; i++) {
+    for (const id of layers[i]!) layerOf.set(id, i);
+  }
+  const stepEdges = [
+    { from: 'l0_a', to: 'l1_a' },
+    { from: 'l0_b', to: 'l1_b' },
+    { from: 'l0_c', to: 'l1_c' },
+    { from: 'l1_a', to: 'l2_a' },
+    { from: 'l1_b', to: 'l2_b' },
+    { from: 'l1_c', to: 'l2_c' },
+    { from: 'l2_a', to: 'l3_a' },
+    { from: 'l2_b', to: 'l3_b' },
+    { from: 'l2_c', to: 'l3_c' },
+  ];
+  const nextAdj = new Map<string, string[]>();
+  for (const e of stepEdges) {
+    nextAdj.set(e.from, [...(nextAdj.get(e.from) ?? []), e.to]);
+  }
+  const beforeCrossings = countTotalCrossings(layers, nextAdj);
+  assert.ok(beforeCrossings >= 4, `expected >= 4 initial crossings across 4 layers, got ${beforeCrossings}`);
+
+  const ordered = minimizeCrossings(layers, stepEdges, layerOf, 24);
+  assert.equal(countTotalCrossings(ordered, nextAdj), 0);
+
+  // Degenerate layers: empty and single-element layers must not throw
+  assert.deepEqual(minimizeCrossings([], [], new Map(), 8), []);
+  assert.deepEqual(minimizeCrossings([['only'], []], [], new Map([['only', 0]]), 8), [['only'], []]);
+});
+
+test('LA-C1: 12_000-node chain and deep nested contours lay out iteratively without stack overflow', () => {
+  const chainDoc = createDocument();
+  let prev = createNode(chainDoc, { scType: ScType.ConstNode.value });
+  for (let i = 1; i < 12_000; i++) {
+    const next = createNode(chainDoc, { scType: ScType.ConstNode.value });
+    createPair(chainDoc, { scType: ScType.ConstPermPosArc.value, beginId: prev.id, endId: next.id });
+    prev = next;
+  }
+  const snap = computeScgLayout(chainDoc);
+  assert.equal(snap.nodePositions.size, 12_000);
+  for (const pos of snap.nodePositions.values()) {
+    assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+  }
+
+  // Deeply nested contour hierarchy (600 levels) must not overflow visitScope / translateSubtree.
+  const nestedDoc = createDocument();
+  let parentId = NO_PARENT;
+  for (let i = 0; i < 600; i++) {
+    const c = createContour(nestedDoc, {
+      parentId,
+      points: [
+        { x: 0, y: 0 },
+        { x: 50, y: 0 },
+        { x: 50, y: 50 },
+      ],
+    });
+    parentId = c.id;
+  }
+  const leaf = createNode(nestedDoc, { scType: ScType.ConstNode.value, parentId });
+  const nestedSnap = computeScgLayout(nestedDoc);
+  const leafPos = nestedSnap.nodePositions.get(leaf.id)!;
+  assert.ok(Number.isFinite(leafPos.x) && Number.isFinite(leafPos.y));
+  assert.equal(nestedSnap.contourPoints.size, 600);
+});
+
+test('LA-C2: NaN in unpinned element coordinates, LayoutOptions, and unrouted buses are sanitized cleanly', () => {
+  const doc = createDocument();
+  const pinned = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+  const dirtyNode = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } });
+  dirtyNode.pos.x = Number.NaN;
+  dirtyNode.pos.y = Number.POSITIVE_INFINITY;
+  const dirtyPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: pinned.id, endId: dirtyNode.id });
+  dirtyPair.points.push({ x: Number.NaN, y: 5 });
+  const dirtyBus = createBus(doc, {
+    ownerId: dirtyNode.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 0, y: 50 },
+    ],
+  });
+  dirtyBus.points[1]!.y = Number.NaN;
+
+  const badOptions = {
+    layerGapX: Number.NaN,
+    rowGapY: Number.POSITIVE_INFINITY,
+    componentGap: -10,
+    contourPadding: Number.NaN,
+  };
+
+  const fullSnap = computeScgLayout(doc, badOptions);
+  for (const pos of fullSnap.nodePositions.values()) {
+    assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+  }
+  for (const pts of fullSnap.busPoints.values()) {
+    assert.ok(pts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+  }
+
+  const incSnap = computeIncrementalLayout(doc, new Set([pinned.id]), badOptions);
+  assert.deepEqual(incSnap.nodePositions.get(pinned.id), { x: 100, y: 100 });
+  const nextDirtyPos = incSnap.nodePositions.get(dirtyNode.id)!;
+  assert.ok(Number.isFinite(nextDirtyPos.x) && Number.isFinite(nextDirtyPos.y));
+  const nextDirtyBus = incSnap.busPoints.get(dirtyBus.id)!;
+  assert.ok(nextDirtyBus.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+  const nextDirtyPair = incSnap.pairShapes.get(dirtyPair.id)!;
+  assert.ok(nextDirtyPair.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+});
+
+test('LA-C3: unpinned outer contour wrapping pinned descendants fits around them instead of detaching', () => {
+  const doc = createDocument();
+  const outer = createContour(doc, {
+    systemIdtf: 'outer',
+    points: [
+      { x: 0, y: 0 },
+      { x: 160, y: 0 },
+      { x: 160, y: 100 },
+      { x: 0, y: 100 },
+    ],
+  });
+  const mid = createContour(doc, {
+    systemIdtf: 'mid',
+    parentId: outer.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 160, y: 0 },
+      { x: 160, y: 100 },
+      { x: 0, y: 100 },
+    ],
+  });
+  const pinnedChild = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'pinned_child',
+    parentId: mid.id,
+    pos: { x: 600, y: 450 },
+  });
+  const freeSibling = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'free_sibling',
+    parentId: mid.id,
+  });
+  createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: pinnedChild.id,
+    endId: freeSibling.id,
+    parentId: mid.id,
+  });
+
+  const snap = computeIncrementalLayout(doc, new Set([pinnedChild.id]));
+  assert.deepEqual(snap.nodePositions.get(pinnedChild.id), { x: 600, y: 450 });
+  const midPts = snap.contourPoints.get(mid.id)!;
+  const outerPts = snap.contourPoints.get(outer.id)!;
+  const freePos = snap.nodePositions.get(freeSibling.id)!;
+  assert.equal(pointInPolygon(midPts, { x: 600, y: 450 }), true, 'mid contour must enclose pinned child');
+  assert.equal(pointInPolygon(midPts, freePos), true, 'mid contour must enclose free sibling');
+  assert.equal(pointInPolygon(outerPts, { x: 600, y: 450 }), true, 'outer contour must enclose pinned child');
+  assert.equal(pointInPolygon(outerPts, freePos), true, 'outer contour must enclose free sibling');
+});
+
+test('LA-C4 & LA-C5: NO_PARENT bus/pair inside contour stay attached in full & incremental layout, and pinned bus auto-pins owner', () => {
+  // 1. Full layout: NO_PARENT bus owned by node inside c1 + NO_PARENT self-loop/parallel pair inside c1
+  {
+    const doc = createDocument();
+    const other = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'other_root' });
+    const other2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'other_root_2' });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: other.id, endId: other2.id });
+
+    const c1 = createContour(doc, {
+      systemIdtf: 'c1',
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+      ],
+    });
+    const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1', parentId: c1.id });
+    const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2', parentId: c1.id });
+    // Valid bus with parentId === NO_PARENT whose owner n1 is inside c1 (LA-C4)
+    const bus = createBus(doc, {
+      ownerId: n1.id,
+      parentId: NO_PARENT,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 60 },
+      ],
+    });
+    // Valid pairs with parentId === NO_PARENT whose endpoints are both inside c1 (LA-C5)
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: n2.id, parentId: NO_PARENT });
+    const loop = createPair(doc, {
+      scType: ScType.ConstCommonArc.value,
+      beginId: n1.id,
+      endId: n1.id,
+      parentId: NO_PARENT,
+    });
+
+    const snap = computeScgLayout(doc);
+    const n1Pos = snap.nodePositions.get(n1.id)!;
+    const busPts = snap.busPoints.get(bus.id)!;
+    const c1Pts = snap.contourPoints.get(c1.id)!;
+    assert.ok(
+      Math.hypot(busPts[0]!.x - n1Pos.x, busPts[0]!.y - n1Pos.y) < 1e-6,
+      'LA-C4: NO_PARENT bus must stay attached to its owner inside c1',
+    );
+    for (const pt of busPts) {
+      assert.equal(pointInPolygon(c1Pts, pt), true, 'LA-C4: bus trunk must stay inside owner contour c1');
+    }
+    const loopPts = snap.pairShapes.get(loop.id)!.points;
+    assert.ok(loopPts.length >= 2, 'self-loop inside c1 must have bend points');
+    for (const pt of loopPts) {
+      assert.equal(pointInPolygon(c1Pts, pt), true, 'LA-C5: NO_PARENT self-loop bends must stay inside c1');
+    }
+  }
+
+  // 2. Incremental layout (Owner Decision #1): pinned bus with unpinned owner automatically pins owner
+  {
+    const doc = createDocument();
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'owner', pos: { x: 320, y: 240 } });
+    const bus = createBus(doc, {
+      ownerId: owner.id,
+      points: [
+        { x: 320, y: 240 },
+        { x: 320, y: 360 },
+      ],
+    });
+    const leaf = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'leaf' });
+    const pair = createPair(doc, {
+      scType: ScType.ConstPermPosArc.value,
+      beginId: bus.id,
+      endId: leaf.id,
+      beginDot: 0.5,
+    });
+
+    // Only bus is explicitly in pinnedIds; owner is NOT in raw pinnedIds
+    const snap = computeIncrementalLayout(doc, new Set([bus.id, pair.id]));
+    assert.deepEqual(
+      snap.nodePositions.get(owner.id),
+      { x: 320, y: 240 },
+      'LA-C4: owner of pinned bus must stay pinned',
+    );
+    assert.deepEqual(snap.busPoints.get(bus.id), [
+      { x: 320, y: 240 },
+      { x: 320, y: 360 },
+    ]);
+  }
+
+  // 3. Incremental layout: pinned bus whose unpinned owner is inside an unpinned contour, plus NO_PARENT bent pair inside pinned contour
+  {
+    const doc = createDocument();
+    const outer = createContour(doc, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ],
+    });
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, parentId: outer.id, pos: { x: 500, y: 500 } });
+    const bus = createBus(doc, {
+      ownerId: owner.id,
+      parentId: NO_PARENT,
+      points: [
+        { x: 500, y: 500 },
+        { x: 500, y: 580 },
+      ],
+    });
+    const snap = computeIncrementalLayout(doc, new Set([bus.id]));
+    assert.deepEqual(snap.nodePositions.get(owner.id), { x: 500, y: 500 });
+    const outerPts = snap.contourPoints.get(outer.id)!;
+    for (const pt of snap.busPoints.get(bus.id)!) {
+      assert.equal(
+        pointInPolygon(outerPts, pt),
+        true,
+        'LA-C3+LA-C4: unpinned outer contour must wrap pinned bus and auto-pinned owner',
+      );
+    }
+  }
+  {
+    const doc = createDocument();
+    const tightPts = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    const c1 = createContour(doc, { points: tightPts });
+    const n1 = createNode(doc, { scType: ScType.ConstNode.value, parentId: c1.id, pos: { x: 30, y: 20 } });
+    const n2 = createNode(doc, { scType: ScType.ConstNode.value, parentId: c1.id, pos: { x: 70, y: 20 } });
+    createPair(doc, {
+      scType: ScType.ConstCommonArc.value,
+      beginId: n1.id,
+      endId: n2.id,
+      parentId: NO_PARENT,
+      points: [{ x: 50, y: -80 }],
+    });
+    const snap = computeIncrementalLayout(doc, new Set([c1.id, n1.id, n2.id]));
+    assert.equal(
+      pointInPolygon(snap.contourPoints.get(c1.id)!, { x: 50, y: -80 }),
+      true,
+      'LA-C5: pinned contour must expand to enclose NO_PARENT bent pair even when no other unpinned nodes exist',
+    );
+  }
+});
+
+test('LA-M1, LA-M2, LA-M5: unpinned pair dots on pinned bus, tight pinned contour stability, and synthetic ID collision safety', () => {
+  // LA-M1: unpinned pair attached to a pinned bus receives distinct dot in (0, segCount)
+  {
+    const doc = createDocument();
+    const owner = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 100, y: 100 } });
+    const bus = createBus(doc, {
+      ownerId: owner.id,
+      points: [
+        { x: 100, y: 100 },
+        { x: 100, y: 220 },
+      ],
+    });
+    const t1 = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 260, y: 140 } });
+    const t2 = createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 260, y: 200 } });
+    const pinnedPair = createPair(doc, {
+      scType: ScType.ConstPermPosArc.value,
+      beginId: bus.id,
+      endId: t1.id,
+      beginDot: 0.5,
+    });
+    const newPair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: bus.id, endId: t2.id });
+
+    const snap = computeIncrementalLayout(doc, new Set([owner.id, bus.id, t1.id, t2.id, pinnedPair.id]));
+    const newDot = snap.pairShapes.get(newPair.id)!.beginDot;
+    assert.ok(
+      newDot > 0 && newDot < 1 && Math.abs(newDot - 0.5) > 0.05,
+      `LA-M1: expected distinct dot on pinned bus, got ${newDot}`,
+    );
+  }
+
+  // LA-M2: tight pinned contour + unpinned bendless pair + unrelated external unpinned node must NOT expand the pinned contour
+  {
+    const doc = createDocument();
+    const tightPts = [
+      { x: 0, y: 0 },
+      { x: 120, y: 0 },
+      { x: 120, y: 80 },
+      { x: 0, y: 80 },
+    ];
+    const c = createContour(doc, { points: tightPts });
+    const a = createNode(doc, { scType: ScType.ConstNode.value, parentId: c.id, pos: { x: 30, y: 40 } });
+    const b = createNode(doc, { scType: ScType.ConstNode.value, parentId: c.id, pos: { x: 90, y: 40 } });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id, parentId: c.id });
+    createNode(doc, { scType: ScType.ConstNode.value, pos: { x: 0, y: 0 } }); // unrelated external unpinned node
+
+    const snap = computeIncrementalLayout(doc, new Set([c.id, a.id, b.id]));
+    assert.deepEqual(
+      snap.contourPoints.get(c.id),
+      tightPts,
+      'LA-M2: bendless unpinned pair must not spuriously expand tight pinned contour',
+    );
+  }
+
+  // LA-M5: real elements named __layout_dummy_* and __leaf_grid_* must not collide with synthetic layout vertices
+  {
+    const doc = createDocument();
+    const hub = buildNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'hub' }, 'hub');
+    const mid = buildNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'mid' }, '__layout_dummy_0_l1');
+    const tail = buildNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'tail' }, '__leaf_grid_hub');
+    addElement(doc, hub);
+    addElement(doc, mid);
+    addElement(doc, tail);
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: hub.id, endId: mid.id });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: mid.id, endId: tail.id });
+    createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: hub.id, endId: tail.id }); // long edge span 2
+    for (let i = 0; i < 8; i++) {
+      const leaf = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: `leaf_${i}` });
+      createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: hub.id, endId: leaf.id });
+    }
+
+    const snap = computeScgLayout(doc);
+    assert.equal(snap.nodePositions.size, 11);
+    const pHub = snap.nodePositions.get(hub.id)!;
+    const pMid = snap.nodePositions.get(mid.id)!;
+    const pTail = snap.nodePositions.get(tail.id)!;
+    assert.ok(
+      pHub.x < pMid.x && pMid.x < pTail.x,
+      'LA-M5: colliding real IDs must keep distinct ordered layer positions',
+    );
+  }
+});
+
+test('H3 layout invariant fuzzer: 120 random graphs x full/incremental preserve finite coords, determinism, purity, pinned immutability, and 0 bus/contour detachment', () => {
+  const makeRng = (seed: number) => {
+    let s = seed >>> 0;
+    return (): number => {
+      s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+      return s / 0x1_0000_0000;
+    };
+  };
+
+  const pinRatios = [0, 0.3, 0.7, 1.0];
+  for (let g = 0; g < 120; g++) {
+    const rand = makeRng((g + 1) * 9973);
+    const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)]!;
+    const doc = createDocument();
+
+    // Up to 4 nested contours
+    const contours: string[] = [];
+    const contourCount = Math.floor(rand() * 5);
+    for (let i = 0; i < contourCount; i++) {
+      const parentId = contours.length > 0 && rand() < 0.6 ? pick(contours) : NO_PARENT;
+      const c = createContour(doc, {
+        systemIdtf: `c_${i}`,
+        parentId,
+        points: [
+          { x: i * 10, y: i * 10 },
+          { x: i * 10 + 180, y: i * 10 },
+          { x: i * 10 + 180, y: i * 10 + 120 },
+          { x: i * 10, y: i * 10 + 120 },
+        ],
+      });
+      contours.push(c.id);
+    }
+
+    // 4..14 nodes (including Cyrillic mainIdtfs, sc-links, visualAliasOfId clones)
+    const nodes: string[] = [];
+    const nodeCount = 4 + Math.floor(rand() * 11);
+    for (let i = 0; i < nodeCount; i++) {
+      const parentId = contours.length > 0 && rand() < 0.6 ? pick(contours) : NO_PARENT;
+      const isLink = rand() < 0.15;
+      const aliasOf = !isLink && nodes.length > 0 && rand() < 0.15 ? pick(nodes) : undefined;
+      const n = createNode(doc, {
+        scType: isLink ? ScType.ConstNodeLink.value : ScType.ConstNode.value,
+        systemIdtf: `n_${i}`,
+        mainIdtfs: rand() < 0.3 ? { lang_ru: `Узел ${i}` } : {},
+        parentId,
+        pos: { x: Math.floor(rand() * 500), y: Math.floor(rand() * 400) },
+        ...(isLink ? { content: { kind: 'string', data: `link ${i}` } } : {}),
+        ...(aliasOf !== undefined ? { visualAliasOfId: aliasOf } : {}),
+      });
+      nodes.push(n.id);
+    }
+
+    // 0..3 buses (including NO_PARENT buses whose owners are inside contours!)
+    const buses: string[] = [];
+    const usedOwners = new Set<string>();
+    const busCount = Math.floor(rand() * 4);
+    for (let i = 0; i < busCount && usedOwners.size < nodes.length; i++) {
+      const ownerId = pick(nodes);
+      if (usedOwners.has(ownerId)) continue;
+      usedOwners.add(ownerId);
+      const owner = doc.elements.get(ownerId)!;
+      const pos = owner.kind === 'node' ? owner.pos : { x: 0, y: 0 };
+      const busParent = rand() < 0.5 ? NO_PARENT : owner.parentId;
+      const zeroLen = rand() < 0.2;
+      const b = createBus(doc, {
+        ownerId,
+        parentId: busParent,
+        points: [
+          { x: pos.x, y: pos.y },
+          { x: pos.x, y: zeroLen ? pos.y : pos.y + 60 },
+        ],
+      });
+      buses.push(b.id);
+    }
+
+    // Pairs: node/bus endpoints, self-loops, mutual cycles, pair-on-pair chains, NO_PARENT pairs inside contours
+    const endpoints: string[] = [...nodes, ...buses];
+    const pairs: string[] = [];
+    const pairCount = 3 + Math.floor(rand() * 14);
+    for (let i = 0; i < pairCount; i++) {
+      const beginId = pick(endpoints);
+      const endId = pairs.length > 0 && rand() < 0.2 ? pick(pairs) : pick(endpoints);
+      const bEl = doc.elements.get(beginId)!;
+      const eEl = doc.elements.get(endId)!;
+      const pairParent = rand() < 0.4 ? NO_PARENT : bEl.parentId === eEl.parentId ? bEl.parentId : NO_PARENT;
+      const p = createPair(doc, {
+        scType: ScType.ConstPermPosArc.value,
+        beginId,
+        endId,
+        parentId: pairParent,
+      });
+      pairs.push(p.id);
+    }
+    assert.deepEqual(validateDocument(doc), [], `generated graph ${g} must be valid`);
+
+    // 1. Full layout checks: determinism, completeness, finiteness, 0 bus detachment
+    const full1 = computeScgLayout(doc);
+    const full2 = computeScgLayout(doc);
+    assert.deepEqual(full1, full2, `graph ${g}: full layout must be deterministic`);
+    assert.equal(full1.nodePositions.size, nodes.length);
+    assert.equal(full1.pairShapes.size, pairs.length);
+    assert.equal(full1.busPoints.size, buses.length);
+    assert.equal(full1.contourPoints.size, contours.length);
+    for (const pos of full1.nodePositions.values()) assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+    for (const sh of full1.pairShapes.values()) {
+      assert.ok(Number.isFinite(sh.beginDot) && Number.isFinite(sh.endDot));
+      assert.ok(sh.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+    }
+    // Zero bus detachment and 100% contour containment (nodes, child contours, buses, LCA pair bends) in full layout!
+    const ancOf = (id: string): string[] => {
+      const chain: string[] = [];
+      let cur = doc.elements.get(id)?.parentId ?? NO_PARENT;
+      while (cur !== NO_PARENT) {
+        chain.push(cur);
+        cur = doc.elements.get(cur)?.parentId ?? NO_PARENT;
+      }
+      chain.push(NO_PARENT);
+      return chain;
+    };
+    const lcaContourOfPair = (pairId: string): string => {
+      const p = doc.elements.get(pairId);
+      if (p?.kind !== 'pair') return NO_PARENT;
+      const bEl = doc.elements.get(p.beginId);
+      const eEl = doc.elements.get(p.endId);
+      if (bEl === undefined || eEl === undefined || bEl.kind === 'pair' || eEl.kind === 'pair') return NO_PARENT;
+      const bId = bEl.kind === 'bus' ? bEl.ownerId : bEl.id;
+      const eId = eEl.kind === 'bus' ? eEl.ownerId : eEl.id;
+      const bAnc = ancOf(bId);
+      const eAnc = new Set(ancOf(eId));
+      return bAnc.find((a) => eAnc.has(a)) ?? NO_PARENT;
+    };
+    const assertContainment = (snap: ReturnType<typeof computeScgLayout>, mode: string): void => {
+      for (const nid of nodes) {
+        const n = doc.elements.get(nid)!;
+        if (n.parentId !== NO_PARENT) {
+          assert.equal(
+            pointInPolygon(snap.contourPoints.get(n.parentId)!, snap.nodePositions.get(nid)!),
+            true,
+            `graph ${g} (${mode}): node ${nid} escaped contour ${n.parentId}`,
+          );
+        }
+      }
+      for (const cid of contours) {
+        const c = doc.elements.get(cid)!;
+        if (c.parentId !== NO_PARENT) {
+          const parentPts = snap.contourPoints.get(c.parentId)!;
+          for (const pt of snap.contourPoints.get(cid)!) {
+            assert.equal(
+              pointInPolygon(parentPts, pt),
+              true,
+              `graph ${g} (${mode}): child contour ${cid} escaped parent ${c.parentId}`,
+            );
+          }
+        }
+      }
+      for (const bid of buses) {
+        const bus = doc.elements.get(bid)!;
+        if (bus.kind !== 'bus') continue;
+        const bPts = snap.busPoints.get(bid)!;
+        assert.ok(bPts.length >= 2 && bPts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+        const ownerPos = snap.nodePositions.get(bus.ownerId)!;
+        assert.ok(
+          Math.hypot(bPts[0]!.x - ownerPos.x, bPts[0]!.y - ownerPos.y) < 1e-6,
+          `graph ${g} (${mode}): detached bus ${bid} from owner ${bus.ownerId}`,
+        );
+        const ownerParent = doc.elements.get(bus.ownerId)?.parentId ?? NO_PARENT;
+        if (ownerParent !== NO_PARENT) {
+          const cPts = snap.contourPoints.get(ownerParent)!;
+          for (const pt of bPts) {
+            assert.equal(
+              pointInPolygon(cPts, pt),
+              true,
+              `graph ${g} (${mode}): bus ${bid} escaped owner contour ${ownerParent}`,
+            );
+          }
+        }
+      }
+      for (const pid of pairs) {
+        const lca = lcaContourOfPair(pid);
+        if (lca !== NO_PARENT) {
+          const cPts = snap.contourPoints.get(lca)!;
+          for (const pt of snap.pairShapes.get(pid)!.points) {
+            assert.equal(
+              pointInPolygon(cPts, pt),
+              true,
+              `graph ${g} (${mode}): pair ${pid} bend escaped LCA contour ${lca}`,
+            );
+          }
+        }
+      }
+    };
+    assertContainment(full1, 'full');
+
+    // 2. Apply full layout as baseline, then run incremental layout with a random pinned subset
+    layoutScgDocument(doc);
+    const ratio = pinRatios[g % pinRatios.length]!;
+    const pinnedIds = new Set<string>();
+    for (const id of doc.elements.keys()) {
+      if (rand() < ratio) pinnedIds.add(id);
+    }
+    const beforeDocJson = JSON.stringify([...doc.elements.values()]);
+    const inc1 = computeIncrementalLayout(doc, pinnedIds);
+    const inc2 = computeIncrementalLayout(doc, pinnedIds);
+    assert.deepEqual(inc1, inc2, `graph ${g}: incremental layout must be deterministic`);
+    assert.equal(
+      JSON.stringify([...doc.elements.values()]),
+      beforeDocJson,
+      `graph ${g}: incremental layout must be pure`,
+    );
+
+    for (const pos of inc1.nodePositions.values()) assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+    for (const sh of inc1.pairShapes.values()) {
+      assert.ok(Number.isFinite(sh.beginDot) && Number.isFinite(sh.endDot));
+      assert.ok(sh.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+    }
+    for (const pts of inc1.contourPoints.values()) {
+      assert.ok(pts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+    }
+
+    // Pinned nodes, pairs, and buses must remain bit-exact immutable
+    for (const id of pinnedIds) {
+      const el = doc.elements.get(id)!;
+      if (el.kind === 'node') assert.deepEqual(inc1.nodePositions.get(id), el.pos);
+      else if (el.kind === 'bus') assert.deepEqual(inc1.busPoints.get(id), el.points);
+      else if (el.kind === 'pair') {
+        assert.deepEqual(inc1.pairShapes.get(id), { points: el.points, beginDot: el.beginDot, endDot: el.endDot });
+      }
+    }
+
+    // Zero bus detachment and 100% contour containment in incremental layout too!
+    assertContainment(inc1, 'incremental');
   }
 });

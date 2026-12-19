@@ -75,6 +75,21 @@ export function TopBar(props: TopBarProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (openMenu === null) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [openMenu]);
+
   const togglePanel = (tab: PanelTab): void => props.onTogglePanel(tab);
 
   return (
@@ -129,6 +144,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           className={`cad-btn ${props.panelOpen && props.panelTab === 'inspector' ? 'active' : ''}`}
+          aria-pressed={props.panelOpen && props.panelTab === 'inspector'}
           onClick={() => togglePanel('inspector')}
         >
           <PropertiesIcon />
@@ -138,6 +154,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           className={`cad-btn ${props.panelOpen && props.panelTab === 'scs' ? 'active' : ''}`}
+          aria-pressed={props.panelOpen && props.panelTab === 'scs'}
           onClick={() => togglePanel('scs')}
         >
           <CodeIcon />
@@ -146,6 +163,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           className={`cad-btn ${props.panelOpen && props.panelTab === 'spec' ? 'active' : ''}`}
+          aria-pressed={props.panelOpen && props.panelTab === 'spec'}
           title="Спецификация стандарта OSTIS 0.10"
           onClick={() => togglePanel('spec')}
         >
@@ -178,6 +196,7 @@ export function TopBar(props: TopBarProps) {
         <button
           type="button"
           className={`cad-btn cad-icon-btn ${props.isFullscreen ? 'active' : ''}`}
+          aria-pressed={props.isFullscreen}
           title={props.isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
           aria-label={props.isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
           onClick={props.onToggleFullscreen}

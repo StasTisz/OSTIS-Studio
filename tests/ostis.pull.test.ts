@@ -602,3 +602,234 @@ test('GraphPuller review regressions: neighborhood folding, foldMainIdtf=false, 
   assert.equal(varRes.projection.elements.size, 1);
   assert.equal([...varRes.projection.elements.values()][0]!.scAddr, varS);
 });
+
+/* ----------------------------------------------------- Phase 2.2 Red-Team Audit Regressions */
+
+test('Audit regressions (C3, m1): float32 underflow falls back to string and AuxAddrLedger bounds erasedAddrs FIFO', () => {
+  // C3: float32 underflow (`1e-50`, `1e-46`) must fall back to string with warning instead of crashing wireCodec
+  for (const tiny of ['1e-50', '1e-46', '-1e-50']) {
+    const encoded = encodeScgContentForWire(
+      { kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: tiny },
+      'n_tiny',
+    );
+    assert.equal(encoded.wireType, 'string', `Expected float32 underflow "${tiny}" to fall back to string`);
+    assert.equal(encoded.wireValue, tiny);
+    assert.ok(encoded.warning !== undefined);
+  }
+
+  // Zero remains valid float
+  assert.deepEqual(
+    encodeScgContentForWire({ kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: '0' }, 'n_z'),
+    { wireType: 'float', wireValue: 0 },
+  );
+
+  // m1: AuxAddrLedger caps erasedAddrs via FIFO eviction (preventing unbounded memory growth)
+  const ledger = new AuxAddrLedger({ maxErasedAddrs: 100 });
+  for (let i = 1; i <= 500; i++) {
+    ledger.markErased([i]);
+  }
+  assert.ok(ledger.getStats().erasedAddrs <= 100, `Expected <= 100 erasedAddrs, got ${ledger.getStats().erasedAddrs}`);
+  assert.equal(ledger.isErased(1), false);
+  assert.equal(ledger.isErased(500), true);
+});
+
+test('Audit regressions (M1, M2): searchByText handles case variants, chunked scanning beyond limit*2, and ranks before slicing', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  // M1: case-sensitive server must still match lowercase Cyrillic "база" -> "База знаний" and "ostis" -> 'both'
+  const kb = mem.seedKeynode('concept_knowledge_base', ScType.ConstNodeClass);
+  mem.seedMainIdtf(kb, 'lang_ru', 'База знаний');
+  const sys = mem.seedKeynode('concept_ostis_system', ScType.ConstNodeClass);
+  mem.seedMainIdtf(sys, 'lang_ru', 'OSTIS-система');
+
+  const bazaHits = await puller.searchByText('база');
+  assert.equal(bazaHits.length, 1);
+  assert.equal(bazaHits[0]!.addr, kb);
+  assert.equal(bazaHits[0]!.matchSource, 'main_idtf');
+
+  const ostisHits = await puller.searchByText('ostis');
+  assert.equal(ostisHits[0]!.addr, sys);
+  assert.equal(ostisHits[0]!.matchSource, 'both');
+
+  // M2 part 1: 30 plain links with token BEFORE the real concept's main_idtf link; limit=1 MUST still find the concept!
+  const token = 'RtCapToken';
+  for (let i = 0; i < 30; i++) {
+    mem.seedLink(ScType.ConstNodeLink, `${token} noise ${i}`, 'string');
+  }
+  const realConcept = mem.seedKeynode('concept_rt_cap_target', ScType.ConstNodeClass);
+  mem.seedMainIdtf(realConcept, 'lang_ru', `${token} RealConcept`);
+
+  const capHits = await puller.searchByText(token, { limit: 1 });
+  assert.equal(capHits.length, 1);
+  assert.equal(capHits[0]!.addr, realConcept);
+
+  // M2 part 2: ranking MUST happen BEFORE .slice(0, limit) so a higher-ScAddr 'both' hit beats lower-ScAddr 'main_idtf' hits!
+  const rankToken = 'RankTok';
+  const lowA = mem.seedNode(ScType.ConstNodeClass);
+  mem.seedMainIdtf(lowA, 'lang_en', `${rankToken} alpha`);
+  const lowB = mem.seedNode(ScType.ConstNodeClass);
+  mem.seedMainIdtf(lowB, 'lang_en', `${rankToken} beta`);
+  const highBoth = mem.seedKeynode(`concept_${rankToken}`, ScType.ConstNodeClass);
+  mem.seedMainIdtf(highBoth, 'lang_en', `${rankToken} winner`);
+  assert.ok(highBoth > lowA && highBoth > lowB);
+
+  const rankedHits = await puller.searchByText(rankToken, { limit: 1 });
+  assert.equal(rankedHits.length, 1);
+  assert.equal(rankedHits[0]!.addr, highBoth);
+  assert.equal(rankedHits[0]!.matchSource, 'both');
+});
+
+test('Audit regressions (M3, M4, M5, M7, M15): neighborhood quota excludes service arcs, contour-member folding guard, hydrateAddrs rootAddr, ledger pruning, and custom format_*', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  // M3: service arcs (`nrel_system_identifier`, `nrel_main_idtf`) must NOT consume `maxEdges` quota!
+  const concept = mem.seedKeynode('concept_m3_test', ScType.ConstNodeClass);
+  mem.seedMainIdtf(concept, 'lang_ru', 'Концепт М3');
+  mem.seedMainIdtf(concept, 'lang_en', 'Concept M3');
+  const d1 = mem.seedNode(ScType.ConstNode);
+  const d2 = mem.seedNode(ScType.ConstNode);
+  const d3 = mem.seedNode(ScType.ConstNode);
+  mem.seedEdge(ScType.ConstPermPosArc, concept, d1);
+  mem.seedEdge(ScType.ConstPermPosArc, concept, d2);
+  mem.seedEdge(ScType.ConstPermPosArc, concept, d3);
+
+  const nbSmall = await puller.pullNeighborhood('concept_m3_test', { maxEdges: 2 });
+  const nbPairs = [...nbSmall.projection.elements.values()].filter((e) => e.kind === 'pair');
+  assert.equal(nbPairs.length, 2, `Expected 2 domain pairs under maxEdges=2, got ${nbPairs.length}`);
+  assert.equal(nbSmall.truncated, true);
+  assert.equal(nbSmall.totalEdgeCount, 3);
+
+  // M4: service node (`lang_ru`) explicitly inside contour `c10` must NOT be hidden by folding!
+  const wsM4 = mem.seedKeynode('ws_m4_test', ScType.ConstNodeStructure);
+  const n10 = mem.seedKeynode('node_m4_10', ScType.ConstNode);
+  const m4Main = mem.seedMainIdtf(n10, 'lang_ru', 'Тест10');
+  const nrelMain = (await keynodes.findKeynode('nrel_main_idtf'))!;
+  const langRu = (await keynodes.findKeynode('lang_ru'))!;
+  const c10 = mem.seedKeynode('contour_m4_10', ScType.ConstNodeStructure);
+  mem.seedEdge(ScType.ConstPermPosArc, c10, langRu);
+  for (const a of [
+    n10,
+    nrelMain,
+    langRu,
+    m4Main.linkAddr,
+    m4Main.commonArcAddr,
+    m4Main.nrelArcAddr,
+    m4Main.langArcAddr,
+    c10,
+  ]) {
+    mem.seedEdge(ScType.ConstPermPosArc, wsM4, a);
+  }
+  const resM4 = await puller.pullStructure(wsM4);
+  const m4ByAddr = new Map([...resM4.projection.elements.values()].map((e) => [e.scAddr!, e]));
+  assert.ok(m4ByAddr.has(langRu), 'lang_ru explicitly inside contour c10 must remain visible');
+  assert.equal(m4ByAddr.get(c10)?.kind, 'contour', 'c10 must remain a contour');
+
+  // M5: `hydrateAddrs` starting with `nrel_main_idtf` as unique[0] must STILL fold `nrel_main_idtf`!
+  const nM5 = mem.seedKeynode('node_m5', ScType.ConstNode);
+  const m5Main = mem.seedMainIdtf(nM5, 'lang_ru', 'Метка М5');
+  const resM5 = await puller.hydrateAddrs([
+    nrelMain,
+    nM5,
+    m5Main.linkAddr,
+    m5Main.commonArcAddr,
+    m5Main.nrelArcAddr,
+    m5Main.langArcAddr,
+    langRu,
+  ]);
+  const m5ByAddr = new Map([...resM5.projection.elements.values()].map((e) => [e.scAddr!, e]));
+  assert.equal(
+    m5ByAddr.has(m5Main.linkAddr),
+    false,
+    'Clean mainIdtf link should fold when nrel_main_idtf is unique[0]',
+  );
+  assert.equal(m5ByAddr.get(nM5)?.mainIdtfs['lang_ru'], 'Метка М5');
+
+  // M7: re-pulling into an existing ledger after external deletions prunes stale mainIdtf & contour records
+  const wsM7 = mem.seedKeynode('ws_m7', ScType.ConstNodeStructure);
+  const nM7 = mem.seedKeynode('node_m7', ScType.ConstNode);
+  mem.seedMainIdtf(nM7, 'lang_ru', 'Рус7');
+  const enM7 = mem.seedMainIdtf(nM7, 'lang_en', 'Eng7');
+  const cM7 = mem.seedKeynode('contour_m7', ScType.ConstNodeStructure);
+  const cM7Arc = mem.seedEdge(ScType.ConstPermPosArc, cM7, nM7);
+  mem.seedEdge(ScType.ConstPermPosArc, wsM7, nM7);
+  mem.seedEdge(ScType.ConstPermPosArc, wsM7, cM7);
+
+  const ledgerM7 = new AuxAddrLedger();
+  const pull7a = await puller.pullStructure(wsM7, { ledger: ledgerM7 });
+  const idM7 = [...pull7a.projection.elements.values()].find((e) => e.scAddr === nM7)!.id;
+  const cIdM7 = [...pull7a.projection.elements.values()].find((e) => e.scAddr === cM7)!.id;
+  assert.ok(ledgerM7.getMainIdtfRecord(idM7, 'lang_en') !== undefined);
+  assert.ok(ledgerM7.getContourMembershipArc(cIdM7, idM7) !== undefined);
+
+  // Externally delete `lang_en` and `cM7 -> nM7`
+  await mem.deleteElements([enM7.linkAddr, cM7Arc]);
+  const existingMap = new Map<number, string>([
+    [nM7, idM7],
+    [cM7, cIdM7],
+  ]);
+  await puller.pullStructure(wsM7, { ledger: ledgerM7, existingIdByAddr: existingMap });
+  assert.equal(ledgerM7.getMainIdtfRecord(idM7, 'lang_en'), undefined, 'Dead lang_en must be pruned from ledger');
+  assert.equal(ledgerM7.getContourMembershipArc(cIdM7, idM7), undefined, 'Dead contour arc must be pruned from ledger');
+  assert.ok(ledgerM7.getMainIdtfRecord(idM7, 'lang_ru') !== undefined);
+
+  // M15: custom `format_*` (not in FORMAT_DESCRIPTORS) must NOT be folded away
+  const wsM15 = mem.seedKeynode('ws_m15', ScType.ConstNodeStructure);
+  const nrelFormat = (await keynodes.findKeynode('nrel_format'))!;
+  const customFmt = mem.seedKeynode('format_custom_docx', ScType.ConstNodeClass);
+  const docLink = mem.seedLink(ScType.ConstNodeLink, 'UEsDBAo=', 'string');
+  const fmtCommon = mem.seedEdge(ScType.ConstCommonArc, docLink, customFmt);
+  const fmtNrel = mem.seedEdge(ScType.ConstPermPosArc, nrelFormat, fmtCommon);
+  for (const a of [docLink, customFmt, nrelFormat, fmtCommon, fmtNrel]) {
+    mem.seedEdge(ScType.ConstPermPosArc, wsM15, a);
+  }
+  const ledgerM15 = new AuxAddrLedger();
+  const resM15 = await puller.pullStructure(wsM15, { ledger: ledgerM15 });
+  const m15ByAddr = new Map([...resM15.projection.elements.values()].map((e) => [e.scAddr!, e]));
+  assert.equal(m15ByAddr.has(fmtCommon), true, 'Unsupported format_custom_docx triple must remain explicit');
+  assert.equal(m15ByAddr.has(customFmt), true, 'format_custom_docx node must remain visible');
+  assert.equal(ledgerM15.getFormatRecord(m15ByAddr.get(docLink)!.id), undefined);
+});
+
+test('Regression M10: GraphPuller.pullStructure enforces maxElements, sets truncated=true, and stops nested BFS', async () => {
+  const mem = new MockScMemory();
+  const keynodes = new KeynodeCache(mem);
+  const puller = new GraphPuller(mem, keynodes);
+
+  const ws = mem.seedKeynode('ws_m10_limit', ScType.ConstNodeStructure);
+  const n1 = mem.seedKeynode('m10_node_1', ScType.ConstNode);
+  const n2 = mem.seedKeynode('m10_node_2', ScType.ConstNode);
+  const n3 = mem.seedKeynode('m10_node_3', ScType.ConstNode);
+  const nested = mem.seedKeynode('m10_nested', ScType.ConstNodeStructure);
+  const nestedChild = mem.seedKeynode('m10_nested_child', ScType.ConstNode);
+
+  mem.seedEdge(ScType.ConstPermPosArc, ws, n1);
+  mem.seedEdge(ScType.ConstPermPosArc, ws, n2);
+  mem.seedEdge(ScType.ConstPermPosArc, ws, n3);
+  mem.seedEdge(ScType.ConstPermPosArc, ws, nested);
+  mem.seedEdge(ScType.ConstPermPosArc, nested, nestedChild);
+
+  const res2 = await puller.pullStructure(ws, { maxElements: 2 });
+  assert.equal(res2.truncated, true);
+  assert.equal(res2.projection.elements.size, 2);
+  assert.ok(
+    res2.warnings.some((w) => /maxElements=2/.test(w) && /2 elements loaded/.test(w)),
+    `Expected truncation warning, got: ${JSON.stringify(res2.warnings)}`,
+  );
+
+  const res0 = await puller.pullStructure(ws, { maxElements: 0 });
+  assert.equal(res0.truncated, true);
+  assert.equal(res0.projection.elements.size, 0);
+  assert.ok(res0.warnings.some((w) => /maxElements=0/.test(w)));
+
+  const resFull = await puller.pullStructure(ws, { maxElements: 100 });
+  assert.equal(resFull.truncated, false);
+  assert.equal(resFull.projection.elements.size, 5);
+  assert.equal(
+    resFull.warnings.some((w) => /Truncated structure/.test(w)),
+    false,
+  );
+});

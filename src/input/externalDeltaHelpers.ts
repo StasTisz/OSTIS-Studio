@@ -3,13 +3,30 @@
  * `externalDeltaPlanner.ts` when translating incoming Stage 2 `ScMemoryDelta` batches.
  */
 
-import { RemoveElementCommand, SetParentCommand } from '../core/commands.ts';
+import { ReconnectPairCommand, RemoveElementCommand, SetParentCommand } from '../core/commands.ts';
 import { NO_PARENT } from '../core/document.ts';
 import type { ScgCommand } from '../core/history.ts';
 import type { ElementKind, ScgDocument, ScgElement } from '../core/model.ts';
 import type { ScAddr } from '../core/ostisBoundary.ts';
 
 const DELETE_ORDER: readonly ElementKind[] = ['pair', 'bus', 'node', 'contour'];
+/** Maximum valid uint32 `sc-memory` address (`2^32 - 1`). */
+export const MAX_SC_ADDR = 0xffffffff;
+
+/** Returns `true` when `addr` is a valid positive uint32 `sc-memory` address (`1..0xffffffff`). */
+export function isValidScAddr(addr: ScAddr | undefined): addr is ScAddr {
+  return addr !== undefined && Number.isInteger(addr) && addr >= 1 && addr <= MAX_SC_ADDR;
+}
+
+/** Validates an incoming external-delta `scAddr`, emitting a warning and returning `undefined` if invalid. */
+export function sanitizeScAddr(elementId: string, addr: ScAddr | undefined, warnings: string[]): ScAddr | undefined {
+  if (addr === undefined) return undefined;
+  if (!isValidScAddr(addr)) {
+    warnings.push(`External delta "${elementId}": ignored invalid scAddr ${String(addr)}`);
+    return undefined;
+  }
+  return addr;
+}
 
 /** Undoable command binding or clearing an element's `sc-memory` address. */
 export class SetScAddrCommand implements ScgCommand {
@@ -61,7 +78,7 @@ export class ScAddrClaimTracker {
 
   /** Clears any previous owner of `addr` via `SetScAddrCommand`, then records ownership for a newly created element. */
   claimForCreated(elementId: string, addr: ScAddr | undefined, commands: ScgCommand[]): void {
-    if (addr === undefined) return;
+    if (!isValidScAddr(addr)) return;
     const prevOwner = this.ownerByAddr.get(addr);
     if (prevOwner !== undefined && prevOwner !== elementId) {
       commands.push(new SetScAddrCommand(prevOwner, undefined));
@@ -74,7 +91,7 @@ export class ScAddrClaimTracker {
 
   /** Emits `SetScAddrCommand`(s) to assign `addr` to an existing element while evicting any conflicting owner. */
   claimForUpdated(elementId: string, addr: ScAddr | undefined, commands: ScgCommand[]): void {
-    if (addr === undefined) return;
+    if (!isValidScAddr(addr)) return;
     const currentAddr = this.addrByElement.get(elementId);
     if (currentAddr === addr) return;
     if (currentAddr !== undefined && this.ownerByAddr.get(currentAddr) === elementId) {
@@ -292,6 +309,156 @@ export function appendDeleteCommands(
   }
 }
 
+/** Desired endpoint reconnection entry for `planPairReconnectCommands`. */
+export interface DesiredPairReconnect {
+  readonly beginId?: string;
+  readonly endId?: string;
+  readonly targetBeginId: string;
+  readonly targetEndId: string;
+}
+
+function pairReachesTarget(
+  endpointsByPair: ReadonlyMap<string, PlannedPairEndpoints>,
+  startId: string,
+  targetPairId: string,
+): boolean {
+  const stack: string[] = [startId];
+  const visited = new Set<string>();
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === targetPairId) return true;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const ep = endpointsByPair.get(cur);
+    if (ep !== undefined) {
+      stack.push(ep.beginId, ep.endId);
+    }
+  }
+  return false;
+}
+
+/**
+ * Filters out self-loops and cyclic pair-on-pair reconnections deterministically so cascade-delete
+ * planning and Phase-3 reconnection agree on every surviving pair's effective endpoints.
+ */
+export function filterAcyclicPairReconnects(
+  baseEndpoints: ReadonlyMap<string, PlannedPairEndpoints>,
+  desiredReconnects: ReadonlyMap<string, PlannedPairEndpoints>,
+  warnings?: string[],
+): Map<string, PlannedPairEndpoints> {
+  const accepted = new Map<string, PlannedPairEndpoints>();
+  const targetEndpoints = new Map<string, PlannedPairEndpoints>(baseEndpoints);
+
+  for (const [id, desired] of desiredReconnects) {
+    if (desired.beginId === id || desired.endId === id) {
+      warnings?.push(`External delta pair "${id}": skipped self-loop reconnect`);
+      continue;
+    }
+    accepted.set(id, desired);
+    targetEndpoints.set(id, desired);
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const id of [...accepted.keys()]) {
+      const ep = targetEndpoints.get(id);
+      if (ep === undefined) continue;
+      if (pairReachesTarget(targetEndpoints, ep.beginId, id) || pairReachesTarget(targetEndpoints, ep.endId, id)) {
+        warnings?.push(`External delta pair "${id}": skipped reconnect that would create a pair reference cycle`);
+        const orig = baseEndpoints.get(id);
+        if (orig !== undefined) targetEndpoints.set(id, orig);
+        else targetEndpoints.delete(id);
+        accepted.delete(id);
+        changed = true;
+      }
+    }
+  }
+
+  return accepted;
+}
+
+/**
+ * Emits `ReconnectPairCommand`s for acyclic pair-on-pair reconnections in a topological order that
+ * never trips intermediate cycle checks (supporting valid pair-on-pair swaps like `p1 <-> p2`).
+ */
+export function planPairReconnectCommands(
+  currentPairEndpoints: ReadonlyMap<string, PlannedPairEndpoints>,
+  desiredReconnects: ReadonlyMap<string, DesiredPairReconnect>,
+  commands: ScgCommand[],
+  warnings: string[],
+): Set<string> {
+  const desiredTargetMap = new Map<string, PlannedPairEndpoints>();
+  for (const [id, rec] of desiredReconnects) {
+    desiredTargetMap.set(id, { beginId: rec.targetBeginId, endId: rec.targetEndId });
+  }
+  const accepted = filterAcyclicPairReconnects(currentPairEndpoints, desiredTargetMap, warnings);
+  const liveEndpoints = new Map<string, PlannedPairEndpoints>(currentPairEndpoints);
+  const pending = new Map<string, DesiredPairReconnect>();
+  for (const id of accepted.keys()) {
+    const rec = desiredReconnects.get(id);
+    if (rec !== undefined) pending.set(id, rec);
+  }
+
+  const reconnectedIds = new Set<string>();
+  while (pending.size > 0) {
+    let movedAny = false;
+    for (const [id, rec] of [...pending]) {
+      const createsLiveCycle =
+        pairReachesTarget(liveEndpoints, rec.targetBeginId, id) ||
+        pairReachesTarget(liveEndpoints, rec.targetEndId, id);
+      if (!createsLiveCycle) {
+        commands.push(
+          new ReconnectPairCommand(id, {
+            ...(rec.beginId !== undefined ? { beginId: rec.beginId } : {}),
+            ...(rec.endId !== undefined ? { endId: rec.endId } : {}),
+          }),
+        );
+        liveEndpoints.set(id, { beginId: rec.targetBeginId, endId: rec.targetEndId });
+        pending.delete(id);
+        reconnectedIds.add(id);
+        movedAny = true;
+      }
+    }
+    if (!movedAny) {
+      for (const id of pending.keys()) {
+        warnings.push(`External delta pair "${id}": skipped reconnect due to unresolved pair reference cycle`);
+      }
+      break;
+    }
+  }
+  return reconnectedIds;
+}
+
+/** Closes `finalDeleteSet` over any existing pairs whose post-Phase-3 live endpoints are deleted. */
+export function closeFinalDeletesForLivePairs(
+  doc: ScgDocument,
+  livePairEndpoints: ReadonlyMap<string, PlannedPairEndpoints>,
+  finalDeleteSet: Set<string>,
+  allDeletedIds: Set<string>,
+  removedInPhase3: ReadonlySet<string>,
+  updatedIdSet: Set<string>,
+): void {
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [pairId, ep] of livePairEndpoints) {
+      if (!doc.elements.has(pairId) || finalDeleteSet.has(pairId) || removedInPhase3.has(pairId)) continue;
+      if (
+        finalDeleteSet.has(ep.beginId) ||
+        finalDeleteSet.has(ep.endId) ||
+        removedInPhase3.has(ep.beginId) ||
+        removedInPhase3.has(ep.endId)
+      ) {
+        finalDeleteSet.add(pairId);
+        allDeletedIds.add(pairId);
+        updatedIdSet.delete(pairId);
+        grew = true;
+      }
+    }
+  }
+}
+
 /** Finds an existing document element by local `projId`, falling back to its bound `projAddr`. */
 export function resolveTargetByIdOrAddr(
   doc: ScgDocument,
@@ -301,7 +468,7 @@ export function resolveTargetByIdOrAddr(
 ): ScgElement | undefined {
   const byId = doc.elements.get(projId);
   if (byId !== undefined) return byId;
-  if (projAddr !== undefined) {
+  if (isValidScAddr(projAddr)) {
     const mappedId = elementIdByScAddr.get(projAddr);
     if (mappedId !== undefined) return doc.elements.get(mappedId);
   }

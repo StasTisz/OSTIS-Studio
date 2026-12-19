@@ -79,6 +79,9 @@ class ScsScanner {
   }
 
   tokenizeAll(): Token[] {
+    if (this.input.charCodeAt(0) === 0xfeff) {
+      this.pos = 1;
+    }
     const tokens: Token[] = [];
     while (this.pos < this.input.length) {
       if (this.skipTrivia()) continue;
@@ -238,6 +241,9 @@ class ScsScanner {
   private scanQuotedLink(startLine: number, startCol: number): Token {
     this.advance(1);
     let urlText = '';
+    // Match ANTLR's `LINK : '"' (~('"') | '\\"' )* '"'`: greedily consume `\"`, but if no later
+    // closing `"` exists before EOF, backtrack to the last `\"` so `\` is literal and `"` closes.
+    let fallback: { pos: number; line: number; col: number; text: string } | undefined;
     while (this.pos < this.input.length) {
       const c = this.input[this.pos]!;
       if (c === '"') {
@@ -245,12 +251,19 @@ class ScsScanner {
         return { kind: 'LINK', value: urlText, line: startLine, column: startCol };
       }
       if (c === '\\' && this.input[this.pos + 1] === '"') {
+        fallback = { pos: this.pos + 2, line: this.line, col: this.col + 2, text: `${urlText}\\` };
         urlText += '"';
         this.advance(2);
         continue;
       }
       urlText += c;
       this.advance(1);
+    }
+    if (fallback !== undefined) {
+      this.pos = fallback.pos;
+      this.line = fallback.line;
+      this.col = fallback.col;
+      return { kind: 'LINK', value: fallback.text, line: startLine, column: startCol };
     }
     throw new ScsParseError('Unterminated URL literal "..."', startLine, startCol);
   }

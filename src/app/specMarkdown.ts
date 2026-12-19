@@ -11,12 +11,13 @@ export type InlineNode =
   | { readonly kind: 'text'; readonly value: string }
   | { readonly kind: 'code'; readonly value: string }
   | { readonly kind: 'strong'; readonly value: string }
+  | { readonly kind: 'em'; readonly value: string }
   | { readonly kind: 'link'; readonly label: string; readonly href: string }
   | { readonly kind: 'glyph'; readonly glyphId: string; readonly alt: string };
 
 /** Table-of-contents heading entry extracted from `docs/ostis-0.10-spec.md`. */
 export interface SpecHeading {
-  readonly level: 1 | 2 | 3;
+  readonly level: 1 | 2 | 3 | 4;
   readonly text: string;
   readonly slug: string;
 }
@@ -33,7 +34,7 @@ export interface ScsCodeBlock {
 export type MarkdownBlock =
   | {
       readonly kind: 'heading';
-      readonly level: 1 | 2 | 3;
+      readonly level: 1 | 2 | 3 | 4;
       readonly slug: string;
       readonly inlines: readonly InlineNode[];
     }
@@ -78,7 +79,38 @@ function parseGlyphPath(src: string): string | null {
   return match !== null ? match[1]! : null;
 }
 
-/** Parses inline `` `code` ``, `**strong**`, `![alt](glyphs/id.svg)`, and `[label](https://...)`. */
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+
+function findClosingParen(text: string, openIdx: number): number {
+  let depth = 1;
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\n') return -1;
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingEmphasis(text: string, openIdx: number): number {
+  if (openIdx > 0 && WORD_CHAR_RE.test(text[openIdx - 1]!)) return -1;
+  const next = text[openIdx + 1];
+  if (next === undefined || /\s/.test(next) || next === '_') return -1;
+  for (let i = openIdx + 2; i < text.length; i++) {
+    if (text[i] !== '_') continue;
+    const prev = text[i - 1]!;
+    const after = text[i + 1];
+    if (!/\s/.test(prev) && (after === undefined || !WORD_CHAR_RE.test(after))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Parses inline `` `code` ``, `**strong**`, `_em_`, `![alt](glyphs/id.svg)`, and `[label](https://...)`. */
 export function parseInlineMarkdown(text: string): InlineNode[] {
   const nodes: InlineNode[] = [];
   let cursor = 0;
@@ -120,10 +152,19 @@ export function parseInlineMarkdown(text: string): InlineNode[] {
       }
     }
 
+    if (ch === '_') {
+      const end = findClosingEmphasis(text, cursor);
+      if (end !== -1) {
+        nodes.push({ kind: 'em', value: text.slice(cursor + 1, end) });
+        cursor = end + 1;
+        continue;
+      }
+    }
+
     if (ch === '!' && text[cursor + 1] === '[') {
       const closeBracket = text.indexOf(']', cursor + 2);
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
-        const closeParen = text.indexOf(')', closeBracket + 2);
+        const closeParen = findClosingParen(text, closeBracket + 1);
         if (closeParen !== -1) {
           const alt = text.slice(cursor + 2, closeBracket);
           const src = text.slice(closeBracket + 2, closeParen).trim();
@@ -142,7 +183,7 @@ export function parseInlineMarkdown(text: string): InlineNode[] {
     if (ch === '[') {
       const closeBracket = text.indexOf(']', cursor + 1);
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
-        const closeParen = text.indexOf(')', closeBracket + 2);
+        const closeParen = findClosingParen(text, closeBracket + 1);
         if (closeParen !== -1) {
           const label = text.slice(cursor + 1, closeBracket);
           const href = text.slice(closeBracket + 2, closeParen).trim();
@@ -232,26 +273,32 @@ export function parseSpecMarkdown(source: string): ParsedMarkdown {
       continue;
     }
 
-    // Fenced code block: ```scs or ```scs invalid
-    if (trimmed.startsWith('```')) {
-      const infoTokens = trimmed.slice(3).trim().split(/\s+/).filter(Boolean);
+    // Fenced code block: ```scs, ````scs, or ```scs invalid
+    const fenceOpen = /^(`{3,})(.*)$/.exec(trimmed);
+    if (fenceOpen !== null) {
+      const fenceLen = fenceOpen[1]!.length;
+      const infoTokens = fenceOpen[2]!.trim().split(/\s+/).filter(Boolean);
       const lang = (infoTokens[0] ?? '').toLowerCase();
       const invalid = infoTokens.slice(1).some((tok) => tok.toLowerCase() === 'invalid');
       const codeLines: string[] = [];
       i++;
-      while (i < lines.length && !lines[i]!.trim().startsWith('```')) {
+      while (i < lines.length) {
+        const closeMatch = /^(`{3,})\s*$/.exec(lines[i]!.trim());
+        if (closeMatch !== null && closeMatch[1]!.length >= fenceLen) {
+          i++;
+          break;
+        }
         codeLines.push(lines[i]!);
         i++;
       }
-      if (i < lines.length && lines[i]!.trim().startsWith('```')) i++;
       blocks.push({ kind: 'code', lang, invalid, code: codeLines.join('\n'), index: codeIndex++ });
       continue;
     }
 
-    // Heading: #, ##, ###
-    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    // Heading: #, ##, ###, ####
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch !== null) {
-      const level = headingMatch[1]!.length as 1 | 2 | 3;
+      const level = headingMatch[1]!.length as 1 | 2 | 3 | 4;
       const rawTitle = headingMatch[2]!.trim();
       const baseSlug = slugifyHeading(rawTitle);
       const count = (slugCounts.get(baseSlug) ?? 0) + 1;
@@ -309,9 +356,9 @@ export function parseSpecMarkdown(source: string): ParsedMarkdown {
       const curTrimmed = cur.trim();
       if (
         curTrimmed === '' ||
-        curTrimmed.startsWith('```') ||
+        /^`{3,}/.test(curTrimmed) ||
         curTrimmed.startsWith('>') ||
-        /^(#{1,3})\s+/.test(curTrimmed) ||
+        /^(#{1,4})\s+/.test(curTrimmed) ||
         isHorizontalRule(cur) ||
         isListLine(cur) !== null ||
         (curTrimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]!))

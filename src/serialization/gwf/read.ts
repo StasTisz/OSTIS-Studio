@@ -1,4 +1,4 @@
-import { addElement, createDocument } from '../../core/document.ts';
+import { NO_PARENT, addElement, createDocument } from '../../core/document.ts';
 import {
   classifyLegacyIdtf,
   type Point,
@@ -10,7 +10,7 @@ import {
   type ScgText,
 } from '../../core/model.ts';
 import { gwfNodeTypeToScType, gwfPairTypeToScType } from './types.ts';
-import { decodeXmlBytes } from '../text/encoding.ts';
+import { EncodingError, decodeXmlBytes, type DecodedText } from '../text/encoding.ts';
 import { parseXml, xmlAttr, XmlError, type XmlElement } from '../xml/xml.ts';
 import {
   BUS_ATTRS,
@@ -18,6 +18,7 @@ import {
   CONTENT_ATTRS,
   CONTENT_EXTRA_PREFIX,
   CONTENT_KIND_BY_GWF,
+  GWF_EXTRA_PREFIX,
   GWF_IDTF_POS_KEY,
   GWF_LEGACY_TYPE_KEY,
   GWF_VERSIONS,
@@ -49,7 +50,15 @@ export interface GwfReadResult {
  * rest of such a file too — so run `validateDocument` on the result to find them.
  */
 export function readGwf(bytes: Uint8Array): GwfReadResult {
-  const decoded = decodeXmlBytes(bytes);
+  let decoded: DecodedText;
+  try {
+    decoded = decodeXmlBytes(bytes);
+  } catch (error) {
+    if (error instanceof EncodingError || error instanceof RangeError) {
+      throw new GwfError(`Unsupported or invalid text encoding: ${error.message}`);
+    }
+    throw error;
+  }
   let root: XmlElement;
   try {
     root = parseXml(decoded.text).root;
@@ -81,10 +90,10 @@ export function readGwf(bytes: Uint8Array): GwfReadResult {
         object = readPair(element, warnings);
         break;
       case 'bus':
-        object = readBus(element);
+        object = readBus(element, warnings);
         break;
       case 'contour':
-        object = readContour(element);
+        object = readContour(element, warnings);
         break;
       default:
         warnings.push(`Element <${element.name}> is not part of GWF and was ignored`);
@@ -118,7 +127,11 @@ function numberAttr(element: XmlElement, name: string, context?: string): number
   const raw = xmlAttr(element, name)?.trim();
   if (raw === undefined) return undefined;
   if (!NUMBER.test(raw)) throw new GwfError(`${where(element, context)}: "${name}" is not a number ("${raw}")`);
-  return Number(raw);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new GwfError(`${where(element, context)}: "${name}" is out of finite number range ("${raw}")`);
+  }
+  return value;
 }
 
 function requireNumber(element: XmlElement, name: string, context?: string): number {
@@ -130,16 +143,49 @@ function requireNumber(element: XmlElement, name: string, context?: string): num
 function intAttr(element: XmlElement, name: string, context?: string): number {
   const raw = requireAttr(element, name, context).trim();
   if (!INTEGER.test(raw)) throw new GwfError(`${where(element, context)}: "${name}" is not an integer ("${raw}")`);
-  return Number(raw);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new GwfError(`${where(element, context)}: "${name}" is out of safe integer range ("${raw}")`);
+  }
+  return value;
+}
+
+function setExtraProperty(target: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function mergeExtras(
+  first: Record<string, string> | undefined,
+  second: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (first === undefined) return second;
+  if (second === undefined) return first;
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(first)) setExtraProperty(merged, key, value);
+  for (const [key, value] of Object.entries(second)) setExtraProperty(merged, key, value);
+  return merged;
 }
 
 /** GWF attributes the model does not interpret, preserved verbatim as `extra`. */
-function readExtra(element: XmlElement, known: ReadonlySet<string>, prefix = ''): Record<string, string> | undefined {
+function readExtra(
+  element: XmlElement,
+  known: ReadonlySet<string>,
+  warnings: string[],
+  prefix = '',
+  context?: string,
+): Record<string, string> | undefined {
   let extra: Record<string, string> | undefined;
   for (const attr of element.attrs) {
     if (known.has(attr.name)) continue;
+    const isReserved =
+      attr.name.startsWith(GWF_EXTRA_PREFIX) ||
+      (prefix === '' && (attr.name.startsWith(CONTENT_EXTRA_PREFIX) || attr.name.startsWith('content:')));
+    if (isReserved) {
+      warnings.push(`${where(element, context)}: reserved attribute "${attr.name}" was ignored`);
+      continue;
+    }
     extra ??= {};
-    extra[prefix + attr.name] = attr.value;
+    setExtraProperty(extra, prefix + attr.name, attr.value);
   }
   return extra;
 }
@@ -165,8 +211,12 @@ function readObjectBase(
   element: XmlElement,
 ): Pick<ScgNode, 'id' | 'systemIdtf' | 'mainIdtfs' | 'parentId' | 'shapeColor' | 'text'> {
   const classified = classifyLegacyIdtf(requireAttr(element, 'idtf'));
+  const id = requireAttr(element, 'id');
+  if (id === '' || id === NO_PARENT) {
+    throw new GwfError(`${where(element)}: invalid "id" attribute ("${id}")`);
+  }
   return {
-    id: requireAttr(element, 'id'),
+    id,
     systemIdtf: classified.systemIdtf,
     mainIdtfs: classified.mainIdtfs,
     parentId: requireAttr(element, 'parent'),
@@ -209,20 +259,15 @@ function readNode(element: XmlElement, warnings: string[]): ScgNode {
     throw new GwfError(`${context}: content visibility must be "true" or "false" ("${visibility}")`);
   }
 
-  const objectExtra = readExtra(element, NODE_ATTRS);
-  const contentExtra = readExtra(content, CONTENT_ATTRS, CONTENT_EXTRA_PREFIX);
-  let extra =
-    objectExtra === undefined
-      ? contentExtra
-      : contentExtra === undefined
-        ? objectExtra
-        : { ...objectExtra, ...contentExtra };
+  const objectExtra = readExtra(element, NODE_ATTRS, warnings);
+  const contentExtra = readExtra(content, CONTENT_ATTRS, warnings, CONTENT_EXTRA_PREFIX, context);
+  let extra = mergeExtras(objectExtra, contentExtra);
 
   if (xmlAttr(element, 'idtf_pos') !== undefined) {
-    const idtfPos = intAttr(element, 'idtf_pos', context);
+    const idtfPos = intAttr(element, 'idtf_pos');
     if (idtfPos !== 0) {
       extra ??= {};
-      extra[GWF_IDTF_POS_KEY] = String(idtfPos);
+      setExtraProperty(extra, GWF_IDTF_POS_KEY, String(idtfPos));
     }
   }
 
@@ -230,7 +275,7 @@ function readNode(element: XmlElement, warnings: string[]): ScgNode {
     kind: 'node',
     ...base,
     scType: mapped.scType,
-    pos: { x: requireNumber(element, 'x', context), y: requireNumber(element, 'y', context) },
+    pos: { x: requireNumber(element, 'x'), y: requireNumber(element, 'y') },
     content: {
       kind,
       mimeType: requireAttr(content, 'mime_type', context),
@@ -253,44 +298,43 @@ function readPair(element: XmlElement, warnings: string[]): ScgPair {
 
   // Validated so that corrupt files are caught, but not kept: KBE ignores these on load
   // and writes fresh values on save (see `anchorOf` in write.ts).
-  for (const name of ['b_x', 'b_y', 'e_x', 'e_y']) numberAttr(element, name, context);
+  for (const name of ['b_x', 'b_y', 'e_x', 'e_y']) numberAttr(element, name);
 
-  let extra = readExtra(element, PAIR_ATTRS);
+  let extra = readExtra(element, PAIR_ATTRS, warnings);
   if (mapped.legacyTemporalFuzzy) {
     extra ??= {};
-    extra[GWF_LEGACY_TYPE_KEY] = typeRaw;
+    setExtraProperty(extra, GWF_LEGACY_TYPE_KEY, typeRaw);
   }
   return {
     kind: 'pair',
     ...base,
     scType: mapped.scType,
-    beginId: requireAttr(element, 'id_b', context),
-    endId: requireAttr(element, 'id_e', context),
-    beginDot: requireNumber(element, 'dotBBalance', context),
-    endDot: requireNumber(element, 'dotEBalance', context),
+    beginId: requireAttr(element, 'id_b'),
+    endId: requireAttr(element, 'id_e'),
+    beginDot: requireNumber(element, 'dotBBalance'),
+    endDot: requireNumber(element, 'dotEBalance'),
     points: readPoints(element),
     ...(extra === undefined ? {} : { extra }),
   };
 }
 
-function readBus(element: XmlElement): ScgBus {
-  const context = where(element);
+function readBus(element: XmlElement, warnings: string[]): ScgBus {
   const base = readObjectBase(element);
-  const first = { x: requireNumber(element, 'b_x', context), y: requireNumber(element, 'b_y', context) };
-  const last = { x: requireNumber(element, 'e_x', context), y: requireNumber(element, 'e_y', context) };
-  const extra = readExtra(element, BUS_ATTRS);
+  const first = { x: requireNumber(element, 'b_x'), y: requireNumber(element, 'b_y') };
+  const last = { x: requireNumber(element, 'e_x'), y: requireNumber(element, 'e_y') };
+  const extra = readExtra(element, BUS_ATTRS, warnings);
   return {
     kind: 'bus',
     ...base,
-    ownerId: requireAttr(element, 'owner', context),
+    ownerId: requireAttr(element, 'owner'),
     // GWF stores the two end points as attributes and only the middle ones as <point> elements.
     points: [first, ...readPoints(element), last],
     ...(extra === undefined ? {} : { extra }),
   };
 }
 
-function readContour(element: XmlElement): ScgContour {
-  const extra = readExtra(element, CONTOUR_ATTRS);
+function readContour(element: XmlElement, warnings: string[]): ScgContour {
+  const extra = readExtra(element, CONTOUR_ATTRS, warnings);
   return {
     kind: 'contour',
     ...readObjectBase(element),

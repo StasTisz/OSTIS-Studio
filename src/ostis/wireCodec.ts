@@ -3,8 +3,7 @@
  * for `sc-server@0.10.2+`. Pure ES2023 without DOM or Node dependencies.
  */
 
-import type { ScAddr } from '../core/ostisBoundary.ts';
-import { isValidScTypeBits, SC_TYPE_UNKNOWN, ScType } from '../core/scType.ts';
+import { isValidScTypeBits, SC_TYPE_CONST, SC_TYPE_UNKNOWN, ScType } from '../core/scType.ts';
 import {
   SC_LINK_CONTENT_TYPE,
   ScServerError,
@@ -13,24 +12,23 @@ import {
   type ScConstructionItem,
   type ScLinkContentKind,
   type ScLinkContentTypeCode,
-  type ScLinkContentValue,
-  type ScRpcResponse,
   type ScSetLinkContentItem,
   type ScTemplateInput,
   type ScTemplateParams,
   type ScTemplateTripleItem,
-  type ScWireAction,
   type ScWireErrorItem,
 } from './types.ts';
+import { assertFloat32Value, assertInt32Value, assertScAddr, unwrapScTypeBits } from './wireValidation.ts';
 
-const VALID_CONTENT_KINDS = new Set<string>(['int', 'float', 'string', 'binary']);
+export {
+  assertRpcSuccess,
+  parseAddrRow,
+  parseAliasesMap,
+  parseLinkContentResult,
+  unwrapScTypeBits,
+} from './wireValidation.ts';
 
 /* ----------------------------------------------------- Type & Content Helpers */
-
-/** Unwraps a raw 16-bit `ScType` number or `ScType` instance to its integer bitmask. */
-export function unwrapScTypeBits(type: number | ScType): number {
-  return typeof type === 'number' ? type : type.value;
-}
 
 /** Converts a `ScLinkContentKind` or numeric code to the canonical wire `ScLinkContentTypeCode`. */
 export function toLinkContentTypeCode(contentType: ScLinkContentKind | ScLinkContentTypeCode): ScLinkContentTypeCode {
@@ -62,9 +60,7 @@ export function toLinkContentTypeCode(contentType: ScLinkContentKind | ScLinkCon
  * `nlohmann::json::is_number_float()` in `sc-server@0.10.2` (e.g., `5` → `"5.0"`, `-0` → `"0.0"`).
  */
 export function formatJsonFloatLiteral(value: number): string {
-  if (!Number.isFinite(value)) {
-    throw new ScServerError('VALIDATION_ERROR', `Float link content must be finite, got ${String(value)}`);
-  }
+  assertFloat32Value(value, 'Float link content');
   if (Object.is(value, -0) || value === 0) return '0.0';
   if (Number.isInteger(value)) {
     const text = String(value);
@@ -225,13 +221,7 @@ function assertConnectorEndpoint(endpoint: ScConnectorEndpointRef, currentIndex:
     }
     return;
   }
-  if (!Number.isInteger(endpoint.value) || endpoint.value <= 0) {
-    throw new ScServerError(
-      'VALIDATION_ERROR',
-      `create_elements[${currentIndex}].${role} addr must be a positive integer, got ${String(endpoint.value)}`,
-      { action: 'create_elements' },
-    );
-  }
+  assertScAddr(endpoint.value, `create_elements[${currentIndex}].${role} addr`, 'create_elements', false);
 }
 
 function serializeLinkContentValue(
@@ -246,9 +236,10 @@ function serializeLinkContentValue(
     return formatJsonFloatLiteral(content);
   }
   if (contentTypeCode === SC_LINK_CONTENT_TYPE.Int) {
-    if (typeof content !== 'number' || !Number.isSafeInteger(content)) {
-      throw new ScServerError('VALIDATION_ERROR', `${context} int content must be a safe integer`);
+    if (typeof content !== 'number') {
+      throw new ScServerError('VALIDATION_ERROR', `${context} int content must be a 32-bit signed integer`);
     }
+    assertInt32Value(content, `${context} int content`);
     return JSON.stringify(content);
   }
   if (typeof content !== 'string') {
@@ -329,13 +320,7 @@ export function serializeSetLinkContentsPayload(items: readonly ScSetLinkContent
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
-    if (!Number.isInteger(item.addr) || item.addr <= 0) {
-      throw new ScServerError(
-        'VALIDATION_ERROR',
-        `content[set][${i}].addr must be a positive integer, got ${String(item.addr)}`,
-        { action: 'content' },
-      );
-    }
+    assertScAddr(item.addr, `content[set][${i}].addr`, 'content', false);
     const code = toLinkContentTypeCode(item.type);
     const dataJson = serializeLinkContentValue(item.data, code, `content[set][${i}]`);
     parts.push(`{"command":"set","type":${JSON.stringify(item.type)},"data":${dataJson},"addr":${item.addr}}`);
@@ -346,21 +331,34 @@ export function serializeSetLinkContentsPayload(items: readonly ScSetLinkContent
 
 /* ----------------------------------------------------- Template Wire Encoding */
 
-function encodeTemplateTripleItem(item: ScTemplateTripleItem): Record<string, string | number> {
+function encodeTemplateTripleItem(
+  item: ScTemplateTripleItem,
+  mode: 'search' | 'generate',
+): Record<string, string | number> {
   const hasAlias = item.alias !== undefined && item.alias.length > 0;
   if (item.type === 'addr') {
-    if (!Number.isInteger(item.value) || item.value <= 0) {
-      throw new ScServerError(
-        'VALIDATION_ERROR',
-        `Template addr must be a positive integer, got ${String(item.value)}`,
-      );
-    }
+    assertScAddr(item.value, 'Template addr', mode === 'generate' ? 'generate_template' : 'search_template', false);
     return hasAlias ? { type: 'addr', value: item.value, alias: item.alias! } : { type: 'addr', value: item.value };
   }
   if (item.type === 'type') {
     const bits = unwrapScTypeBits(item.value);
+    const action = mode === 'generate' ? 'generate_template' : 'search_template';
     if (bits !== SC_TYPE_UNKNOWN && !isValidScTypeBits(bits)) {
-      throw new ScServerError('VALIDATION_ERROR', `Template ScType bitmask 0x${bits.toString(16)} is invalid`);
+      throw new ScServerError('VALIDATION_ERROR', `Template ScType bitmask 0x${bits.toString(16)} is invalid`, {
+        action,
+      });
+    }
+    if ((bits & SC_TYPE_CONST) !== 0) {
+      throw new ScServerError(
+        'VALIDATION_ERROR',
+        `Template ScType bitmask 0x${bits.toString(16)} must not have SC_TYPE_CONST set`,
+        { action },
+      );
+    }
+    if (mode === 'generate' && bits === SC_TYPE_UNKNOWN) {
+      throw new ScServerError('VALIDATION_ERROR', 'generate_template cannot use ScType.Unknown (0) in a triple', {
+        action,
+      });
     }
     return hasAlias ? { type: 'type', value: bits, alias: item.alias! } : { type: 'type', value: bits };
   }
@@ -374,122 +372,60 @@ function encodeTemplateTripleItem(item: ScTemplateTripleItem): Record<string, st
 export function encodeTemplatePayload(
   template: ScTemplateInput,
   params?: ScTemplateParams,
+  mode: 'search' | 'generate' = 'search',
 ): { readonly templ: unknown; readonly params: Record<string, number | string> } {
+  const action = mode === 'generate' ? 'generate_template' : 'search_template';
   const wireParams: Record<string, number | string> = {};
   if (params !== undefined) {
     for (const [key, value] of Object.entries(params)) {
       if (key.length === 0) {
-        throw new ScServerError('VALIDATION_ERROR', 'Template param key must be non-empty');
+        throw new ScServerError('VALIDATION_ERROR', 'Template param key must be non-empty', { action });
       }
-      if (typeof value === 'number' && (!Number.isInteger(value) || value <= 0)) {
-        throw new ScServerError('VALIDATION_ERROR', `Template param "${key}" addr must be a positive integer`);
+      if (typeof value === 'number') {
+        assertScAddr(value, `Template param "${key}" addr`, action, false);
       }
       if (typeof value === 'string' && value.length === 0) {
-        throw new ScServerError('VALIDATION_ERROR', `Template param "${key}" idtf must be non-empty`);
+        throw new ScServerError('VALIDATION_ERROR', `Template param "${key}" idtf must be non-empty`, { action });
       }
       wireParams[key] = value;
     }
   }
 
+  if (
+    mode === 'search' &&
+    (template.kind === 'triples' || template.kind === 'scs') &&
+    Object.keys(wireParams).length > 0
+  ) {
+    throw new ScServerError(
+      'VALIDATION_ERROR',
+      `search_template does not support params for "${template.kind}" templates in sc-server@0.10.2 (only "addr" and "idtf" templates support params)`,
+      { action },
+    );
+  }
+
   if (template.kind === 'addr') {
-    if (!Number.isInteger(template.addr) || template.addr <= 0) {
-      throw new ScServerError(
-        'VALIDATION_ERROR',
-        `Template addr must be a positive integer, got ${String(template.addr)}`,
-      );
-    }
+    assertScAddr(template.addr, 'Template addr', action, false);
     return { templ: { type: 'addr', value: template.addr }, params: wireParams };
   }
 
   if (template.kind === 'idtf') {
     if (template.idtf.length === 0) {
-      throw new ScServerError('VALIDATION_ERROR', 'Template idtf must be non-empty');
+      throw new ScServerError('VALIDATION_ERROR', 'Template idtf must be non-empty', { action });
     }
     return { templ: { type: 'idtf', value: template.idtf }, params: wireParams };
   }
 
   if (template.kind === 'scs') {
     if (template.scs.trim().length === 0) {
-      throw new ScServerError('VALIDATION_ERROR', 'Template SCs text must be non-empty');
+      throw new ScServerError('VALIDATION_ERROR', 'Template SCs text must be non-empty', { action });
     }
     return { templ: template.scs, params: wireParams };
   }
 
   const encodedTriples = template.triples.map(([src, connector, trg]) => [
-    encodeTemplateTripleItem(src),
-    encodeTemplateTripleItem(connector),
-    encodeTemplateTripleItem(trg),
+    encodeTemplateTripleItem(src, mode),
+    encodeTemplateTripleItem(connector, mode),
+    encodeTemplateTripleItem(trg, mode),
   ]);
   return { templ: encodedTriples, params: wireParams };
-}
-
-/* ----------------------------------------------------- Response Validators & Parsers */
-
-/** Asserts that `response` succeeded (`errors.length === 0 && status === true`), throwing `RPC_ERROR` otherwise. */
-export function assertRpcSuccess(action: ScWireAction, response: ScRpcResponse<unknown>): void {
-  if (response.errors.length > 0) {
-    const summary = response.errors
-      .map((e) => (e.ref !== undefined ? `[#${e.ref}] ${e.message}` : e.message))
-      .join('; ');
-    throw new ScServerError('RPC_ERROR', `sc-server "${action}" error: ${summary}`, {
-      action,
-      errors: response.errors,
-    });
-  }
-  if (!response.status) {
-    throw new ScServerError('RPC_ERROR', `sc-server "${action}" failed with status=false`, { action });
-  }
-}
-
-/** Validates and normalizes one `{ value, type }` item from a `content: get` response. */
-export function parseLinkContentResult(raw: unknown, index: number): ScLinkContentValue {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new ScServerError('PROTOCOL_ERROR', `content[get][${index}] expected object`, { action: 'content' });
-  }
-  const record = raw as Record<string, unknown>;
-  const rawType = record['type'];
-  const rawValue = record['value'];
-  if (typeof rawType !== 'string' || !VALID_CONTENT_KINDS.has(rawType)) {
-    throw new ScServerError('PROTOCOL_ERROR', `content[get][${index}] invalid type "${String(rawType)}"`, {
-      action: 'content',
-    });
-  }
-  if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
-    throw new ScServerError('PROTOCOL_ERROR', `content[get][${index}] value must be string or number`, {
-      action: 'content',
-    });
-  }
-  return { type: rawType as ScLinkContentKind, value: rawValue };
-}
-
-/** Validates and parses a template `aliases` record mapping alias names to column indices. */
-export function parseAliasesMap(raw: unknown, action: ScWireAction): Record<string, number> {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new ScServerError('PROTOCOL_ERROR', `"${action}" response is missing aliases map`, { action });
-  }
-  const out: Record<string, number> = {};
-  for (const [alias, idx] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0) {
-      throw new ScServerError('PROTOCOL_ERROR', `"${action}" alias "${alias}" has invalid index ${String(idx)}`, {
-        action,
-      });
-    }
-    out[alias] = idx;
-  }
-  return out;
-}
-
-/** Validates and parses a numeric array of non-negative integer `ScAddr` / bitmask values. */
-export function parseAddrRow(raw: unknown, action: ScWireAction): ScAddr[] {
-  if (!Array.isArray(raw)) {
-    throw new ScServerError('PROTOCOL_ERROR', `"${action}" expected numeric ScAddr array`, { action });
-  }
-  const out: ScAddr[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
-      throw new ScServerError('PROTOCOL_ERROR', `"${action}" received invalid ScAddr ${String(item)}`, { action });
-    }
-    out.push(item);
-  }
-  return out;
 }

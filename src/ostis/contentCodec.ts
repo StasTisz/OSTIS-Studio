@@ -9,7 +9,6 @@ import type { ScLinkContentKind, ScLinkContentValue } from './types.ts';
 
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
-const FLOAT32_MAX = 3.4028234663852886e38;
 const STRICT_INT_RE = /^[+-]?\d+$/;
 
 /** Standard `nrel_format` system identifier for binary/media and structured links. */
@@ -44,6 +43,11 @@ const FORMAT_DESCRIPTORS: readonly FormatDescriptor[] = [
 const DESCRIPTOR_BY_FORMAT_IDTF = new Map<string, FormatDescriptor>(
   FORMAT_DESCRIPTORS.map((desc) => [desc.formatIdtf, desc]),
 );
+
+/** True when `formatIdtf` is a built-in format supported losslessly by `decodeWireLinkContent`. */
+export function isSupportedFormatIdtf(formatIdtf: string): boolean {
+  return DESCRIPTOR_BY_FORMAT_IDTF.has(formatIdtf);
+}
 
 const FORMAT_IDTF_BY_MIME = new Map<string, string>();
 for (const desc of FORMAT_DESCRIPTORS) {
@@ -105,14 +109,15 @@ export function encodeScgContentForWire(content: ScgContent | undefined, element
     const trimmed = content.data.trim();
     if (trimmed.length > 0) {
       const parsed = Number(trimmed);
-      if (Number.isFinite(parsed) && Math.abs(parsed) <= FLOAT32_MAX) {
+      const f32 = Math.fround(parsed);
+      if (Number.isFinite(parsed) && Number.isFinite(f32) && (parsed === 0 || f32 !== 0)) {
         return { wireType: 'float', wireValue: parsed };
       }
     }
     return {
       wireType: 'string',
       wireValue: content.data,
-      warning: `Element "${elementId}": real content "${content.data}" is not a finite 32-bit float; stored as string`,
+      warning: `Element "${elementId}": real content "${content.data}" is not a representable 32-bit float; stored as string`,
     };
   }
 

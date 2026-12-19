@@ -77,31 +77,79 @@ export function pointsBox(points: readonly Point[]): Box {
   return Number.isFinite(box.minX) ? box : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 }
 
-/** Clones all current element coordinates/shapes from `doc` into a fresh `LayoutSnapshot`. */
-export function captureInitialSnapshot(doc: ScgDocument): LayoutSnapshot {
+/** Replaces non-finite point coordinates with `(0, 0)` so `NaN`/`Infinity` never corrupt layout math (LA-C2). */
+export function sanitizePoint(p: Point): Point {
+  return { x: Number.isFinite(p.x) ? p.x : 0, y: Number.isFinite(p.y) ? p.y : 0 };
+}
+
+/** Sanitizes a point list, substituting `fallback` when too short or containing non-finite points (LA-C2). */
+export function sanitizePoints(points: readonly Point[], minLen: number, fallback: readonly Point[]): Point[] {
+  const finite = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ x: p.x, y: p.y }));
+  if (finite.length < minLen) return fallback.map((p) => ({ x: p.x, y: p.y }));
+  return finite;
+}
+
+/** Clamps a non-finite or negative attachment dot to `0` (LA-C2). */
+export function sanitizeDot(dot: number): number {
+  return Number.isFinite(dot) && dot >= 0 ? dot : 0;
+}
+
+/**
+ * Automatically includes the owner node of every pinned `ScgBus` in the effective `pinnedIds`
+ * so neither a pinned bus nor pairs attached to it drift away from its owner (LA-C4).
+ */
+export function expandPinnedIdsForBuses(doc: ScgDocument, rawPinnedIds: ReadonlySet<string>): ReadonlySet<string> {
+  let effective: Set<string> | null = null;
+  for (const id of rawPinnedIds) {
+    const el = doc.elements.get(id);
+    if (el?.kind === 'bus' && doc.elements.has(el.ownerId) && !rawPinnedIds.has(el.ownerId)) {
+      if (effective === null) effective = new Set(rawPinnedIds);
+      effective.add(el.ownerId);
+    }
+  }
+  return effective ?? rawPinnedIds;
+}
+
+/** Clones all current element coordinates/shapes from `doc` into a fresh `LayoutSnapshot` (sanitizing unpinned `NaN`s). */
+export function captureInitialSnapshot(doc: ScgDocument, pinnedIds?: ReadonlySet<string>): LayoutSnapshot {
   const nodePositions = new Map<string, Point>();
   const pairShapes = new Map<string, PairShape>();
   const busPoints = new Map<string, Point[]>();
   const contourPoints = new Map<string, Point[]>();
 
   for (const el of doc.elements.values()) {
+    const isPinned = pinnedIds?.has(el.id) ?? false;
     if (el.kind === 'node') {
-      nodePositions.set(el.id, { x: el.pos.x, y: el.pos.y });
+      nodePositions.set(el.id, isPinned ? { x: el.pos.x, y: el.pos.y } : sanitizePoint(el.pos));
     } else if (el.kind === 'pair') {
       pairShapes.set(el.id, {
-        points: el.points.map((p) => ({ x: p.x, y: p.y })),
-        beginDot: el.beginDot,
-        endDot: el.endDot,
+        points: isPinned
+          ? el.points.map((p) => ({ x: p.x, y: p.y }))
+          : el.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y)).map((p) => ({ x: p.x, y: p.y })),
+        beginDot: isPinned ? el.beginDot : sanitizeDot(el.beginDot),
+        endDot: isPinned ? el.endDot : sanitizeDot(el.endDot),
       });
     } else if (el.kind === 'bus') {
       busPoints.set(
         el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
+        isPinned
+          ? el.points.map((p) => ({ x: p.x, y: p.y }))
+          : sanitizePoints(el.points, 2, [
+              { x: 0, y: 0 },
+              { x: 0, y: 56 },
+            ]),
       );
     } else {
       contourPoints.set(
         el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
+        isPinned
+          ? el.points.map((p) => ({ x: p.x, y: p.y }))
+          : sanitizePoints(el.points, 3, [
+              { x: 0, y: 0 },
+              { x: 160, y: 0 },
+              { x: 160, y: 100 },
+              { x: 0, y: 100 },
+            ]),
       );
     }
   }
@@ -309,17 +357,114 @@ export function obstaclesForScope(
   return boxes;
 }
 
-/** Ensures unpinned pairs attached to other pairs receive a valid midpoint dot (`0.5`) when still `0`. */
+/**
+ * Ensures unpinned pairs attached to other pairs receive a valid midpoint dot (`0.5`) when still `0`,
+ * and distributes unpinned pairs with `dot === 0` along any `ScgBus` (including pinned buses — LA-M1).
+ */
 export function initUnpinnedPairDots(doc: ScgDocument, pinnedIds: ReadonlySet<string>, snapshot: LayoutSnapshot): void {
+  const pendingByBus = new Map<string, { readonly pairId: string; readonly side: 'begin' | 'end' }[]>();
+  const usedDotsByBus = new Map<string, number[]>();
+
   for (const el of doc.elements.values()) {
-    if (el.kind !== 'pair' || pinnedIds.has(el.id)) continue;
+    if (el.kind !== 'pair') continue;
     const shape = snapshot.pairShapes.get(el.id);
     if (shape === undefined) continue;
-    if (shape.endDot === 0 && doc.elements.get(el.endId)?.kind === 'pair') {
+
+    const beginEl = doc.elements.get(el.beginId);
+    const endEl = doc.elements.get(el.endId);
+
+    if (beginEl?.kind === 'bus') {
+      if (shape.beginDot > 0) {
+        let used = usedDotsByBus.get(beginEl.id);
+        if (used === undefined) {
+          used = [];
+          usedDotsByBus.set(beginEl.id, used);
+        }
+        used.push(shape.beginDot);
+      } else if (!pinnedIds.has(el.id)) {
+        let list = pendingByBus.get(beginEl.id);
+        if (list === undefined) {
+          list = [];
+          pendingByBus.set(beginEl.id, list);
+        }
+        list.push({ pairId: el.id, side: 'begin' });
+      }
+    }
+    if (endEl?.kind === 'bus') {
+      if (shape.endDot > 0) {
+        let used = usedDotsByBus.get(endEl.id);
+        if (used === undefined) {
+          used = [];
+          usedDotsByBus.set(endEl.id, used);
+        }
+        used.push(shape.endDot);
+      } else if (!pinnedIds.has(el.id)) {
+        let list = pendingByBus.get(endEl.id);
+        if (list === undefined) {
+          list = [];
+          pendingByBus.set(endEl.id, list);
+        }
+        list.push({ pairId: el.id, side: 'end' });
+      }
+    }
+
+    if (pinnedIds.has(el.id)) continue;
+    if (shape.endDot === 0 && endEl?.kind === 'pair') {
       shape.endDot = 0.5;
     }
-    if (shape.beginDot === 0 && doc.elements.get(el.beginId)?.kind === 'pair') {
+    if (shape.beginDot === 0 && beginEl?.kind === 'pair') {
       shape.beginDot = 0.5;
+    }
+  }
+
+  for (const [busId, pending] of pendingByBus) {
+    const bus = doc.elements.get(busId);
+    if (bus?.kind !== 'bus') continue;
+    const pts = snapshot.busPoints.get(busId) ?? bus.points;
+    const segCount = Math.max(1, pts.length - 1);
+    const used = (usedDotsByBus.get(busId) ?? [])
+      .filter((d) => Number.isFinite(d) && d > 0 && d < segCount)
+      .sort((a, b) => a - b);
+
+    if (used.length === 0) {
+      for (let i = 0; i < pending.length; i++) {
+        const entry = pending[i]!;
+        const shape = snapshot.pairShapes.get(entry.pairId);
+        if (shape === undefined) continue;
+        const dot = ((i + 1) / (pending.length + 1)) * segCount;
+        if (entry.side === 'begin') shape.beginDot = dot;
+        else shape.endDot = dot;
+      }
+      continue;
+    }
+
+    // Partition `(0, segCount)` by existing dots and greedily place each new dot in the widest free gap.
+    const intervals: { start: number; end: number }[] = [];
+    let prev = 0;
+    for (const d of used) {
+      if (d > prev + 1e-6) intervals.push({ start: prev, end: d });
+      prev = Math.max(prev, d);
+    }
+    if (segCount > prev + 1e-6) intervals.push({ start: prev, end: segCount });
+    if (intervals.length === 0) intervals.push({ start: 0, end: segCount });
+
+    for (const entry of pending) {
+      let bestIdx = 0;
+      let bestSpan = -1;
+      for (let i = 0; i < intervals.length; i++) {
+        const span = intervals[i]!.end - intervals[i]!.start;
+        if (span > bestSpan) {
+          bestSpan = span;
+          bestIdx = i;
+        }
+      }
+      const chosen = intervals[bestIdx]!;
+      const mid = (chosen.start + chosen.end) / 2;
+      intervals.splice(bestIdx, 1, { start: chosen.start, end: mid }, { start: mid, end: chosen.end });
+      const shape = snapshot.pairShapes.get(entry.pairId);
+      if (shape === undefined) continue;
+      if (entry.side === 'begin') shape.beginDot = mid;
+      else shape.endDot = mid;
     }
   }
 }

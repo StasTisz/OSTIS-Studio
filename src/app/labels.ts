@@ -163,6 +163,7 @@ const SHORT_NODE_LABELS = new Map<number, string>([
   [ScType.NodeLink.value, 'Ссылка'],
   [ScType.ConstNodeLink.value, 'Ссылка'],
   [ScType.VarNodeLink.value, 'Ссылка_'],
+  [ScType.NodeLinkClass.value, 'Кл. ссыл.'],
   [ScType.ConstNodeLinkClass.value, 'Кл. ссыл.'],
   [ScType.VarNodeLinkClass.value, 'Кл. ссыл._'],
 ]);

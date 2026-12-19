@@ -232,9 +232,10 @@ export function gwfNodeTypeToScType(gwfType: string, hasContent = false): GwfNod
     if (rawTemporal !== 'perm' && rawTemporal !== 'temp' && rawTemporal !== '-') return undefined;
 
     if (rawStruct === 'not_define') {
+      if (rawConst !== 'const' && rawConst !== 'var' && rawConst !== 'meta' && rawConst !== '-') return undefined;
       base = rawConst === 'var' ? ScType.VarNode.value : ScType.Node.value;
     } else {
-      const semantic = NODE_STRUCT_SYNONYMS[rawStruct];
+      const semantic = Object.hasOwn(NODE_STRUCT_SYNONYMS, rawStruct) ? NODE_STRUCT_SYNONYMS[rawStruct] : undefined;
       if (semantic === undefined) return undefined;
       const constancy = rawConst === 'const' ? 'const' : rawConst === 'var' || rawConst === 'meta' ? 'var' : undefined;
       if (constancy === undefined) return undefined;
@@ -283,14 +284,19 @@ export function gwfPairTypeToScType(gwfType: string): GwfPairMappingResult | und
           : undefined;
   if (constancy === undefined) return undefined;
 
-  if (parts.length === 5 && parts[2] === '-' && (parts[4] === 'orient' || parts[4] === 'noorient')) {
+  const rawTemporal = parts[3];
+  const validTemporal = rawTemporal === '-' || rawTemporal === 'perm' || rawTemporal === 'temp';
+
+  if (parts.length === 5 && parts[2] === '-' && validTemporal && (parts[4] === 'orient' || parts[4] === 'noorient')) {
     const candidate = `pair/${constancy}/-/-/${parts[4]}`;
     return Object.hasOwn(PAIR_GWF_TO_SC_TYPE, candidate) ? PAIR_GWF_TO_SC_TYPE[candidate] : undefined;
   }
 
-  if (parts.length === 6 && parts[4] === 'orient' && parts[5] === 'accessory') {
-    if (constancy === '-') return { scType: ScType.MembershipArc.value };
-    const candidate = `pair/${constancy}/${parts[2]}/${parts[3]}/orient/accessory`;
+  if (parts.length === 6 && validTemporal && parts[4] === 'orient' && parts[5] === 'accessory') {
+    if (constancy === '-') {
+      return parts[2] === '-' ? { scType: ScType.MembershipArc.value } : undefined;
+    }
+    const candidate = `pair/${constancy}/${parts[2]}/${rawTemporal}/orient/accessory`;
     return Object.hasOwn(PAIR_GWF_TO_SC_TYPE, candidate) ? PAIR_GWF_TO_SC_TYPE[candidate] : undefined;
   }
 

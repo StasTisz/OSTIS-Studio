@@ -3,7 +3,6 @@
  * pen/mouse previews.
  */
 
-import { NO_PARENT } from '../core/document.ts';
 import {
   buildDisplayLabelResolver,
   type Point,
@@ -29,9 +28,10 @@ import type { Canvas2DContext } from './canvas.ts';
 import {
   NODE_RADIUS,
   NODE_VAR_HALF,
+  contourDepth,
+  effectiveContourArea,
   isVisibleLink,
   pointOnPolyline,
-  polygonArea,
   type SceneGeometry,
 } from './geometry.ts';
 import type { HitResult } from './hitTest.ts';
@@ -77,13 +77,45 @@ export interface RenderOptions {
   readonly overlay?: RenderOverlayState;
 }
 
-function drawGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurface, theme: RenderTheme): void {
-  let stepScene = 25;
-  while (stepScene * viewport.zoom < 16) stepScene *= 2;
-  while (stepScene * viewport.zoom > 64) stepScene /= 2;
+const MAX_GRID_LINES = 2000;
+const MAX_GRID_DOTS = 25000;
+const MAX_SAFE_GRID_INDEX = Math.floor(Number.MAX_SAFE_INTEGER / 2);
 
-  const stepScreen = stepScene * viewport.zoom;
-  if (stepScreen <= 0 || !Number.isFinite(stepScreen)) return;
+function isValidViewport(vp: Viewport): boolean {
+  return Number.isFinite(vp.zoom) && vp.zoom > 0 && Number.isFinite(vp.panX) && Number.isFinite(vp.panY);
+}
+
+function computeGridSteps(zoom: number): { stepScene: number; stepScreen: number } | null {
+  if (!Number.isFinite(zoom) || zoom <= 0) return null;
+  const log2Base = Math.log2(25) + Math.log2(zoom);
+  let k = 0;
+  if (log2Base < 4) {
+    k = Math.ceil(4 - log2Base);
+  } else if (log2Base > 6) {
+    k = -Math.ceil(log2Base - 6);
+  }
+  const stepScene = 25 * 2 ** k;
+  const stepScreen = stepScene * zoom;
+  if (!Number.isFinite(stepScene) || stepScene <= 0 || !Number.isFinite(stepScreen) || stepScreen <= 0) {
+    return null;
+  }
+  return { stepScene, stepScreen };
+}
+
+function drawGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurface, theme: RenderTheme): void {
+  if (!isValidViewport(viewport) || surface.width <= 0 || surface.height <= 0) return;
+  const steps = computeGridSteps(viewport.zoom);
+  if (steps === null) return;
+  let { stepScene, stepScreen } = steps;
+
+  const maxDim = Math.max(surface.width, surface.height);
+  if (maxDim / stepScreen > MAX_GRID_LINES) {
+    const scalePow = Math.ceil(Math.log2(maxDim / (stepScreen * MAX_GRID_LINES)));
+    const mult = 2 ** scalePow;
+    stepScene *= mult;
+    stepScreen *= mult;
+  }
+  if (!Number.isFinite(stepScene) || !Number.isFinite(stepScreen) || stepScreen <= 0) return;
 
   const minSceneX = -viewport.panX / viewport.zoom;
   const maxSceneX = (surface.width - viewport.panX) / viewport.zoom;
@@ -95,19 +127,34 @@ function drawGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurfa
   const startKy = Math.ceil(minSceneY / stepScene);
   const endKy = Math.floor(maxSceneY / stepScene);
 
+  const safeX =
+    Number.isFinite(startKx) &&
+    Number.isFinite(endKx) &&
+    Math.abs(startKx) <= MAX_SAFE_GRID_INDEX &&
+    Math.abs(endKx) <= MAX_SAFE_GRID_INDEX;
+  const safeY =
+    Number.isFinite(startKy) &&
+    Number.isFinite(endKy) &&
+    Math.abs(startKy) <= MAX_SAFE_GRID_INDEX &&
+    Math.abs(endKy) <= MAX_SAFE_GRID_INDEX;
+  const countX = safeX ? Math.min(MAX_GRID_LINES, Math.max(0, endKx - startKx + 1)) : 0;
+  const countY = safeY ? Math.min(MAX_GRID_LINES, Math.max(0, endKy - startKy + 1)) : 0;
+
   ctx.save();
   ctx.lineWidth = 1;
 
   // Minor grid lines
   ctx.strokeStyle = theme.gridDot;
   ctx.beginPath();
-  for (let kx = startKx; kx <= endKx; kx++) {
+  for (let i = 0; i < countX; i++) {
+    const kx = startKx + i;
     if (((kx % 5) + 5) % 5 === 0) continue;
     const x = Math.round(viewport.panX + kx * stepScreen) + 0.5;
     ctx.moveTo(x, 0);
     ctx.lineTo(x, surface.height);
   }
-  for (let ky = startKy; ky <= endKy; ky++) {
+  for (let i = 0; i < countY; i++) {
+    const ky = startKy + i;
     if (((ky % 5) + 5) % 5 === 0) continue;
     const y = Math.round(viewport.panY + ky * stepScreen) + 0.5;
     ctx.moveTo(0, y);
@@ -118,13 +165,15 @@ function drawGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurfa
   // Major 5x grid lines
   ctx.strokeStyle = theme.gridMajor;
   ctx.beginPath();
-  for (let kx = startKx; kx <= endKx; kx++) {
+  for (let i = 0; i < countX; i++) {
+    const kx = startKx + i;
     if (((kx % 5) + 5) % 5 !== 0) continue;
     const x = Math.round(viewport.panX + kx * stepScreen) + 0.5;
     ctx.moveTo(x, 0);
     ctx.lineTo(x, surface.height);
   }
-  for (let ky = startKy; ky <= endKy; ky++) {
+  for (let i = 0; i < countY; i++) {
+    const ky = startKy + i;
     if (((ky % 5) + 5) % 5 !== 0) continue;
     const y = Math.round(viewport.panY + ky * stepScreen) + 0.5;
     ctx.moveTo(0, y);
@@ -158,38 +207,38 @@ function drawGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurfa
 }
 
 function drawDotGrid(ctx: Canvas2DContext, viewport: Viewport, surface: RenderSurface, theme: RenderTheme): void {
-  let stepScene = 25;
-  while (stepScene * viewport.zoom < 16) stepScene *= 2;
-  while (stepScene * viewport.zoom > 64) stepScene /= 2;
+  if (!isValidViewport(viewport) || surface.width <= 0 || surface.height <= 0) return;
+  const steps = computeGridSteps(viewport.zoom);
+  if (steps === null) return;
+  let stepScreen = steps.stepScreen;
 
-  const stepScreen = stepScene * viewport.zoom;
-  if (stepScreen <= 0 || !Number.isFinite(stepScreen)) return;
+  const estCols = surface.width / stepScreen + 1;
+  const estRows = surface.height / stepScreen + 1;
+  if (estCols * estRows > MAX_GRID_DOTS) {
+    const scale = Math.ceil(Math.sqrt((estCols * estRows) / MAX_GRID_DOTS));
+    stepScreen *= scale;
+  }
+  if (!Number.isFinite(stepScreen) || stepScreen <= 0) return;
 
   const offsetX = ((viewport.panX % stepScreen) + stepScreen) % stepScreen;
   const offsetY = ((viewport.panY % stepScreen) + stepScreen) % stepScreen;
+  if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return;
+
+  const cols = Math.min(MAX_GRID_DOTS, Math.floor((surface.width - offsetX) / stepScreen) + 1);
+  const rows = Math.min(MAX_GRID_DOTS, Math.floor((surface.height - offsetY) / stepScreen) + 1);
 
   ctx.save();
   ctx.fillStyle = theme.gridMajor;
-  for (let x = offsetX; x <= surface.width; x += stepScreen) {
-    for (let y = offsetY; y <= surface.height; y += stepScreen) {
+  let drawn = 0;
+  for (let ix = 0; ix < cols && drawn < MAX_GRID_DOTS; ix++) {
+    const x = offsetX + ix * stepScreen;
+    for (let iy = 0; iy < rows && drawn < MAX_GRID_DOTS; iy++) {
+      const y = offsetY + iy * stepScreen;
       ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, 2, 2);
+      drawn++;
     }
   }
   ctx.restore();
-}
-
-function contourDepth(doc: ScgDocument, contour: ScgContour): number {
-  let depth = 0;
-  let current = contour.parentId;
-  const visited = new Set<string>([contour.id]);
-  while (current !== NO_PARENT && !visited.has(current)) {
-    visited.add(current);
-    const parent = doc.elements.get(current);
-    if (parent?.kind !== 'contour') break;
-    depth++;
-    current = parent.parentId;
-  }
-  return depth;
 }
 
 /** Computes the default scene-coordinate anchor for an element's italic display label. */
@@ -216,14 +265,14 @@ export function labelAnchorForElement(el: ScgElement, geometry: SceneGeometry): 
       return { x: mid.x + 8, y: mid.y };
     }
     case 'contour': {
-      const first = el.points[0];
-      if (first === undefined) return null;
-      let minX = first.x;
-      let minY = first.y;
+      let minX = Infinity;
+      let minY = Infinity;
       for (const p of el.points) {
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
         if (p.x < minX) minX = p.x;
         if (p.y < minY) minY = p.y;
       }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
       return { x: minX + 10, y: minY - 10 };
     }
   }
@@ -247,8 +296,11 @@ function drawSelectionHandles(ctx: Canvas2DContext, el: ScgElement, geometry: Sc
         const a = poly[i];
         const b = poly[i + 1];
         if (a === undefined || b === undefined) continue;
+        const midX = a.x * 0.5 + b.x * 0.5;
+        const midY = a.y * 0.5 + b.y * 0.5;
+        if (!Number.isFinite(midX) || !Number.isFinite(midY)) continue;
         ctx.beginPath();
-        ctx.arc((a.x + b.x) / 2, (a.y + b.y) / 2, 3.8, 0, Math.PI * 2);
+        ctx.arc(midX, midY, 3.8, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -295,19 +347,27 @@ export function renderScene(
 ): void {
   const theme = options.theme ?? LIGHT_THEME;
   const overlay = options.overlay ?? {};
-  const dpr = surface.pixelRatio > 0 ? surface.pixelRatio : 1;
+  const dpr = Number.isFinite(surface.pixelRatio) && surface.pixelRatio > 0 ? surface.pixelRatio : 1;
+  const surfW = Number.isFinite(surface.width) && surface.width > 0 ? surface.width : 0;
+  const surfH = Number.isFinite(surface.height) && surface.height > 0 ? surface.height : 0;
+  const safeSurface: RenderSurface = { width: surfW, height: surfH, pixelRatio: dpr };
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, surface.width, surface.height);
+  ctx.clearRect(0, 0, surfW, surfH);
   ctx.fillStyle = theme.background;
-  ctx.fillRect(0, 0, surface.width, surface.height);
+  ctx.fillRect(0, 0, surfW, surfH);
+
+  if (!isValidViewport(viewport)) {
+    ctx.restore();
+    return;
+  }
 
   const gridStyle: GridStyle = overlay.gridStyle ?? (overlay.showGrid === false ? 'none' : 'lines');
   if (gridStyle === 'lines') {
-    drawGrid(ctx, viewport, surface, theme);
+    drawGrid(ctx, viewport, safeSurface, theme);
   } else if (gridStyle === 'dots') {
-    drawDotGrid(ctx, viewport, surface, theme);
+    drawDotGrid(ctx, viewport, safeSurface, theme);
   }
 
   ctx.translate(viewport.panX, viewport.panY);
@@ -315,26 +375,27 @@ export function renderScene(
 
   const selectedIds = overlay.selectedIds;
   const hoveredId = overlay.hoveredId ?? null;
+  const hiddenIds = overlay.hiddenIds;
   const stateOf = (id: string): ElementDrawState => ({
     selected: selectedIds?.has(id) ?? false,
     hovered: hoveredId === id,
   });
 
-  // 1. Contours (outer contours first, then nested inner contours).
+  // 1. Contours (outer contours first, then nested inner contours; matches hitTest effectiveContourArea).
   const contours: { contour: ScgContour; depth: number; area: number }[] = [];
   for (const el of doc.elements.values()) {
-    if (el.kind === 'contour') {
-      contours.push({ contour: el, depth: contourDepth(doc, el), area: polygonArea(el.points) });
+    if (el.kind === 'contour' && !hiddenIds?.has(el.id)) {
+      contours.push({ contour: el, depth: contourDepth(doc, el), area: effectiveContourArea(el.points) });
     }
   }
-  contours.sort((a, b) => a.depth - b.depth || b.area - a.area);
+  contours.sort((a, b) => a.depth - b.depth || (b.area === a.area ? 0 : b.area > a.area ? 1 : -1));
   for (const entry of contours) {
     drawContour(ctx, entry.contour, theme, stateOf(entry.contour.id));
   }
 
   // 2. Buses.
   for (const el of doc.elements.values()) {
-    if (el.kind === 'bus') {
+    if (el.kind === 'bus' && !hiddenIds?.has(el.id)) {
       const poly = geometry.busPolylines.get(el.id) ?? el.points;
       drawBus(ctx, el, poly, theme, stateOf(el.id));
     }
@@ -342,6 +403,7 @@ export function renderScene(
 
   // 3. Pairs (drawn in geometry resolution order so base pairs precede pairs-on-pairs).
   for (const [pairId, poly] of geometry.pairPolylines) {
+    if (hiddenIds?.has(pairId)) continue;
     const el = doc.elements.get(pairId);
     if (el?.kind === 'pair') {
       drawPair(ctx, el as ScgPair, poly, theme, stateOf(pairId));
@@ -349,7 +411,6 @@ export function renderScene(
   }
 
   // 4. Nodes and visible sc-links.
-  const hiddenIds = overlay.hiddenIds;
   for (const el of doc.elements.values()) {
     if (el.kind === 'node' && !hiddenIds?.has(el.id)) {
       drawNode(ctx, el, geometry.linkBoxes.get(el.id), theme, stateOf(el.id));
@@ -369,6 +430,7 @@ export function renderScene(
   // 6. Selected element handles and live drawing/snapping previews.
   if (selectedIds !== undefined) {
     for (const id of selectedIds) {
+      if (hiddenIds?.has(id)) continue;
       const el = doc.elements.get(id);
       if (el !== undefined) drawSelectionHandles(ctx, el, geometry, theme);
     }

@@ -6,7 +6,7 @@
 
 import { ScType } from '../../core/types.ts';
 import { ScsParseError } from './error.ts';
-import type { IrAttr, IrContour, IrRef, IrTriple, ScsIr } from './ir.ts';
+import type { IrAttr, IrContour, IrNamedLink, IrRef, IrTriple, ScsIr } from './ir.ts';
 import type { Token } from './lexer.ts';
 import {
   isScsIdtfConst,
@@ -50,7 +50,8 @@ export class ParserSemantics {
   private readonly contours = new Map<string, IrContour>();
   private readonly namedContoursByScope = new Map<string, string>(); // `${scopeIrId}\0${name}` -> irContourId
   private readonly namedContoursAny = new Map<string, string>(); // name -> irContourId
-  private readonly namedLinks = new Map<string, { data: string; isVar: boolean; url?: boolean }>();
+  private readonly namedLinks = new Map<string, IrNamedLink>();
+  private readonly namedLinksByScope = new Map<string, IrNamedLink>();
   private readonly declaredTypesByScope = new Map<string, number>(); // `${scopeIrId}\0${name}` -> base ScType bits
   private readonly declaredTypesAny = new Map<string, number>(); // name -> base ScType bits
   private readonly declaredNamesInScope = new Map<string, Set<string>>(); // scopeIrId -> Set<symbolName>
@@ -68,6 +69,10 @@ export class ParserSemantics {
 
   nextIrId(prefix: string): string {
     return `${prefix}_${++this.counter}`;
+  }
+
+  addWarning(message: string): void {
+    this.warnings.push(message);
   }
 
   warnIfDeprecatedKeynode(name: string): void {
@@ -120,6 +125,7 @@ export class ParserSemantics {
     attrs: readonly IrAttr[],
     errorTok: Token,
     explicitScType?: number,
+    asConnectorExpr = false,
   ): IrRef {
     let scType: number;
     let reversed = false;
@@ -144,34 +150,46 @@ export class ParserSemantics {
 
     // Collapse pure node/link type declarations (`sc_node_class -> x;;`, `sc_link -> x;;`, `sc_link_class -> [...]`)
     if (
-      attrs.length === 0 &&
       scType === ScType.ConstPermPosArc.value &&
       effectiveSrc.kind === 'symbol' &&
       SCS_NODE_TYPE_KEYNODES.has(effectiveSrc.name)
     ) {
-      const scTypeBits = mapScsKeynodeToScType(effectiveSrc.name);
-      if (scTypeBits !== undefined) {
-        if (effectiveDst.kind === 'symbol') {
-          this.recordDeclaredType(scopeIrId, effectiveDst.name, scTypeBits);
-          return { kind: 'pair', irId: this.nextIrId('decl') };
-        }
-        if (effectiveDst.kind === 'link') {
-          const baseLink = this.linkDeclaredScType.get(effectiveDst.key) ?? ScType.NodeLink.value;
-          const merged = this.combineDeclaredBits(`Link "${effectiveDst.key}"`, baseLink, scTypeBits);
-          this.linkDeclaredScType.set(effectiveDst.key, merged);
-          this.declaredInlineLinks.push({ scopeIrId, ref: effectiveDst });
-          return { kind: 'pair', irId: this.nextIrId('decl') };
-        }
-        if (effectiveDst.kind === 'anon') {
-          const existing = this.anonDeclaredScType.get(effectiveDst.key);
-          const merged = this.combineDeclaredBits(`Anonymous node "${effectiveDst.key}"`, existing, scTypeBits);
-          this.anonDeclaredScType.set(effectiveDst.key, merged);
-          this.declaredAnons.push({ scopeIrId, ref: effectiveDst });
-          return { kind: 'pair', irId: this.nextIrId('decl') };
-        }
-        if (effectiveDst.kind === 'contour') {
-          this.combineDeclaredBits(`Contour "${effectiveDst.irId}"`, ScType.NodeStructure.value, scTypeBits);
-          return { kind: 'pair', irId: this.nextIrId('decl') };
+      if (asConnectorExpr) {
+        throw new ScsParseError(
+          `Type declaration arc "${effectiveSrc.name} -> ..." cannot be used as a connector expression "(...)" in SCs 0.10`,
+          errorTok.line,
+          errorTok.column,
+        );
+      }
+      if (attrs.length > 0) {
+        this.warnings.push(
+          `Type keynode "${effectiveSrc.name}" with attributed membership arc is rejected by sc-builder`,
+        );
+      } else {
+        const scTypeBits = mapScsKeynodeToScType(effectiveSrc.name);
+        if (scTypeBits !== undefined) {
+          if (effectiveDst.kind === 'symbol') {
+            this.recordDeclaredType(scopeIrId, effectiveDst.name, scTypeBits);
+            return { kind: 'pair', irId: this.nextIrId('decl') };
+          }
+          if (effectiveDst.kind === 'link') {
+            const baseLink = this.linkDeclaredScType.get(effectiveDst.key) ?? ScType.NodeLink.value;
+            const merged = this.combineDeclaredBits(`Link "${effectiveDst.key}"`, baseLink, scTypeBits);
+            this.linkDeclaredScType.set(effectiveDst.key, merged);
+            this.declaredInlineLinks.push({ scopeIrId, ref: effectiveDst });
+            return { kind: 'pair', irId: this.nextIrId('decl') };
+          }
+          if (effectiveDst.kind === 'anon') {
+            const existing = this.anonDeclaredScType.get(effectiveDst.key);
+            const merged = this.combineDeclaredBits(`Anonymous node "${effectiveDst.key}"`, existing, scTypeBits);
+            this.anonDeclaredScType.set(effectiveDst.key, merged);
+            this.declaredAnons.push({ scopeIrId, ref: effectiveDst });
+            return { kind: 'pair', irId: this.nextIrId('decl') };
+          }
+          if (effectiveDst.kind === 'contour') {
+            this.combineDeclaredBits(`Contour "${effectiveDst.irId}"`, ScType.NodeStructure.value, scTypeBits);
+            return { kind: 'pair', irId: this.nextIrId('decl') };
+          }
         }
       }
     }
@@ -212,8 +230,14 @@ export class ParserSemantics {
     return target;
   }
 
-  setNamedLink(name: string, data: string, isVar: boolean, url?: boolean): void {
-    this.namedLinks.set(name, { data, isVar, ...(url ? { url: true } : {}) });
+  setNamedLink(scopeIrId: string, name: string, data: string, isVar: boolean, url?: boolean): void {
+    const entry: IrNamedLink = { scopeIrId, data, isVar, ...(url ? { url: true } : {}) };
+    this.namedLinksByScope.set(`${scopeIrId}\0${name}`, entry);
+    this.namedLinks.set(name, entry);
+  }
+
+  recordStandaloneInlineLink(scopeIrId: string, ref: Extract<IrRef, { kind: 'link' }>): void {
+    this.declaredInlineLinks.push({ scopeIrId, ref });
   }
 
   toIr(): ScsIr {
@@ -223,6 +247,7 @@ export class ParserSemantics {
       namedContoursByScope: this.namedContoursByScope,
       namedContoursAny: this.namedContoursAny,
       namedLinks: this.namedLinks,
+      namedLinksByScope: this.namedLinksByScope,
       declaredTypesByScope: this.declaredTypesByScope,
       declaredTypesAny: this.declaredTypesAny,
       declaredNamesInScope: this.declaredNamesInScope,

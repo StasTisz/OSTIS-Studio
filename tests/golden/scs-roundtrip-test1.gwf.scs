@@ -1,12 +1,13 @@
 ..node_1
   <- sc_node_class;
   => nrel_main_idtf: [геометрическая фигура] (* <- lang_ru;; *);
-  => ..node_25: ..node_30;
+  -> ..node_12: ..node_20;
   <= ..node_4: {
     ..node_31;
     ..node_39;
     ..node_40
   };
+  => ..node_25: ..node_30;
   => ..node_39:
     ..node_42;
     ..node_43;
@@ -19,20 +20,148 @@
     ..node_53;
     ..node_54;
     ..node_55;
-    ..node_56;
-  -> ..node_12: ..node_20;;
+    ..node_56;;
+..node_2
+  <- sc_node_structure;
+  => nrel_main_idtf: [Геометрия Евклида] (* <- lang_ru;; *);
+  -> ..node_13: ..node_41: ..node_1;
+  -> ..node_29: ..node_30;;
+..node_4
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [константы, входящие в определение\*] (* <- lang_ru;; *);;
+..node_5
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [синонимы\*] (* <- lang_ru;; *);
+  -> ..node_33;;
+..node_6
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [основной_] (* <- lang_ru;; *);;
+..node_7 = [ geometriс figure
+];;
+..node_8
+  <- sc_node_class;
+  => nrel_main_idtf: [Английский язык] (* <- lang_ru;; *);
+  -> ..node_7;;
+..node_9 = [ геометрическая фигура
+];;
+..node_10
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [идентификация\*] (* <- lang_ru;; *);;
+..node_11
+  <- sc_node_class;
+  => nrel_main_idtf: [множество] (* <- lang_ru;; *);
+  -> ..node_1;;
+..node_12
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [пример_] (* <- lang_ru;; *);;
+..node_13
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [определяемое понятие_] (* <- lang_ru;; *);;
+..node_14
+  <- sc_node_class;
+  => nrel_main_idtf: [Русский язык] (* <- lang_ru;; *);
+  ->
+    ..node_15;
+    ..node_16;
+    ..node_17;
+    ..node_18;
+    ..node_19;
+    ..node_28;
+    ..node_34;
+    ..node_35;
+    ..node_36;
+    ..node_9;;
+..node_15 = [ множество разных геометрических точек
+];;
+..node_16 = [ множество геометрических точек
+];;
+..node_17 = [ канторовское множество геометрических точек
+];;
+..node_18 = [ подмножество Множества всех геометрических точек 
+];;
+..node_19 = [ Множество всезозможных подмножеств 
+Множества всех геометрических точек 
+];;
+..node_20
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Геометрическая фигура (A,,B,,C)] (* <- lang_ru;; *);
+  => ..node_21: ..node_32;;
+..node_21
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [иллюстрация\*] (* <- lang_ru;; *);;
+..node_22
+  <- sc_node_class;
+  => nrel_main_idtf: [текст] (* <- lang_ru;; *);
+  -> ..node_28;;
+..node_23
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [комментарий\*] (* <- lang_ru;; *);;
+..node_25
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [определение\*] (* <- lang_ru;; *);;
+..node_26
+  <- sc_node_structure;
+  => nrel_main_idtf: [высказывание] (* <- lang_ru;; *);
+  -> ..node_30;;
+..node_27
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [трансляция\*] (* <- lang_ru;; *);;
+..node_28 = [ Множество является <i><b>геометрической фигурой</b></i> 
+тогда и только тогда, когда оно является <i><b>включением множества</b></i> 
+всех <i><b>точек</b></i> и существует точка, которая <i><b>принадлежит</b></i> ему.
+];;
+..node_29
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [определение_] (* <- lang_ru;; *);;
 ..node_30
   <- sc_node_structure;
   => nrel_main_idtf: [Опр.(геометрическая фигура)] (* <- lang_ru;; *);
   <= ..node_27: {
     ..node_28
   };;
-..node_25
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [определение\*] (* <- lang_ru;; *);;
 ..node_31
   <- sc_node_class;
   => nrel_main_idtf: [точка] (* <- lang_ru;; *);;
+..node_32 = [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QAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQB5noPl3Ui6veX88N4+o3dqYGu2Fu3lyzxRWS2bP8AZxIIo0mDxxC7cqXMrRs6sU9I0+X3nUoqck9W5OKlUcf5fYzTg+SyShJTTk5SZLV1E1yqnPlVtOWPNFQk2vi9tGUZe/zfxUoWcafL6ZQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQBy0Efh6TWpTANObXo4w05QW51BIisagy7f9JWMo8QBfC7WjHQrkj7l1HRS3S0vqnrbfVJ69UmD963Nry/DfXl327fE9u77s6mgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgD4m8IfAfxXo/jWPUrq4/wBDs7v7W2p+dmW9XcHeIxCU3Aluw7RXPnHygpn/AHtwNizgH2zQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAf/Z];;
+..node_32 => ..node_23: [ Точки <b><i>A, B, C</i></b> являются включением 
+множества всех точек и любая из этих точек 
+принадлежит фигуре
+] (* <- ..node_22;; *);;
+..node_33
+  <- sc_node_tuple;
+  ->
+    ..node_15;
+    ..node_16;
+    ..node_17;
+    ..node_18;
+    ..node_19;
+    ..node_34;
+    ..node_35;
+    ..node_36;
+    ..node_7;
+  -> ..node_6: ..node_9;
+  => ..node_10: ..node_1;;
+..node_34 = [ множество точек
+];;
+..node_35 = [ Семейство всевозможных множеств, элементами 
+которых являются геометрические точки 
+];;
+..node_36 = [ Булеан множества всевозможных геометрических точек
+];;
+..node_37
+  <- sc_node_class;
+  => nrel_main_idtf: [внешнее обозначение] (* <- lang_ru;; *);
+  ->
+    ..node_15;
+    ..node_16;
+    ..node_17;
+    ..node_18;
+    ..node_19;
+    ..node_34;
+    ..node_35;
+    ..node_36;
+    ..node_7;
+    ..node_9;;
 ..node_39
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [включение\*] (* <- lang_ru;; *);
@@ -42,9 +171,9 @@
 ..node_40
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [принадлежность\*] (* <- lang_ru;; *);;
-..node_4
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [константы, входящие в определение\*] (* <- lang_ru;; *);;
+..node_41
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [понятие 1-го логического уровня_] (* <- lang_ru;; *);;
 ..node_42
   <- sc_node_class;
   => nrel_main_idtf: [прямая] (* <- lang_ru;; *);;
@@ -63,6 +192,15 @@
 ..node_47
   <- sc_node_class;
   => nrel_main_idtf: [планарный угол] (* <- lang_ru;; *);;
+..node_48
+  <- sc_node_class;
+  => nrel_main_idtf: [окружность] (* <- lang_ru;; *);;
+..node_49
+  <- sc_node_class;
+  => nrel_main_idtf: [круг] (* <- lang_ru;; *);;
+..node_50
+  <- sc_node_class;
+  => nrel_main_idtf: [ломаная] (* <- lang_ru;; *);;
 ..node_51
   <- sc_node_class;
   => nrel_main_idtf: [многоугольник] (* <- lang_ru;; *);;
@@ -81,147 +219,6 @@
 ..node_56
   <- sc_node_class;
   => nrel_main_idtf: [тройка точек] (* <- lang_ru;; *);;
-..node_20
-  <- sc_node_superclass;
-  => nrel_main_idtf: [Геометрическая фигура (A,,B,,C)] (* <- lang_ru;; *);
-  => ..node_21: ..node_32;;
-..node_12
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [пример_] (* <- lang_ru;; *);;
-..node_2
-  <- sc_node_structure;
-  => nrel_main_idtf: [Геометрия Евклида] (* <- lang_ru;; *);
-  -> ..node_29: ..node_30;
-  -> ..node_13: ..node_41: ..node_1;;
-..node_29
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [определение_] (* <- lang_ru;; *);;
-..node_13
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [определяемое понятие_] (* <- lang_ru;; *);;
-..node_41
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [понятие 1-го логического уровня_] (* <- lang_ru;; *);;
-..node_5
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [синонимы\*] (* <- lang_ru;; *);
-  -> ..node_33;;
-..node_33
-  <- sc_node_tuple;
-  ->
-    ..node_7;
-    ..node_34;
-    ..node_15;
-    ..node_16;
-    ..node_17;
-    ..node_18;
-    ..node_19;
-    ..node_35;
-    ..node_36;
-  => ..node_10: ..node_1;
-  -> ..node_6: ..node_9;;
-..node_6
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [основной_] (* <- lang_ru;; *);;
-..node_8
-  <- sc_node_class;
-  => nrel_main_idtf: [Английский язык] (* <- lang_ru;; *);
-  -> ..node_7;;
-..node_7 = [ geometriс figure
-];;
-..node_10
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [идентификация\*] (* <- lang_ru;; *);;
-..node_11
-  <- sc_node_class;
-  => nrel_main_idtf: [множество] (* <- lang_ru;; *);
-  -> ..node_1;;
-..node_14
-  <- sc_node_class;
-  => nrel_main_idtf: [Русский язык] (* <- lang_ru;; *);
-  ->
-    ..node_9;
-    ..node_19;
-    ..node_18;
-    ..node_17;
-    ..node_16;
-    ..node_15;
-    ..node_28;
-    ..node_34;
-    ..node_35;
-    ..node_36;;
-..node_9 = [ геометрическая фигура
-];;
-..node_19 = [ Множество всезозможных подмножеств 
-Множества всех геометрических точек 
-];;
-..node_18 = [ подмножество Множества всех геометрических точек 
-];;
-..node_17 = [ канторовское множество геометрических точек
-];;
-..node_16 = [ множество геометрических точек
-];;
-..node_15 = [ множество разных геометрических точек
-];;
-..node_28 = [ Множество является <i><b>геометрической фигурой</b></i> 
-тогда и только тогда, когда оно является <i><b>включением множества</b></i> 
-всех <i><b>точек</b></i> и существует точка, которая <i><b>принадлежит</b></i> ему.
-];;
-..node_34 = [ множество точек
-];;
-..node_35 = [ Семейство всевозможных множеств, элементами 
-которых являются геометрические точки 
-];;
-..node_36 = [ Булеан множества всевозможных геометрических точек
-];;
-..node_32 = [/9j/4AAQSkZJRgABAAEAYABgAAD//gAfTEVBRCBUZWNobm9sb2dpZXMgSW5jLiBWMS4wMQD/2wCEAAUFBQgFCAwHBwwMCQkJDA0MDAwMDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0BBQgICgcKDAcHDA0MCgwNDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDf/EAaIAAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKCwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+foRAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/AABEIAIMAoAMBEQACEQEDEQH/2gAMAwEAAhEDEQA/APsugAoAKACgAoAKACgAoAKACgAoAKACgAoAzNV1vT9BiE+qXVvYxM2xZLmaOFC5BIUNIyqWwCdoOcAnHBpXSajdXd7Lrpv911f1Gk7NpOy3fb1LdneQahClzaSRzwSqGjlidXjdT0ZHUlWU9iCQappx0ats9dNGrp/NO67olNPZ33WndOzXyej8yxSGFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQB538QElDabNG99bpBeu0k+n2hvJ4lazukB8kWl6NrOyxsxt2A39VOGEx0qXbaTpTWi0bdSi1FuztdRbWq+HfdO3rTaSTfNB6uzSTd2tVdr577Gl4EtprXS8TiTMlzeTI88QguJY5rqWVJriEJEIppVcOyeVERkZhhbMSavSNOLSTjTgmou8VZaWd3q42lNXfLUc4qUklJ5bym0203GzkrN2hBNbR0hJOEHbWEYu8r80uyqCgoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgDMsda0/U5Zreyube5ms38u4jhmjkeB8suyZEYtE25HXa4U5RhjKnABp0AFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQBma3Yy6pp9zZW8z2c1zbzQx3Eed8DyRsiTJtZG3RMwddrocqMMp5AB8m/BX4K+JvBviZtV1Vks7SzSaL91Msg1ASK8agLG4ZYFYJc/6SiPvSACDfveAA+xaACgAoAKACgAoAKAMW81+2sb6302TcZrsMVKgFEAB2+acgp5pDJFwd7qy8YpR96Tgt1FN/PmaiurbjCrPayjSm20+VSH7sVN7Xt+MYt+ilUpxdtb1Iu3KpOO1TAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoA8z1bwHeaxPeXr6lcWk1y0XkxQJZvDGlo2+z3NPZyXORNuuJBFNEA8rohOPMeVemk4e9JTdW0rqLnolH3bSUHTjGnNXakudtWqSiW7TfLK6p8vJ7vxcsknUdpXjzubfLJJPlhSv70E16NbmUxIbgKs21fMCEsgfA3BWKqWUNnaSqkjBKg8VpK3M+S/Ld2vvbpe11e2+pjDm5Vz25rLmtte2tttL7aImqSwoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKAPM/iF8WdD+Gvkx6o0s1zc/MltaqkkwiG4GZ1kkiVItw2KWcNI+4Rq4jlMYB3OjazZeIbKHU9MlS5tLlN8UqZwwyQQQQGVlYFHRwrxurI6q6soANOgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKAPE/iv8FLL4nywXwuX06/tk8kzCMzpJbgu6xtCZYgrJI7MkiODh3WRZP3ZiAPTPCvhmy8HaXb6LpodbWzQqnmMXdizNJI7twN0kjvIwUKgLERoiBUAB0FABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQB5noPl3Ui6veX88N4+o3dqYGu2Fu3lyzxRWS2bP8AZxIIo0mDxxC7cqXMrRs6sU9I0+X3nUoqck9W5OKlUcf5fYzTg+SyShJTTk5SZLV1E1yqnPlVtOWPNFQk2vi9tGUZe/zfxUoWcafL6ZQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQBy0Efh6TWpTANObXo4w05QW51BIisagy7f9JWMo8QBfC7WjHQrkj7l1HRS3S0vqnrbfVJ69UmD963Nry/DfXl327fE9u77s6mgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgD4m8IfAfxXo/jWPUrq4/wBDs7v7W2p+dmW9XcHeIxCU3Aluw7RXPnHygpn/AHtwNizgH2zQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAf/Z];;
-..node_32 => ..node_23: [ Точки <b><i>A, B, C</i></b> являются включением 
-множества всех точек и любая из этих точек 
-принадлежит фигуре
-] (* <- ..node_22;; *);;
-..node_21
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [иллюстрация\*] (* <- lang_ru;; *);;
-..node_22
-  <- sc_node_class;
-  => nrel_main_idtf: [текст] (* <- lang_ru;; *);
-  -> ..node_28;;
-..node_23
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [комментарий\*] (* <- lang_ru;; *);;
-..node_26
-  <- sc_node_structure;
-  => nrel_main_idtf: [высказывание] (* <- lang_ru;; *);
-  -> ..node_30;;
-..node_27
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [трансляция\*] (* <- lang_ru;; *);;
-..node_37
-  <- sc_node_class;
-  => nrel_main_idtf: [внешнее обозначение] (* <- lang_ru;; *);
-  ->
-    ..node_7;
-    ..node_9;
-    ..node_34;
-    ..node_15;
-    ..node_16;
-    ..node_17;
-    ..node_18;
-    ..node_19;
-    ..node_35;
-    ..node_36;;
-..node_111
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [область определения\*] (* <- lang_ru;; *);;
-..node_48
-  <- sc_node_class;
-  => nrel_main_idtf: [окружность] (* <- lang_ru;; *);;
-..node_49
-  <- sc_node_class;
-  => nrel_main_idtf: [круг] (* <- lang_ru;; *);;
-..node_50
-  <- sc_node_class;
-  => nrel_main_idtf: [ломаная] (* <- lang_ru;; *);;
 ..node_57
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [равенство\*] (* <- lang_ru;; *);
@@ -291,59 +288,59 @@
 ..node_68
   <- sc_node_tuple;
   => nrel_main_idtf: [Разбиение геометрических фигур по признаку дискретности-непрерывности] (* <- lang_ru;; *);
-  => ..node_66: ..node_1;
   ->
     ..node_73;
     ..node_74;
-    ..node_75;;
-..node_73 => nrel_main_idtf: [дискретная геометрическая фигура] (* <- lang_ru;; *);;
-..node_74 => nrel_main_idtf: [непрерывная геометрическая фигура] (* <- lang_ru;; *);;
-..node_75 => nrel_main_idtf: [  дискретно-непрерывная геометричеcкая фигура] (* <- lang_ru;; *);;
+    ..node_75;
+  => ..node_66: ..node_1;;
 ..node_69
   <- sc_node_tuple;
   => nrel_main_idtf: [Разбиение геометрических фигур по признаку размерности] (* <- lang_ru;; *);
-  => ..node_66: ..node_1;
   ->
     ..node_73;
     ..node_76;
     ..node_77;
     ..node_78;
-    ..node_79;;
-..node_76 => nrel_main_idtf: [линия] (* <- lang_ru;; *);;
-..node_77 => nrel_main_idtf: [поверхность] (* <- lang_ru;; *);;
-..node_78 => nrel_main_idtf: [геометрическое тело] (* <- lang_ru;; *);;
-..node_79 => nrel_main_idtf: [непрерывная геометрическая фигура смешанной размерности] (* <- lang_ru;; *);;
+    ..node_79;
+  => ..node_66: ..node_1;;
 ..node_70
   <- sc_node_tuple;
   => nrel_main_idtf: [Разбиение геометрических фигур по признаку существования граничных точек] (* <- lang_ru;; *);
-  => ..node_66: ..node_1;
   ->
     ..node_80;
-    ..node_81;;
-..node_80 => nrel_main_idtf: [геометрическая фигура, имеющая граничные точки] (* <- lang_ru;; *);;
-..node_81 => nrel_main_idtf: [  геометрическая фигура, не имеющая граничных точек] (* <- lang_ru;; *);;
+    ..node_81;
+  => ..node_66: ..node_1;;
 ..node_71
   <- sc_node_tuple;
   => nrel_main_idtf: [Разбиение геометрических фигур по признаку включения граничных точек] (* <- lang_ru;; *);
-  => ..node_66: ..node_1;
   ->
     ..node_82;
     ..node_83;
     ..node_84;
     ..node_85;
-    ..node_86;;
+    ..node_86;
+  => ..node_66: ..node_1;;
+..node_72
+  <- sc_node_tuple;
+  => nrel_main_idtf: [Разбиение геометрических фигур по признаку наличия пустот] (* <- lang_ru;; *);
+  ->
+    ..node_87;
+    ..node_88;
+  => ..node_66: ..node_1;;
+..node_73 => nrel_main_idtf: [дискретная геометрическая фигура] (* <- lang_ru;; *);;
+..node_74 => nrel_main_idtf: [непрерывная геометрическая фигура] (* <- lang_ru;; *);;
+..node_75 => nrel_main_idtf: [  дискретно-непрерывная геометричеcкая фигура] (* <- lang_ru;; *);;
+..node_76 => nrel_main_idtf: [линия] (* <- lang_ru;; *);;
+..node_77 => nrel_main_idtf: [поверхность] (* <- lang_ru;; *);;
+..node_78 => nrel_main_idtf: [геометрическое тело] (* <- lang_ru;; *);;
+..node_79 => nrel_main_idtf: [непрерывная геометрическая фигура смешанной размерности] (* <- lang_ru;; *);;
+..node_80 => nrel_main_idtf: [геометрическая фигура, имеющая граничные точки] (* <- lang_ru;; *);;
+..node_81 => nrel_main_idtf: [  геометрическая фигура, не имеющая граничных точек] (* <- lang_ru;; *);;
 ..node_82 => nrel_main_idtf: [геометрическая фигура, граничные точки которой входят в состав геометрической фигуры] (* <- lang_ru;; *);;
 ..node_83 => nrel_main_idtf: [геометрическая фигура, граничные точки которой не входят в состав геометрической фигуры] (* <- lang_ru;; *);;
 ..node_84 => nrel_main_idtf: [геометрическая фигура некоторые граничные точки которой входят в состав фигуры (но не все)] (* <- lang_ru;; *);;
 ..node_85 => nrel_main_idtf: [геометрическая фигура ограниченного размера] (* <- lang_ru;; *);;
 ..node_86 => nrel_main_idtf: [ геометрическая фигура неограниченного размера] (* <- lang_ru;; *);;
-..node_72
-  <- sc_node_tuple;
-  => nrel_main_idtf: [Разбиение геометрических фигур по признаку наличия пустот] (* <- lang_ru;; *);
-  => ..node_66: ..node_1;
-  ->
-    ..node_87;
-    ..node_88;;
 ..node_87 => nrel_main_idtf: [геометрическая фигура, внутри которой есть пустоты] (* <- lang_ru;; *);;
 ..node_88 => nrel_main_idtf: [геометрическая фигура, внутри которой нет пустот] (* <- lang_ru;; *);;
 ..node_89
@@ -352,12 +349,12 @@
 ..node_90
   <- sc_node_tuple;
   => nrel_main_idtf: [способ задания геометрической фигуры] (* <- lang_ru;; *);
-  => ..node_89: ..node_1;
   ->
     ..node_91;
     ..node_92;
     ..node_93;
-    ..node_94;;
+    ..node_94;
+  => ..node_89: ..node_1;;
 ..node_91 => nrel_main_idtf: [Перечислительный способ] (* <- lang_ru;; *);;
 ..node_92 => nrel_main_idtf: [Предикатный способ] (* <- lang_ru;; *);;
 ..node_93 => nrel_main_idtf: [Множество задается с помощью теоретико-множественных операций] (* <- lang_ru;; *);;
@@ -378,6 +375,9 @@
   <- sc_node_class;
   => nrel_main_idtf: [канторовское множество] (* <- lang_ru;; *);
   -> ..node_1;;
+..node_111
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [область определения\*] (* <- lang_ru;; *);;
 @pair_1 = (..node_1 => ..node_48);;
 @pair_2 = (..node_1 => ..node_49);;
 @pair_3 = (..node_1 => ..node_50);;

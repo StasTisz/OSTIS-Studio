@@ -6,7 +6,6 @@
  * Pure ES2023 without DOM, Node, or external dependencies.
  */
 
-import { isValidSystemIdtf } from '../core/model.ts';
 import type { ScAddr } from '../core/ostisBoundary.ts';
 import { ScType } from '../core/scType.ts';
 import {
@@ -20,19 +19,17 @@ import {
 } from './graphPullHelpers.ts';
 import {
   clampFiniteInt,
-  findLinkAddrsByTextQuery,
   getAliasAddr,
-  hydratePulledIdentifiers,
   hydrateRawPulledGraph,
-  isSafeRecordKey,
   loadPullServiceKeynodes,
+  makeForwardAnyRelationTemplate,
   makeRawElement,
-  makeReverseAnyRelationTemplate,
   mapWithConcurrency,
   resolvePullTargetAddr,
   triplesTemplate,
   type ScGraphPullPort,
 } from './graphPullHydration.ts';
+import { searchKbByText } from './graphSearch.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import { ScServerError, type ScTemplateInput, type ScTemplateParams } from './types.ts';
 
@@ -40,9 +37,9 @@ export type { KbSearchHit, KbSearchOptions, PullOptions, PullResult, TemplatePul
 export type { ScGraphPullPort } from './graphPullHydration.ts';
 
 const DEFAULT_LANGUAGES: readonly string[] = ['lang_ru', 'lang_en'];
+const DEFAULT_MAX_ELEMENTS = 1000;
 const DEFAULT_MAX_EDGES = 100;
 const DEFAULT_MAX_DEPTH = 3;
-const DEFAULT_SEARCH_LIMIT = 25;
 const DEFAULT_CONCURRENCY = 16;
 
 /**
@@ -63,88 +60,7 @@ export class GraphPuller {
 
   /** Searches `sc-memory` read-only by `system_idtf` and `nrel_main_idtf` / `nrel_system_identifier` substrings. */
   async searchByText(rawQuery: string, options?: KbSearchOptions): Promise<KbSearchHit[]> {
-    const query = rawQuery.trim();
-    if (query.length === 0) return [];
-
-    const limit = clampFiniteInt(options?.limit, DEFAULT_SEARCH_LIMIT, 1);
-    const languages = options?.languages ?? DEFAULT_LANGUAGES;
-    const service = await loadPullServiceKeynodes(this.keynodes, languages, options);
-
-    const exactPromise = isValidSystemIdtf(query)
-      ? this.keynodes.findKeynode(query, options)
-      : Promise.resolve<ScAddr | null>(null);
-    const [exactAddr, linkAddrs] = await Promise.all([
-      exactPromise,
-      findLinkAddrsByTextQuery(this.client, query, options),
-    ]);
-
-    const sourceByTarget = new Map<ScAddr, 'system_idtf' | 'main_idtf' | 'both'>();
-    const recordHit = (addr: ScAddr, source: 'system_idtf' | 'main_idtf'): void => {
-      if (addr <= 0) return;
-      const prev = sourceByTarget.get(addr);
-      if (prev === undefined) sourceByTarget.set(addr, source);
-      else if (prev !== source) sourceByTarget.set(addr, 'both');
-    };
-
-    if (exactAddr !== null && exactAddr > 0) recordHit(exactAddr, 'system_idtf');
-
-    const cappedLinks = linkAddrs.slice(0, limit * 2);
-    if (cappedLinks.length > 0 && (service.nrelMainIdtfAddr > 0 || service.nrelSystemIdtfAddr > 0)) {
-      // Unified 1-RPC reverse lookup per link matches both `nrel_main_idtf` and `nrel_system_identifier`.
-      await mapWithConcurrency(cappedLinks, this.concurrency, async (linkAddr) => {
-        const matches = await this.client.searchByTemplate(
-          makeReverseAnyRelationTemplate(linkAddr),
-          undefined,
-          options,
-        );
-        for (const m of matches) {
-          const relAddr = getAliasAddr(m, '_rel', 3);
-          const targetAddr = getAliasAddr(m, '_target', 0);
-          if (service.nrelMainIdtfAddr > 0 && relAddr === service.nrelMainIdtfAddr) {
-            recordHit(targetAddr, 'main_idtf');
-          } else if (service.nrelSystemIdtfAddr > 0 && relAddr === service.nrelSystemIdtfAddr) {
-            recordHit(targetAddr, 'system_idtf');
-          }
-        }
-      });
-    }
-
-    if (sourceByTarget.size === 0) return [];
-    const candidateAddrs = [...sourceByTarget.keys()]
-      .sort((a, b) => (a === exactAddr ? -1 : b === exactAddr ? 1 : a - b))
-      .slice(0, limit);
-
-    const types = await this.client.checkElements(candidateAddrs, options);
-    const rawMap = new Map<ScAddr, RawPulledElement>();
-    for (let i = 0; i < candidateAddrs.length; i++) {
-      const addr = candidateAddrs[i]!;
-      const scType = types[i]!;
-      if (scType.value > 0) rawMap.set(addr, makeRawElement(addr, scType));
-    }
-
-    await hydratePulledIdentifiers(this.client, rawMap, service, this.concurrency, options);
-
-    const hits: KbSearchHit[] = [];
-    for (const addr of candidateAddrs) {
-      const el = rawMap.get(addr);
-      if (el === undefined) continue;
-      const mainIdtfs: Record<string, string> = {};
-      for (const [lang, entry] of el.mainIdtfs) {
-        if (isSafeRecordKey(lang)) mainIdtfs[lang] = entry.text;
-      }
-      hits.push({
-        addr,
-        scType: el.scType.value,
-        systemIdtf: el.systemIdtf ?? '',
-        mainIdtfs,
-        matchSource: sourceByTarget.get(addr)!,
-      });
-    }
-
-    const rank = (hit: KbSearchHit): number =>
-      hit.addr === exactAddr ? 0 : hit.matchSource === 'both' ? 1 : hit.matchSource === 'system_idtf' ? 2 : 3;
-    hits.sort((a, b) => rank(a) - rank(b) || a.systemIdtf.localeCompare(b.systemIdtf) || a.addr - b.addr);
-    return hits;
+    return searchKbByText(this.client, this.keynodes, rawQuery, DEFAULT_LANGUAGES, this.concurrency, options);
   }
 
   /** Pulls an `sc_node_structure` and optionally its nested contours, preserving `Const` and `Var` elements. */
@@ -154,6 +70,7 @@ export class GraphPuller {
     const languages = options?.languages ?? DEFAULT_LANGUAGES;
     const includeNested = options?.includeNestedContours !== false;
     const maxDepth = clampFiniteInt(options?.maxDepth, DEFAULT_MAX_DEPTH, 0);
+    const maxElements = clampFiniteInt(options?.maxElements, DEFAULT_MAX_ELEMENTS, 0);
     const includeRootAsContour = options?.includeRootAsContour === true;
 
     const [rootType] = await this.client.checkElements([rootAddr], options);
@@ -163,10 +80,19 @@ export class GraphPuller {
 
     const service = await loadPullServiceKeynodes(this.keynodes, languages, options);
     const rawElements = new Map<ScAddr, RawPulledElement>();
-    if (includeRootAsContour) rawElements.set(rootAddr, makeRawElement(rootAddr, rootType));
+    let truncated = false;
+    if (includeRootAsContour) {
+      if (maxElements === 0) {
+        truncated = true;
+      } else {
+        rawElements.set(rootAddr, makeRawElement(rootAddr, rootType));
+      }
+    }
 
     const visitedStructures = new Set<ScAddr>([rootAddr]);
-    const queue: Array<{ readonly structAddr: ScAddr; readonly depth: number }> = [{ structAddr: rootAddr, depth: 0 }];
+    const queue: Array<{ readonly structAddr: ScAddr; readonly depth: number }> = truncated
+      ? []
+      : [{ structAddr: rootAddr, depth: 0 }];
 
     while (queue.length > 0) {
       const current = queue.shift()!;
@@ -199,10 +125,17 @@ export class GraphPuller {
         }
       }
 
-      if (newAddrsToCheck.length > 0) {
-        const types = await this.client.checkElements(newAddrsToCheck, options);
-        for (let i = 0; i < newAddrsToCheck.length; i++) {
-          const addr = newAddrsToCheck[i]!;
+      const remaining = Math.max(0, maxElements - rawElements.size);
+      let addrsToCheck = newAddrsToCheck;
+      if (newAddrsToCheck.length > remaining) {
+        truncated = true;
+        addrsToCheck = [...newAddrsToCheck].sort((a, b) => a - b).slice(0, remaining);
+      }
+
+      if (addrsToCheck.length > 0) {
+        const types = await this.client.checkElements(addrsToCheck, options);
+        for (let i = 0; i < addrsToCheck.length; i++) {
+          const addr = addrsToCheck[i]!;
           const scType = types[i]!;
           if (scType.value > 0) rawElements.set(addr, makeRawElement(addr, scType));
         }
@@ -220,6 +153,8 @@ export class GraphPuller {
         }
 
         if (
+          !truncated &&
+          rawElements.size < maxElements &&
           includeNested &&
           el.scType.isStructure() &&
           el.scType.isConst() &&
@@ -230,6 +165,14 @@ export class GraphPuller {
           queue.push({ structAddr: memberAddr, depth: current.depth + 1 });
         }
       }
+
+      if (truncated) break;
+    }
+
+    if (truncated) {
+      warnings.push(
+        `Truncated structure addr ${rootAddr}: stopped at maxElements=${maxElements} (${rawElements.size} elements loaded)`,
+      );
     }
 
     await hydrateRawPulledGraph(this.client, rawElements, service, this.concurrency, warnings, options);
@@ -240,6 +183,7 @@ export class GraphPuller {
       rootAddr,
       workspaceIdtf,
       includeRootAsContour,
+      isFullStructurePull: true,
       foldMainIdtf: options?.foldMainIdtf,
       existingIdByAddr: options?.existingIdByAddr,
       ledger: options?.ledger,
@@ -249,7 +193,7 @@ export class GraphPuller {
       projection: assembled.projection,
       delta: assembled.delta,
       rootAddr,
-      truncated: false,
+      truncated,
       warnings: [...warnings, ...assembled.warnings],
     };
   }
@@ -311,10 +255,46 @@ export class GraphPuller {
       }
     }
 
-    const sortedConns = [...connectorAddrs].sort((a, b) => a - b);
-    const totalEdgeCount = sortedConns.length;
+    let candidateConns = [...connectorAddrs].sort((a, b) => a - b);
+    const isServiceRoot =
+      targetAddr === service.nrelSystemIdtfAddr ||
+      targetAddr === service.nrelMainIdtfAddr ||
+      targetAddr === service.nrelFormatAddr;
+    // Exclude already-hydrated service arcs (`nrel_system_identifier`, `nrel_main_idtf`, `nrel_format`) from `maxEdges` quota when truncating (M3).
+    if (candidateConns.length > maxEdges && !isServiceRoot) {
+      const relMatches = await this.client.searchByTemplate(
+        makeForwardAnyRelationTemplate(targetAddr),
+        undefined,
+        options,
+      );
+      const serviceArcs = new Set<ScAddr>();
+      const foldMain = options?.foldMainIdtf !== false;
+      for (const m of relMatches) {
+        const commonArc = getAliasAddr(m, '_arc', 1);
+        const relAddr = getAliasAddr(m, '_rel', 3);
+        const destAddr = getAliasAddr(m, '_dest', 2);
+        if (commonArc <= 0) continue;
+        if (service.nrelSystemIdtfAddr > 0 && relAddr === service.nrelSystemIdtfAddr) {
+          serviceArcs.add(commonArc);
+        } else if (foldMain && service.nrelMainIdtfAddr > 0 && relAddr === service.nrelMainIdtfAddr) {
+          serviceArcs.add(commonArc);
+        } else if (
+          targetType.isLink() &&
+          service.nrelFormatAddr > 0 &&
+          relAddr === service.nrelFormatAddr &&
+          service.formatIdtfByAddr.has(destAddr)
+        ) {
+          serviceArcs.add(commonArc);
+        }
+      }
+      if (serviceArcs.size > 0) {
+        candidateConns = candidateConns.filter((c) => !serviceArcs.has(c));
+      }
+    }
+
+    const totalEdgeCount = candidateConns.length;
     const truncated = totalEdgeCount > maxEdges;
-    const keptConns = truncated ? sortedConns.slice(0, maxEdges) : sortedConns;
+    const keptConns = truncated ? candidateConns.slice(0, maxEdges) : candidateConns;
     if (truncated) {
       warnings.push(
         `Truncated neighborhood of addr ${targetAddr}: showing ${keptConns.length} of ${totalEdgeCount} connectors`,
@@ -420,8 +400,9 @@ export class GraphPuller {
 
     await hydrateRawPulledGraph(this.client, rawElements, service, this.concurrency, warnings, options);
 
+    // Pass `rootAddr: 0` so an arbitrary `unique[0]` (e.g. `nrel_main_idtf`) never suppresses folding (M5).
     const assembled = assemblePulledProjection(rawElements, service, {
-      rootAddr: unique[0] ?? 0,
+      rootAddr: 0,
       foldMainIdtf: options?.foldMainIdtf,
       existingIdByAddr: options?.existingIdByAddr,
       ledger: options?.ledger,

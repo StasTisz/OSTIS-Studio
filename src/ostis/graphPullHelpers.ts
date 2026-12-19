@@ -19,12 +19,15 @@ import type {
   FormatAuxRecord,
   MainIdtfAuxRecord,
   MembershipArcRecord,
+  SharedMainIdtfAuxRecord,
   SystemIdtfAuxRecord,
 } from './auxAddrLedger.ts';
 import { decodeWireLinkContent } from './contentCodec.ts';
 import { foldInternalAuxiliaryTriples } from './graphPullFolding.ts';
 import { isSafeRecordKey } from './graphPullHydration.ts';
+import { isCoreSystemKeynodeIdtf } from './keynodeConstants.ts';
 import type { ScLinkContentValue, ScRpcCallOptions, ScTemplateMatch } from './types.ts';
+import { isValidWireSystemIdtf } from './wireValidation.ts';
 
 /** Single knowledge-base search hit returned by `GraphPuller.searchByText`. */
 export interface KbSearchHit {
@@ -45,6 +48,8 @@ export interface KbSearchOptions extends ScRpcCallOptions {
 
 /** Options controlling structure, neighborhood, address-batch, and template pulls. */
 export interface PullOptions extends ScRpcCallOptions {
+  /** Maximum elements pulled in `pullStructure` (default `1000`). */
+  readonly maxElements?: number;
   /** Maximum connectors pulled in neighborhood/template modes (default `100`). */
   readonly maxEdges?: number;
   /** Recursively pull nested `sc_node_structure` contours inside a pulled structure (default `true`). */
@@ -89,7 +94,10 @@ export interface RawPulledElement {
   linkContent?: ScLinkContentValue;
   systemIdtf?: string;
   systemIdtfRecord?: SystemIdtfAuxRecord;
-  readonly mainIdtfs: Map<string, { readonly text: string; readonly record?: MainIdtfAuxRecord }>;
+  readonly mainIdtfs: Map<
+    string,
+    { readonly text: string; readonly record?: MainIdtfAuxRecord; readonly sharedRecord?: SharedMainIdtfAuxRecord }
+  >;
   formatIdtf?: string;
   formatRecord?: FormatAuxRecord;
   /** Contours (`sc_node_structure`) directly containing this element via `contour -> element`. */
@@ -113,6 +121,8 @@ export interface AssemblePullOptions {
   readonly rootAddr: ScAddr;
   readonly workspaceIdtf?: string;
   readonly includeRootAsContour?: boolean;
+  /** True for full `pullStructure` (allows pruning stale contour/workspace membership arcs from `ledger`). */
+  readonly isFullStructurePull?: boolean;
   readonly foldMainIdtf?: boolean;
   readonly existingIdByAddr?: ReadonlyMap<ScAddr, string>;
   readonly ledger?: AuxAddrLedger;
@@ -269,8 +279,16 @@ export function assemblePulledProjection(
     // Do not duplicate unfolded in-subgraph `nrel_main_idtf`/`nrel_system_identifier`/`nrel_format` triples!
     const mainIdtfs: Record<string, string> = {};
     const foldedMainRecords: Array<{ readonly lang: string; readonly record: MainIdtfAuxRecord }> = [];
+    const sharedMainRecords: Array<{ readonly lang: string; readonly record: SharedMainIdtfAuxRecord }> = [];
     for (const [lang, entry] of el.mainIdtfs) {
-      if (!isValidSystemIdtf(lang) || !isSafeRecordKey(lang) || entry.text.length === 0) continue;
+      if (
+        !isValidSystemIdtf(lang) ||
+        !isValidWireSystemIdtf(lang) ||
+        !isSafeRecordKey(lang) ||
+        entry.text.length === 0
+      ) {
+        continue;
+      }
       if (
         entry.record !== undefined &&
         (keptSet.has(entry.record.linkAddr) || keptSet.has(entry.record.commonArcAddr))
@@ -279,6 +297,7 @@ export function assemblePulledProjection(
       }
       mainIdtfs[lang] = entry.text;
       if (entry.record !== undefined) foldedMainRecords.push({ lang, record: entry.record });
+      else if (entry.sharedRecord !== undefined) sharedMainRecords.push({ lang, record: entry.sharedRecord });
     }
 
     const sysExposed =
@@ -311,6 +330,7 @@ export function assemblePulledProjection(
         systemIdtf: effectiveSystemIdtf,
         mainIdtfs,
         parentId,
+        ...(memberContourIds.length > 0 ? { memberContourIds } : {}),
         scAddr: addr,
       };
     } else if (el.scType.isConnector()) {
@@ -321,6 +341,7 @@ export function assemblePulledProjection(
         systemIdtf: effectiveSystemIdtf,
         mainIdtfs,
         parentId,
+        ...(memberContourIds.length > 0 ? { memberContourIds } : {}),
         scAddr: addr,
         beginId: idByAddr.get(el.srcAddr!)!,
         endId: idByAddr.get(el.trgAddr!)!,
@@ -348,17 +369,73 @@ export function assemblePulledProjection(
 
     const ledger = options.ledger;
     if (ledger !== undefined) {
+      ledger.unmarkErased(addr);
+      ledger.unmarkElementErased(id, addr);
+
+      const freshMainLangs = new Set<string>();
       for (const { lang, record } of foldedMainRecords) {
+        freshMainLangs.add(lang);
+        ledger.deleteSharedMainIdtfRecord(id, lang);
         ledger.setMainIdtfRecord(id, lang, record);
       }
-      if (!sysExposed && el.systemIdtfRecord !== undefined) ledger.setSystemIdtfRecord(id, el.systemIdtfRecord);
+      for (const prevLang of [...ledger.getMainIdtfRecordsForElement(id).keys()]) {
+        if (!freshMainLangs.has(prevLang)) ledger.deleteMainIdtfRecord(id, prevLang);
+      }
+
+      const freshSharedLangs = new Set<string>();
+      for (const { lang, record } of sharedMainRecords) {
+        freshSharedLangs.add(lang);
+        ledger.setSharedMainIdtfRecord(id, lang, record);
+      }
+      for (const prevLang of [...ledger.getSharedMainIdtfRecordsForElement(id).keys()]) {
+        if (!freshSharedLangs.has(prevLang)) ledger.deleteSharedMainIdtfRecord(id, prevLang);
+      }
+
+      // C2: core system keynodes pulled via GraphPuller are ALWAYS protected (even when `sysExposed` is true!).
+      const observedSysIdtf = el.systemIdtf ?? el.systemIdtfRecord?.idtf;
+      const isCoreKeynode = observedSysIdtf !== undefined && isCoreSystemKeynodeIdtf(observedSysIdtf);
+      if (isCoreKeynode) {
+        ledger.setReusedKeynode(id, {
+          addr,
+          idtf: observedSysIdtf,
+          desiredType: proj.scType,
+          liveType: el.scType.value,
+        });
+      }
+      const isProtected =
+        isCoreKeynode || ledger.getReusedKeynode(id) !== undefined || ledger.isProtectedKeynodeAddr(addr);
+
+      if (!sysExposed && el.systemIdtfRecord !== undefined) {
+        if (isProtected) {
+          ledger.setSystemIdtfRecord(id, {
+            idtf: el.systemIdtfRecord.idtf,
+            linkAddr: 0,
+            commonArcAddr: 0,
+            nrelArcAddr: 0,
+          });
+        } else {
+          ledger.setSystemIdtfRecord(id, el.systemIdtfRecord);
+        }
+      } else if (!isProtected) {
+        ledger.deleteSystemIdtfRecord(id);
+      }
+
       if (!fmtExposed && el.formatRecord !== undefined) ledger.setFormatRecord(id, el.formatRecord);
+      else ledger.deleteFormatRecord(id);
+
+      const freshContourIds = new Set<string>();
       for (const cAddr of validMemberContours) {
         const arcAddr = el.memberOfContours.get(cAddr);
         const contourId = idByAddr.get(cAddr);
         if (arcAddr !== undefined && arcAddr > 0 && contourId !== undefined) {
+          freshContourIds.add(contourId);
           const rec: MembershipArcRecord = { arcAddr, contourAddr: cAddr, memberAddr: addr };
           ledger.setContourMembershipArc(contourId, id, rec);
+        }
+      }
+      if (options.isFullStructurePull === true) {
+        for (const prevCid of [...ledger.getContourMembershipsForMember(id).keys()]) {
+          if (!freshContourIds.has(prevCid)) ledger.deleteContourMembershipArc(prevCid, id);
         }
       }
       // When `includeRootAsContour` is true, `rootMembershipArcAddr` is already tracked as a contour arc above!
@@ -375,6 +452,12 @@ export function assemblePulledProjection(
           contourAddr: options.rootAddr,
           memberAddr: addr,
         });
+      } else if (
+        options.isFullStructurePull === true &&
+        options.workspaceIdtf !== undefined &&
+        options.workspaceIdtf.length > 0
+      ) {
+        ledger.deleteWorkspaceMembershipArc(options.workspaceIdtf, id);
       }
     }
   }

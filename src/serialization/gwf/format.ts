@@ -85,7 +85,19 @@ export const GWF_IDTF_POS_KEY = 'gwf:idtf_pos';
 /** Key in `ScgPair.extra` preserving legacy GWF temporal-fuzzy arc dialect for lossless GWF round-trips. */
 export const GWF_LEGACY_TYPE_KEY = 'gwf:legacyType';
 
-/** True when a pair preserves a legacy GWF temporal-fuzzy arc type hint (`arc/const/fuz/temp`, `arc/var/fuz/temp`). */
+/** Allowed values for `GWF_LEGACY_TYPE_KEY` representing legacy GWF temporal-fuzzy arcs. */
+export const LEGACY_TEMPORAL_FUZZY_TYPES: ReadonlySet<string> = new Set([
+  'arc/const/fuz/temp',
+  'arc/var/fuz/temp',
+  'arc/meta/fuz/temp',
+  'pair/const/fuz/temp/orient/accessory',
+  'pair/var/fuz/temp/orient/accessory',
+  'pair/const/fuz/temp/orient/membership',
+  'pair/var/fuz/temp/orient/membership',
+]);
+
+/** True when a pair preserves a known legacy GWF temporal-fuzzy arc type hint. */
 export function isLegacyTemporalFuzzyPair(pair: Pick<ScgPair, 'extra'>): boolean {
-  return pair.extra?.[GWF_LEGACY_TYPE_KEY] !== undefined;
+  const value = pair.extra?.[GWF_LEGACY_TYPE_KEY];
+  return value !== undefined && LEGACY_TEMPORAL_FUZZY_TYPES.has(value);
 }

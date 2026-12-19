@@ -46,6 +46,7 @@ export interface IrTriple {
 
 /** Parsed named `sc-link` assignment (`id = [...]` or `id = "..."`) in `ScsIr`. */
 export interface IrNamedLink {
+  readonly scopeIrId: string;
   readonly data: string;
   readonly isVar: boolean;
   readonly url?: boolean;
@@ -58,8 +59,10 @@ export interface ScsIr {
   /** `${scopeIrId}\0${name}` → contour IR id, for `name = [* ... *]` assignments. */
   readonly namedContoursByScope: ReadonlyMap<string, string>;
   readonly namedContoursAny: ReadonlyMap<string, string>;
-  /** `name = [content];;` assignments. */
+  /** `name = [content];;` assignments (any scope fallback). */
   readonly namedLinks: ReadonlyMap<string, IrNamedLink>;
+  /** `${scopeIrId}\0${name}` → `IrNamedLink`, preserving contour scope for named links. */
+  readonly namedLinksByScope: ReadonlyMap<string, IrNamedLink>;
   /** Explicit node `ScType` bitmask (without constancy) declared for a name, per scope and globally. */
   readonly declaredTypesByScope: ReadonlyMap<string, number>;
   readonly declaredTypesAny: ReadonlyMap<string, number>;

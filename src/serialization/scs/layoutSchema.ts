@@ -9,6 +9,20 @@ export const OSTIS_LAYOUT_MARKER = '@ostis-studio-layout:v1';
 /** Schema version number of `ScsLayoutBlockV1`. */
 export const OSTIS_LAYOUT_VERSION = 1;
 
+/** Defensive size limits for untrusted `@ostis-studio-layout:v1` JSON payloads. */
+export const MAX_LAYOUT_NODES = 100_000;
+export const MAX_LAYOUT_ALIASES_PER_NODE = 512;
+export const MAX_LAYOUT_TOTAL_ALIASES = 50_000;
+export const MAX_LAYOUT_BUSES = 10_000;
+export const MAX_LAYOUT_EDGES = 200_000;
+export const MAX_LAYOUT_CONTOURS = 10_000;
+export const MAX_LAYOUT_POINTS = 2_048;
+
+/** Creates a null-prototype dictionary immune to `Object.prototype` key collisions and `__proto__` pollution. */
+export function createNullRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
 /** Rounded 2D scene point serialized inside `@ostis-studio-layout:v1`. */
 export interface LayoutPoint {
   readonly x: number;
@@ -130,7 +144,7 @@ function sortRecordEntries<T>(record: Readonly<Record<string, T>>): [string, T][
 }
 
 function sortRecord<T>(record: Readonly<Record<string, T>>): Record<string, T> {
-  const sorted: Record<string, T> = {};
+  const sorted = createNullRecord<T>();
   for (const [k, v] of sortRecordEntries(record)) sorted[k] = v;
   return sorted;
 }
@@ -173,8 +187,8 @@ function parsePoint(raw: unknown): LayoutPoint | undefined {
   return { x: raw['x'], y: raw['y'] };
 }
 
-function parsePointArray(raw: unknown, minLength: number): LayoutPoint[] | undefined {
-  if (!Array.isArray(raw) || raw.length < minLength) return undefined;
+function parsePointArray(raw: unknown, minLength: number, maxLength: number): LayoutPoint[] | undefined {
+  if (!Array.isArray(raw) || raw.length < minLength || raw.length > maxLength) return undefined;
   const pts: LayoutPoint[] = [];
   for (const item of raw) {
     const pt = parsePoint(item);
@@ -186,13 +200,18 @@ function parsePointArray(raw: unknown, minLength: number): LayoutPoint[] | undef
 
 function parseNodes(raw: unknown): Record<string, LayoutNodeEntry> | undefined {
   if (!isRecord(raw)) return undefined;
-  const nodes: Record<string, LayoutNodeEntry> = {};
-  for (const [key, val] of Object.entries(raw)) {
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_LAYOUT_NODES) return undefined;
+  const nodes = createNullRecord<LayoutNodeEntry>();
+  let totalAliases = 0;
+  for (const [key, val] of entries) {
     if (!isRecord(val) || !isFiniteNum(val['x']) || !isFiniteNum(val['y'])) return undefined;
     let aliases: LayoutPoint[] | undefined;
     if (val['aliases'] !== undefined) {
-      aliases = parsePointArray(val['aliases'], 0);
+      aliases = parsePointArray(val['aliases'], 0, MAX_LAYOUT_ALIASES_PER_NODE);
       if (aliases === undefined) return undefined;
+      totalAliases += aliases.length;
+      if (totalAliases > MAX_LAYOUT_TOTAL_ALIASES) return undefined;
     }
     nodes[key] = { x: val['x'], y: val['y'], ...(aliases !== undefined ? { aliases } : {}) };
   }
@@ -200,12 +219,12 @@ function parseNodes(raw: unknown): Record<string, LayoutNodeEntry> | undefined {
 }
 
 function parseBuses(raw: unknown): LayoutBusEntry[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_LAYOUT_BUSES) return undefined;
   const buses: LayoutBusEntry[] = [];
   for (const item of raw) {
     if (!isRecord(item) || typeof item['owner'] !== 'string') return undefined;
     if (item['aliasIndex'] !== undefined && !isNonNegInt(item['aliasIndex'])) return undefined;
-    const points = parsePointArray(item['points'], 2);
+    const points = parsePointArray(item['points'], 2, MAX_LAYOUT_POINTS);
     if (points === undefined) return undefined;
     buses.push({
       owner: item['owner'],
@@ -218,12 +237,14 @@ function parseBuses(raw: unknown): LayoutBusEntry[] | undefined {
 
 function parseEdges(raw: unknown): Record<string, LayoutEdgeEntry> | undefined {
   if (!isRecord(raw)) return undefined;
-  const edges: Record<string, LayoutEdgeEntry> = {};
-  for (const [key, val] of Object.entries(raw)) {
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_LAYOUT_EDGES) return undefined;
+  const edges = createNullRecord<LayoutEdgeEntry>();
+  for (const [key, val] of entries) {
     if (!isRecord(val)) return undefined;
     let points: LayoutPoint[] | undefined;
     if (val['points'] !== undefined) {
-      points = parsePointArray(val['points'], 0);
+      points = parsePointArray(val['points'], 0, MAX_LAYOUT_POINTS);
       if (points === undefined) return undefined;
     }
     if (val['beginDot'] !== undefined && !isFiniteNum(val['beginDot'])) return undefined;
@@ -247,10 +268,12 @@ function parseEdges(raw: unknown): Record<string, LayoutEdgeEntry> | undefined {
 
 function parseContours(raw: unknown): Record<string, LayoutContourEntry> | undefined {
   if (!isRecord(raw)) return undefined;
-  const contours: Record<string, LayoutContourEntry> = {};
-  for (const [key, val] of Object.entries(raw)) {
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_LAYOUT_CONTOURS) return undefined;
+  const contours = createNullRecord<LayoutContourEntry>();
+  for (const [key, val] of entries) {
     if (!isRecord(val)) return undefined;
-    const points = parsePointArray(val['points'], 3);
+    const points = parsePointArray(val['points'], 3, MAX_LAYOUT_POINTS);
     if (points === undefined) return undefined;
     contours[key] = { points };
   }

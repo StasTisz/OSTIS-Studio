@@ -53,6 +53,7 @@ function buildLeafGridSpec(
   extents: ReadonlyMap<string, ExtentBox>,
   layerGapX: number,
   rowGapY: number,
+  leafGridPrefix = LEAF_GRID_PREFIX,
 ): LeafGridSpec {
   const cols = Math.min(LEAF_MAX_COLS, Math.ceil(leaves.length / LEAF_FANOUT_THRESHOLD));
   const rows = Math.ceil(leaves.length / cols);
@@ -93,7 +94,7 @@ function buildLeafGridSpec(
   const totalH = curY;
 
   return {
-    gridId: `${LEAF_GRID_PREFIX}${parentId}`,
+    gridId: `${leafGridPrefix}${parentId}`,
     parentId,
     leaves,
     cols,
@@ -122,6 +123,7 @@ export function foldLargeLeafFanouts(
   rowGapY: number,
   foldableIds?: ReadonlySet<string>,
   busOwnerIds?: ReadonlySet<string>,
+  leafGridPrefix = LEAF_GRID_PREFIX,
 ): LeafFoldResult {
   let maxLayer = 0;
   for (const l of dagLayerOf.values()) {
@@ -170,7 +172,7 @@ export function foldLargeLeafFanouts(
   for (const [parentId, leaves] of pureLeavesByParent) {
     const threshold = busOwnerIds?.has(parentId) ? BUS_LEAF_FANOUT_THRESHOLD : LEAF_FANOUT_THRESHOLD;
     if (leaves.length <= threshold) continue;
-    const spec = buildLeafGridSpec(parentId, leaves, extents, layerGapX, rowGapY);
+    const spec = buildLeafGridSpec(parentId, leaves, extents, layerGapX, rowGapY, leafGridPrefix);
     grids.push(spec);
     for (const leafId of leaves) leafToGrid.set(leafId, spec);
   }

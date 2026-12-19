@@ -24,6 +24,7 @@ interface SvgState {
 }
 
 const IDENTITY_MATRIX: Matrix = [1, 0, 0, 1, 0, 0];
+const TAU = Math.PI * 2;
 
 function cloneState(s: SvgState): SvgState {
   return {
@@ -53,18 +54,75 @@ function mulMatrix(m: Matrix, o: Matrix): Matrix {
   ];
 }
 
+function isFiniteMatrix(m: Matrix): boolean {
+  return (
+    Number.isFinite(m[0]) &&
+    Number.isFinite(m[1]) &&
+    Number.isFinite(m[2]) &&
+    Number.isFinite(m[3]) &&
+    Number.isFinite(m[4]) &&
+    Number.isFinite(m[5])
+  );
+}
+
+function normalizeRect(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): { x: number; y: number; w: number; h: number } | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return null;
+  if (!Number.isFinite(x + w) || !Number.isFinite(y + h)) return null;
+  return { x: w < 0 ? x + w : x, y: h < 0 ? y + h : y, w: Math.abs(w), h: Math.abs(h) };
+}
+
 function fmt(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  if (Math.abs(n) >= 1e12) return String(n);
   const r = Math.round(n * 1000) / 1000;
   return String(Object.is(r, -0) ? 0 : r);
 }
 
-function escapeXmlAttr(value: string): string {
-  return value
+/** Strips forbidden XML 1.0 code points and replaces lone UTF-16 surrogates with U+FFFD (pure ES2023). */
+function sanitizeXmlChars(value: string): string {
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      out += value.slice(last, i) + '\uFFFD';
+      last = i + 1;
+      continue;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) {
+      out += value.slice(last, i) + '\uFFFD';
+      last = i + 1;
+      continue;
+    }
+    if (c <= 0x08 || c === 0x0b || c === 0x0c || (c >= 0x0e && c <= 0x1f) || c === 0xfffe || c === 0xffff) {
+      out += value.slice(last, i);
+      last = i + 1;
+    }
+  }
+  return last === 0 ? value : out + value.slice(last);
+}
+
+function escapeXmlText(value: string): string {
+  return sanitizeXmlChars(value)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function escapeXmlAttr(value: string): string {
+  return escapeXmlText(value).replaceAll('\t', '&#9;').replaceAll('\n', '&#10;').replaceAll('\r', '&#13;');
 }
 
 function matrixAttr(m: Matrix): string {
@@ -82,15 +140,21 @@ function matrixAttr(m: Matrix): string {
 }
 
 function parseCssFont(font: string): { style?: string; weight?: string; size: string; family: string } {
-  const match = /^(?:(italic|oblique)\s+)?(?:(bold|\d{3})\s+)?(\d+(?:\.\d+)?px)\s+(.+)$/.exec(font.trim());
-  if (match === null) {
-    return { size: '12px', family: 'system-ui, -apple-system, sans-serif' };
-  }
+  const normalized = sanitizeXmlChars(font).replace(/\s+/g, ' ').trim();
+  const match =
+    /^(?:(italic|oblique|normal)\s+(?:(bold|bolder|lighter|normal|\d{1,4})\s+)?|(?:(bold|bolder|lighter|normal|\d{1,4})\s+)?(?:(italic|oblique|normal)\s+)?)(\d+(?:\.\d+)?px)(?:\/\S+)?\s+(.+)$/.exec(
+      normalized,
+    );
+  if (match === null) return { size: '12px', family: 'system-ui, -apple-system, sans-serif' };
+  const rawStyle = match[1] ?? match[4];
+  const rawWeight = match[2] ?? match[3];
+  const style = rawStyle !== undefined && rawStyle !== 'normal' ? rawStyle : undefined;
+  const weight = rawWeight !== undefined && rawWeight !== 'normal' ? rawWeight : undefined;
   return {
-    ...(match[1] !== undefined ? { style: match[1] } : {}),
-    ...(match[2] !== undefined ? { weight: match[2] } : {}),
-    size: match[3]!,
-    family: match[4]!,
+    ...(style !== undefined ? { style } : {}),
+    ...(weight !== undefined ? { weight } : {}),
+    size: match[5]!,
+    family: match[6]!,
   };
 }
 
@@ -108,7 +172,7 @@ function svgDominantBaseline(baseline: SvgState['textBaseline']): string {
 }
 
 /**
- * Pure-ES2023 `Canvas2DContext` implementation recording draw calls into standalone SVG 1.1 markup
+ * Pure-ES2023 `Canvas2DContext` implementation recording draw calls into standalone SVG 2 markup
  * (matrix stack, paths, split 180° circle arcs, `<clipPath>` defs, dashes, labels, and `<image>`).
  */
 export class SvgCanvas2DContext implements Canvas2DContext {
@@ -155,7 +219,7 @@ export class SvgCanvas2DContext implements Canvas2DContext {
     return this.state.lineWidth;
   }
   set lineWidth(v: number) {
-    this.state.lineWidth = v;
+    if (Number.isFinite(v) && v > 0) this.state.lineWidth = v;
   }
   get lineCap(): 'butt' | 'round' | 'square' {
     return this.state.lineCap;
@@ -191,7 +255,7 @@ export class SvgCanvas2DContext implements Canvas2DContext {
     return this.state.globalAlpha;
   }
   set globalAlpha(v: number) {
-    this.state.globalAlpha = v;
+    if (Number.isFinite(v) && v >= 0 && v <= 1) this.state.globalAlpha = v;
   }
 
   save(): void {
@@ -204,21 +268,28 @@ export class SvgCanvas2DContext implements Canvas2DContext {
   }
 
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void {
-    this.state.matrix = [a, b, c, d, e, f];
+    const next: Matrix = [a, b, c, d, e, f];
+    if (isFiniteMatrix(next)) this.state.matrix = next;
   }
 
   translate(x: number, y: number): void {
-    this.state.matrix = mulMatrix(this.state.matrix, [1, 0, 0, 1, x, y]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const next = mulMatrix(this.state.matrix, [1, 0, 0, 1, x, y]);
+    if (isFiniteMatrix(next)) this.state.matrix = next;
   }
 
   rotate(angle: number): void {
+    if (!Number.isFinite(angle)) return;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    this.state.matrix = mulMatrix(this.state.matrix, [cos, sin, -sin, cos, 0, 0]);
+    const next = mulMatrix(this.state.matrix, [cos, sin, -sin, cos, 0, 0]);
+    if (isFiniteMatrix(next)) this.state.matrix = next;
   }
 
   scale(x: number, y: number): void {
-    this.state.matrix = mulMatrix(this.state.matrix, [x, 0, 0, y, 0, 0]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const next = mulMatrix(this.state.matrix, [x, 0, 0, y, 0, 0]);
+    if (isFiniteMatrix(next)) this.state.matrix = next;
   }
 
   beginPath(): void {
@@ -231,30 +302,52 @@ export class SvgCanvas2DContext implements Canvas2DContext {
   }
 
   moveTo(x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     this.pathParts.push(`M${fmt(x)} ${fmt(y)}`);
     this.hasSubpath = true;
   }
 
   lineTo(x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (!this.hasSubpath) this.moveTo(x, y);
     else this.pathParts.push(`L${fmt(x)} ${fmt(y)}`);
   }
 
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+    if (!Number.isFinite(cpx) || !Number.isFinite(cpy) || !Number.isFinite(x) || !Number.isFinite(y)) return;
     if (!this.hasSubpath) this.moveTo(cpx, cpy);
     this.pathParts.push(`Q${fmt(cpx)} ${fmt(cpy)} ${fmt(x)} ${fmt(y)}`);
   }
 
   arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise = false): void {
-    if (radius < 0) return;
-    const sweep = counterclockwise ? startAngle - endAngle : endAngle - startAngle;
-    if (Math.abs(sweep) >= Math.PI * 2 - 1e-6) {
-      const startX = x + radius * Math.cos(startAngle);
-      const startY = y + radius * Math.sin(startAngle);
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(radius) ||
+      !Number.isFinite(startAngle) ||
+      !Number.isFinite(endAngle) ||
+      radius < 0
+    ) {
+      return;
+    }
+
+    const startX = x + radius * Math.cos(startAngle);
+    const startY = y + radius * Math.sin(startAngle);
+    if (!Number.isFinite(startX) || !Number.isFinite(startY)) return;
+    const sweepFlag = counterclockwise ? 0 : 1;
+    const cmd = this.hasSubpath ? 'L' : 'M';
+
+    const rawSweep = counterclockwise ? startAngle - endAngle : endAngle - startAngle;
+    const delta = startAngle === endAngle ? 0 : ((rawSweep % TAU) + TAU) % TAU;
+    if (radius === 0 || (rawSweep < TAU - 1e-6 && delta <= 1e-9)) {
+      this.pathParts.push(`${cmd}${fmt(startX)} ${fmt(startY)}`);
+      this.hasSubpath = true;
+      return;
+    }
+    if (rawSweep >= TAU - 1e-6 || delta >= TAU - 1e-6) {
       const midX = x - radius * Math.cos(startAngle);
       const midY = y - radius * Math.sin(startAngle);
-      const sweepFlag = counterclockwise ? 0 : 1;
-      const cmd = this.hasSubpath ? 'L' : 'M';
+      if (!Number.isFinite(midX) || !Number.isFinite(midY)) return;
       this.pathParts.push(
         `${cmd}${fmt(startX)} ${fmt(startY)}`,
         `A${fmt(radius)} ${fmt(radius)} 0 0 ${sweepFlag} ${fmt(midX)} ${fmt(midY)}`,
@@ -264,22 +357,20 @@ export class SvgCanvas2DContext implements Canvas2DContext {
       return;
     }
 
-    const x1 = x + radius * Math.cos(startAngle);
-    const y1 = y + radius * Math.sin(startAngle);
-    const x2 = x + radius * Math.cos(endAngle);
-    const y2 = y + radius * Math.sin(endAngle);
-    let delta = sweep % (Math.PI * 2);
-    if (delta < 0) delta += Math.PI * 2;
+    const endX = x + radius * Math.cos(endAngle);
+    const endY = y + radius * Math.sin(endAngle);
+    if (!Number.isFinite(endX) || !Number.isFinite(endY)) return;
     const largeArc = delta > Math.PI ? 1 : 0;
-    const sweepFlag = counterclockwise ? 0 : 1;
     this.pathParts.push(
-      `${this.hasSubpath ? 'L' : 'M'}${fmt(x1)} ${fmt(y1)}`,
-      `A${fmt(radius)} ${fmt(radius)} 0 ${largeArc} ${sweepFlag} ${fmt(x2)} ${fmt(y2)}`,
+      `${cmd}${fmt(startX)} ${fmt(startY)}`,
+      `A${fmt(radius)} ${fmt(radius)} 0 ${largeArc} ${sweepFlag} ${fmt(endX)} ${fmt(endY)}`,
     );
     this.hasSubpath = true;
   }
 
   rect(x: number, y: number, w: number, h: number): void {
+    const r = normalizeRect(x, y, w, h);
+    if (r === null) return;
     this.pathParts.push(
       `M${fmt(x)} ${fmt(y)} L${fmt(x + w)} ${fmt(y)} L${fmt(x + w)} ${fmt(y + h)} L${fmt(x)} ${fmt(y + h)} Z`,
     );
@@ -321,6 +412,9 @@ export class SvgCanvas2DContext implements Canvas2DContext {
   }
 
   setLineDash(segments: number[]): void {
+    for (const s of segments) {
+      if (!Number.isFinite(s) || s < 0) return;
+    }
     this.state.lineDash = [...segments];
   }
 
@@ -329,51 +423,74 @@ export class SvgCanvas2DContext implements Canvas2DContext {
   }
 
   fillRect(x: number, y: number, w: number, h: number): void {
+    const r = normalizeRect(x, y, w, h);
+    if (r === null || r.w === 0 || r.h === 0) return;
     const alpha = this.state.globalAlpha < 1 ? ` fill-opacity="${fmt(this.state.globalAlpha)}"` : '';
     this.pushElement(
-      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha}${matrixAttr(this.state.matrix)}/>`,
+      `<rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.w)}" height="${fmt(r.h)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
   strokeRect(x: number, y: number, w: number, h: number): void {
+    const r = normalizeRect(x, y, w, h);
+    if (r === null || (r.w === 0 && r.h === 0)) return;
     const alpha = this.state.globalAlpha < 1 ? ` stroke-opacity="${fmt(this.state.globalAlpha)}"` : '';
     const dash = this.state.lineDash.length > 0 ? ` stroke-dasharray="${this.state.lineDash.map(fmt).join(' ')}"` : '';
     this.pushElement(
-      `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}"${dash}${alpha}${matrixAttr(this.state.matrix)}/>`,
+      `<rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.w)}" height="${fmt(r.h)}" fill="none" stroke="${escapeXmlAttr(this.state.strokeStyle)}" stroke-width="${fmt(this.state.lineWidth)}"${dash}${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
   }
 
-  fillText(text: string, x: number, y: number): void {
-    if (text.length === 0) return;
+  fillText(text: string, x: number, y: number, maxWidth?: number): void {
+    const clean = sanitizeXmlChars(text);
+    if (clean.length === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let lengthAttr = '';
+    if (maxWidth !== undefined) {
+      if (Number.isNaN(maxWidth) || maxWidth <= 0) return;
+      if (Number.isFinite(maxWidth) && this.measureText(clean).width > maxWidth) {
+        lengthAttr = ` textLength="${fmt(maxWidth)}" lengthAdjust="spacingAndGlyphs"`;
+      }
+    }
     const parsed = parseCssFont(this.state.font);
     const styleAttr = parsed.style !== undefined ? ` font-style="${escapeXmlAttr(parsed.style)}"` : '';
     const weightAttr = parsed.weight !== undefined ? ` font-weight="${escapeXmlAttr(parsed.weight)}"` : '';
     const alpha = this.state.globalAlpha < 1 ? ` fill-opacity="${fmt(this.state.globalAlpha)}"` : '';
     this.pushElement(
-      `<text x="${fmt(x)}" y="${fmt(y)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} font-family="${escapeXmlAttr(parsed.family)}" font-size="${escapeXmlAttr(parsed.size)}"${styleAttr}${weightAttr} text-anchor="${svgTextAnchor(this.state.textAlign)}" dominant-baseline="${svgDominantBaseline(this.state.textBaseline)}"${matrixAttr(this.state.matrix)}>${escapeXmlAttr(text)}</text>`,
+      `<text x="${fmt(x)}" y="${fmt(y)}" fill="${escapeXmlAttr(this.state.fillStyle)}"${alpha} font-family="${escapeXmlAttr(parsed.family)}" font-size="${escapeXmlAttr(parsed.size)}"${styleAttr}${weightAttr} text-anchor="${svgTextAnchor(this.state.textAlign)}" dominant-baseline="${svgDominantBaseline(this.state.textBaseline)}"${lengthAttr}${matrixAttr(this.state.matrix)}>${escapeXmlText(clean)}</text>`,
     );
   }
 
   measureText(text: string): CanvasTextMetricsLike {
+    const fallback = (): number => {
+      const sizeMatch = /(\d+(?:\.\d+)?)px/.exec(this.state.font);
+      const fontSize = sizeMatch !== null ? Number(sizeMatch[1]) : 12;
+      return text.length * fontSize * 0.58;
+    };
     if (this.measureTextFn !== undefined) {
-      return { width: this.measureTextFn(text, this.state.font) };
+      const measured = this.measureTextFn(text, this.state.font);
+      return { width: Number.isFinite(measured) && measured >= 0 ? measured : fallback() };
     }
-    const sizeMatch = /(\d+(?:\.\d+)?)px/.exec(this.state.font);
-    const fontSize = sizeMatch !== null ? Number(sizeMatch[1]) : 12;
-    return { width: text.length * fontSize * 0.58 };
+    return { width: fallback() };
   }
 
   drawDataImage(dataUrl: string, x: number, y: number, w: number, h: number): boolean {
+    const trimmed = dataUrl.trim();
+    const r = normalizeRect(x, y, w, h);
+    if (!trimmed.toLowerCase().startsWith('data:image/') || r === null || r.w === 0 || r.h === 0) {
+      return false;
+    }
     const alpha = this.state.globalAlpha < 1 ? ` opacity="${fmt(this.state.globalAlpha)}"` : '';
     this.pushElement(
-      `<image href="${escapeXmlAttr(dataUrl)}" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" preserveAspectRatio="xMidYMid meet"${alpha}${matrixAttr(this.state.matrix)}/>`,
+      `<image href="${escapeXmlAttr(trimmed)}" x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.w)}" height="${fmt(r.h)}" preserveAspectRatio="xMidYMid meet"${alpha}${matrixAttr(this.state.matrix)}/>`,
     );
     return true;
   }
 
   toSvgString(width: number, height: number): string {
+    const safeW = Number.isFinite(width) && width >= 1 ? width : 1;
+    const safeH = Number.isFinite(height) && height >= 1 ? height : 1;
     const defsBlock = this.defs.length > 0 ? `\n  <defs>\n    ${this.defs.join('\n    ')}\n  </defs>` : '';
     const bodyBlock = this.body.length > 0 ? `\n  ${this.body.join('\n  ')}\n` : '\n';
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(width)}" height="${fmt(height)}" viewBox="0 0 ${fmt(width)} ${fmt(height)}">${defsBlock}${bodyBlock}</svg>\n`;
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(safeW)}" height="${fmt(safeH)}" viewBox="0 0 ${fmt(safeW)} ${fmt(safeH)}">${defsBlock}${bodyBlock}</svg>\n`;
   }
 }

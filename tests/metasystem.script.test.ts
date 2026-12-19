@@ -160,15 +160,16 @@ test('check-metasystem.mjs end-to-end executes batched sc-builder, re-queues aft
 
     mkdirSync(join(corpusDir, 'kb'), { recursive: true });
     writeFileSync(join(corpusDir, 'kb/01_ok.scs'), 'a -> b;;\n', 'utf8');
+    writeFileSync(join(corpusDir, 'kb/ims.ostis.scs'), 'ims_root -> ims_child;;\n', 'utf8');
     writeFileSync(join(corpusDir, 'kb/02_upstream_broken.scs'), 'upstream_fail_marker -> b;;\n', 'utf8');
     writeFileSync(join(corpusDir, 'kb/03_batch_conflict.scs'), 'batch_conflict_marker -> b;;\n', 'utf8');
     writeFileSync(join(corpusDir, 'kb/04_ok_after.scs'), 'c -> d;;\n', 'utf8');
     writeFileSync(
       join(corpusDir, 'kb/05_legacy.gwf'),
       '<?xml version="1.0" encoding="utf-8"?><GWF version="2.0"><staticSector>' +
-        '<node type="node/const/general" idtf="gwf_a" shapeColor="0" id="1" parent="0" x="0" y="0" haveBus="false">' +
+        '<node type="node/const/general_node" idtf="gwf_a" shapeColor="0" id="1" parent="0" x="0" y="0" haveBus="false">' +
         '<content type="0" mime_type="" content_visibility="true" file_name=""/></node>' +
-        '<node type="node/const/general" idtf="gwf_b" shapeColor="0" id="2" parent="0" x="50" y="0" haveBus="false">' +
+        '<node type="node/const/general_node" idtf="gwf_b" shapeColor="0" id="2" parent="0" x="50" y="0" haveBus="false">' +
         '<content type="0" mime_type="" content_visibility="true" file_name=""/></node>' +
         '<arc type="arc/const/pos" idtf="" shapeColor="0" id="3" parent="0" id_b="1" id_e="2" b_x="0" b_y="0" e_x="50" e_y="0" dotBBalance="0" dotEBalance="0"><points/></arc>' +
         '</staticSector></GWF>\n',
@@ -205,6 +206,18 @@ for (const filePath of entries) {
 for (let i = 0; i < entries.length; i++) {
   const filePath = entries[i];
   const content = readFileSync(filePath, 'utf8');
+  // Match live sc-builder@0.10.2: reject legacy GWF type="node/const/general" (unlike node/const/general_node)
+  if (filePath.endsWith('.gwf') && content.includes('type="node/const/general"')) {
+    console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - failed\`);
+    console.log("SCsNode::ConvertFromSCgElement: No matching sc.s-node type for sc.g-node 'node/const/general'");
+    console.log('Clean state...');
+    process.exit(1);
+  }
+  if (content.includes('crash_bisect_marker')) {
+    // Simulate a hard crash without any per-file 'failed' line so check-metasystem must bisect the batch
+    console.error('Segmentation fault (simulated)');
+    process.exit(139);
+  }
   if (content.includes('upstream_fail_marker')) {
     console.log(\`[\${i + 1}/\${entries.length}]: \${filePath} - failed\`);
     console.log('ExceptionParseError: simulated upstream failure');
@@ -284,7 +297,7 @@ process.exit(0);
     const summaryText = readFileSync(summaryFile, 'utf8');
     assert.match(
       summaryText,
-      /\| `demo` \| 5 \(4 \/ 1\) \| 5\/5 \(100\.0%\) \| 5\/5 \(100\.0%\) \| 4\/5 \(80\.0%\) \(1 batch conflict\) \| 1 \| 0 \|/,
+      /\| `demo` \| 6 \(5 \/ 1\) \| 6\/6 \(100\.0%\) \| 6\/6 \(100\.0%\) \| 5\/6 \(83\.3%\) \(1 batch conflict\) \| 1 \| 0 \|/,
     );
     assert.match(summaryText, /02_upstream_broken\.scs/);
 
@@ -292,9 +305,14 @@ process.exit(0);
     assert.equal(toStagedRelName('sc-models/metasystem.gwf', 'gwf', used), 'sc-models/metasystem__gwf.scs');
     assert.equal(toStagedRelName('sc-models/a.b.gwf', 'gwf', used), 'sc-models/a_b__gwf.scs');
     assert.equal(toStagedRelName('sc-models/a_b.gwf', 'gwf', used), 'sc-models/a_b__gwf_2.scs');
+    assert.equal(toStagedRelName('sc-models/ims.ostis.scs', 'scs', used), 'sc-models/ims_ostis.scs');
+    assert.equal(toStagedRelName('sc-models/ims_ostis.scs', 'scs', used), 'sc-models/ims_ostis_2.scs');
+    assert.equal(toStagedRelName('ims.ostis.scs', 'scs', used), 'ims_ostis.scs');
 
     // 2. Genuine Studio regression (original compiles, staged fails) must fail even if allowlisted!
-    writeFileSync(join(corpusDir, 'kb/06_regression.scs'), 'studio_regression_marker -> b;;\n', 'utf8');
+    //    Use a multi-dot `.scs` filename (`06.regression.scs`) to exercise multi-dot sanitization in BOTH
+    //    `toStagedRelName` AND `classifyStandaloneFailure` (`orig/demo/kb/06_regression.scs`).
+    writeFileSync(join(corpusDir, 'kb/06.regression.scs'), 'studio_regression_marker -> b;;\n', 'utf8');
     writeFileSync(
       knownPath,
       JSON.stringify(
@@ -305,7 +323,7 @@ process.exit(0);
               stage: 'builder-upstream',
               reason: 'Simulated upstream broken file',
             },
-            'demo/kb/06_regression.scs': {
+            'demo/kb/06.regression.scs': {
               stage: 'builder-upstream',
               reason: 'Attempt to mask Studio regression',
             },
@@ -336,7 +354,33 @@ process.exit(0);
       },
     );
     assert.equal(failRes.status, 1, 'Genuine Studio regression must fail with exit code 1');
-    assert.match(failRes.stderr, /06_regression\.scs.*studio-regression/);
+    assert.match(failRes.stderr, /06\.regression\.scs.*studio-regression/);
+
+    // 2b. Runner startup failure (exit=127) must fail fast with runner error rather than bisecting or masking
+    const exit127Bin = join(work, 'exit127-builder.mjs');
+    writeFileSync(
+      exit127Bin,
+      `#!${process.execPath}\nconsole.error('sc-builder: command not found');\nprocess.exit(127);\n`,
+      'utf8',
+    );
+    chmodSync(exit127Bin, 0o755);
+    const runnerFailRes = spawnSync(
+      process.execPath,
+      [
+        CHECK_METASYSTEM_SCRIPT,
+        '--require-builder',
+        '--tmp-dir',
+        join(work, 'runner-fail-tmp'),
+        '--corpus',
+        `demo=${corpusDir}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, SC_BUILDER_BIN: exit127Bin },
+      },
+    );
+    assert.notEqual(runnerFailRes.status, 0);
+    assert.match(runnerFailRes.stderr, /sc-builder runner failed to start \(exit=127\)/);
 
     // 3. CLI guardrails: reject duplicate corpus names and invalid --batch-size values with exit code 2
     const dupRes = spawnSync(
@@ -354,7 +398,98 @@ process.exit(0);
     );
     assert.equal(badBatchRes.status, 2);
     assert.match(badBatchRes.stderr, /Invalid --batch-size/);
+
+    // 4. Crash bisection: a silent crash in a multi-file batch isolates ONLY the crashing file while siblings pass
+    const crashCorpus = join(work, 'crash-corpus');
+    mkdirSync(join(crashCorpus, 'kb'), { recursive: true });
+    writeFileSync(join(crashCorpus, 'kb/a_good.scs'), 'x -> y;;\n', 'utf8');
+    writeFileSync(join(crashCorpus, 'kb/b_crash.scs'), 'crash_bisect_marker -> z;;\n', 'utf8');
+    writeFileSync(join(crashCorpus, 'kb/c_good.scs'), 'p -> q;;\n', 'utf8');
+    const crashKnownPath = join(work, 'crash-known.json');
+    writeFileSync(
+      crashKnownPath,
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          knownIssues: {
+            'crashdemo/kb/b_crash.scs': {
+              stage: 'builder-upstream',
+              reason: 'Simulated sc-builder crash isolated via bisection',
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const crashSummary = join(work, 'crash-summary.md');
+    const crashRes = spawnSync(
+      process.execPath,
+      [
+        CHECK_METASYSTEM_SCRIPT,
+        '--require-builder',
+        '--batch-size',
+        '10',
+        '--known-issues',
+        crashKnownPath,
+        '--tmp-dir',
+        join(work, 'crash-tmp'),
+        '--corpus',
+        `crashdemo=${crashCorpus}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, SC_BUILDER_BIN: mockBin, GITHUB_STEP_SUMMARY: crashSummary },
+      },
+    );
+    assert.equal(
+      crashRes.status,
+      0,
+      `Expected crash bisection run to isolate b_crash.scs and pass siblings, stderr=${crashRes.stderr}`,
+    );
+    const crashSummaryText = readFileSync(crashSummary, 'utf8');
+    assert.match(
+      crashSummaryText,
+      /\| `crashdemo` \| 3 \(3 \/ 0\) \| 3\/3 \(100\.0%\) \| 3\/3 \(100\.0%\) \| 2\/3 \(66\.7%\) \| 1 \| 0 \|/,
+    );
+    assert.match(crashSummaryText, /b_crash\.scs/);
+
+    // 5. Mock parity with live sc-builder@0.10.2: direct GWF with `node/const/general` is rejected by mock-sc-builder
+    const badGwfPath = join(work, 'bad_general.gwf');
+    writeFileSync(
+      badGwfPath,
+      '<?xml version="1.0" encoding="utf-8"?><GWF version="2.0"><staticSector>' +
+        '<node type="node/const/general" idtf="x" shapeColor="0" id="1" parent="0" x="0" y="0" haveBus="false"/>' +
+        '</staticSector></GWF>\n',
+      'utf8',
+    );
+    const badGwfList = join(work, 'bad_gwf.path');
+    writeFileSync(badGwfList, 'bad_general.gwf\n', 'utf8');
+    const directGwfRes = spawnSync(mockBin, ['-i', badGwfList], { encoding: 'utf8' });
+    assert.equal(directGwfRes.status, 1);
+    assert.match(directGwfRes.stdout, /No matching sc\.s-node type for sc\.g-node 'node\/const\/general'/);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('collectCorpusFiles breaks cyclic .path includes without infinite recursion', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ostis-metasystem-cycle-'));
+  try {
+    mkdirSync(join(root, 'kb'), { recursive: true });
+    writeFileSync(join(root, 'kb/only.scs'), 'a -> b;;\n', 'utf8');
+    writeFileSync(join(root, 'repo.path'), 'a.path\nkb\n', 'utf8');
+    writeFileSync(join(root, 'a.path'), 'b.path\n', 'utf8');
+    writeFileSync(join(root, 'b.path'), 'a.path\nrepo.path\n', 'utf8');
+
+    const collected = collectCorpusFiles(root);
+    assert.equal(collected.usedRepoPath, true);
+    assert.deepEqual(
+      collected.files.map((f) => f.relPath),
+      ['kb/only.scs'],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

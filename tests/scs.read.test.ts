@@ -92,22 +92,50 @@ test('readScs parses internal (* ... *), sc-links with escaped chars, URLs, cont
   assertValidScs(scsOut.text);
 });
 
-test('readScs reports ScsParseError with line and column on invalid syntax', () => {
-  assert.throws(
-    () => readScs('a -> b;\n'),
-    (err: unknown) => err instanceof ScsParseError && err.line >= 1,
-  );
-  assert.throws(
-    () => readScs('@missing -> b;;'),
-    (err: unknown) => err instanceof ScsParseError && err.line === 1,
-  );
-  assert.throws(
-    () => readScs('/* unclosed comment'),
-    (err: unknown) => err instanceof ScsParseError && err.line === 1,
-  );
-  assert.throws(
-    () => readScs('a -> [*invalid];;'),
-    (err: unknown) => err instanceof ScsParseError,
+test('readScs reports ScsParseError with line, column, and reason on invalid syntax', () => {
+  const negativeCases: readonly [string, string, RegExp][] = [
+    ['missing ;; terminator', 'a -> b;\n', /expected|unexpected|;;|eof/i],
+    ['undeclared @alias', '@missing -> b;;', /@missing|alias|undeclared|unknown/i],
+    ['unclosed block comment', '/* unclosed comment', /comment|unclosed|eof/i],
+    ['unescaped [* in content', 'a -> [*invalid];;', /contour|content|unexpected|\[\*/i],
+    ['unclosed contour', 'c = [*\n  a -> b;;\n', /unclosed|contour|\*\]|eof/i],
+    ['unclosed content literal', 'a = [abc\n', /unclosed|content|eof/i],
+    ['unclosed URL literal', 'a = "https://ostis.net\n', /unclosed|url|string|eof/i],
+    ['absent -/> connector', 'a -/> b;;\n', /unexpected|connector|-\/>|token/i],
+    ['invalid _[* syntax', 'a = _[*bad];;\n', /_\[\*|valid|syntax/i],
+    ['unclosed set literal', 'a -> { b; c;;\n', /expected|}|unclosed|set|unexpected/i],
+    [
+      'reserved keynode in attribute position',
+      'a -> sc_node_class: b;;\n',
+      /sc_node_class|reserved|attribute|keynode/i,
+    ],
+    ['missing target after connector', 'a -> ;;\n', /expected|unexpected|;;/i],
+    ['invalid escape sequence in content', 'a = [he\\nllo];;\n', /escape|\\n|invalid/i],
+    ['trailing semicolon before ;;', 'a -> b; ;;\n', /unexpected|;|expected/i],
+  ];
+
+  for (const [label, src, expectedRe] of negativeCases) {
+    assert.throws(
+      () => readScs(src),
+      (err: unknown) =>
+        err instanceof ScsParseError && err.line >= 1 && err.column >= 1 && expectedRe.test(err.message),
+      `${label}: expected ScsParseError matching ${expectedRe}`,
+    );
+  }
+});
+
+test('readScs reports explicit warnings on deprecated connectors and conflicting sc_node_* declarations', () => {
+  const dep = readScs('a > b;;\nc <> d;;\n');
+  assert.deepEqual(validateDocument(dep.document), []);
+  assert.equal(byKind(dep.document, 'pair').length, 2);
+  assert.ok(dep.warnings.length >= 2, 'deprecated connectors must report warnings');
+  assert.ok(dep.warnings.some((w) => /deprecated/i.test(w)));
+
+  const conflict = readScs('dup <- sc_node_class;; dup <- sc_node_tuple;;\n');
+  assert.deepEqual(validateDocument(conflict.document), []);
+  assert.ok(
+    conflict.warnings.some((w) => /conflict|incompatible|type/i.test(w)),
+    `expected type conflict warning, got: ${conflict.warnings.join('; ')}`,
   );
 });
 

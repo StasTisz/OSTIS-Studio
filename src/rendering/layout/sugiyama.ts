@@ -10,16 +10,32 @@
 import type { Point } from '../../core/model.ts';
 import { minimizeCrossings } from './crossing.ts';
 import {
+  DUMMY_PREFIX,
   extractLongEdgePolylines,
-  isDummyId,
   routeBackEdges,
   routeSameLayerEdges,
   subdivideLongEdges,
 } from './dummyRouting.ts';
-import { foldLargeLeafFanouts, isLeafGridId, unpackLeafGrids } from './leafGrid.ts';
+import { LEAF_GRID_PREFIX, foldLargeLeafFanouts, unpackLeafGrids } from './leafGrid.ts';
 import type { ExtentBox, PrimaryEdge, SugiyamaResult } from './types.ts';
 
 const FALLBACK_EXTENT: ExtentBox = { left: 16, right: 20, top: 20, bottom: 16 };
+
+function uniqueSyntheticPrefix(basePrefix: string, existingIds: readonly string[]): string {
+  let prefix = basePrefix;
+  let salt = 0;
+  for (;;) {
+    let collides = false;
+    for (const id of existingIds) {
+      if (id.startsWith(prefix)) {
+        collides = true;
+        break;
+      }
+    }
+    if (!collides) return prefix;
+    prefix = `${basePrefix}${salt++}_`;
+  }
+}
 
 interface DagBuildResult {
   readonly layerOf: Map<string, number>;
@@ -56,16 +72,28 @@ function breakCyclesAndAssignLayers(comp: readonly string[], edges: readonly Pri
     dagInDeg.set(id, 0);
   }
 
-  const dfs = (u: string): void => {
-    state.set(u, 'active');
-    for (const v of outAdj.get(u) ?? []) {
+  const dfs = (start: string): void => {
+    const stack: { readonly node: string; readonly neighbors: readonly string[]; idx: number }[] = [
+      { node: start, neighbors: outAdj.get(start) ?? [], idx: 0 },
+    ];
+    state.set(start, 'active');
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      if (frame.idx >= frame.neighbors.length) {
+        state.set(frame.node, 'done');
+        stack.pop();
+        continue;
+      }
+      const v = frame.neighbors[frame.idx++]!;
       const st = state.get(v);
       if (st === 'active') continue;
-      dagOut.get(u)?.push(v);
+      dagOut.get(frame.node)?.push(v);
       dagInDeg.set(v, (dagInDeg.get(v) ?? 0) + 1);
-      if (st === 'unvisited') dfs(v);
+      if (st === 'unvisited') {
+        state.set(v, 'active');
+        stack.push({ node: v, neighbors: outAdj.get(v) ?? [], idx: 0 });
+      }
     }
-    state.set(u, 'done');
   };
 
   for (const id of comp) {
@@ -156,6 +184,7 @@ function alignLayersVertically(
   layerOf: ReadonlyMap<string, number>,
   extents: ReadonlyMap<string, ExtentBox>,
   rowGapY: number,
+  isDummy: (id: string) => boolean,
   busOwnerIds?: ReadonlySet<string>,
 ): Map<string, number> {
   const yOf = new Map<string, number>();
@@ -206,7 +235,7 @@ function alignLayersVertically(
             if (ny !== undefined) vals.push(ny);
           }
         }
-        if (isDummyId(id)) {
+        if (isDummy(id)) {
           const otherRefs = forward ? nextAdj.get(id) : prevAdj.get(id);
           if (otherRefs !== undefined) {
             for (const nb of otherRefs) {
@@ -222,7 +251,7 @@ function alignLayersVertically(
             const anchorY = vals.length >= 3 && vals[1]! - vals[0]! > 180 ? vals[1]! : vals[0]!;
             yOf.set(id, anchorY - 28);
           } else {
-            yOf.set(id, isDummyId(id) ? vals.reduce((a, b) => a + b, 0) / vals.length : medianOf(vals));
+            yOf.set(id, isDummy(id) ? vals.reduce((a, b) => a + b, 0) / vals.length : medianOf(vals));
           }
         }
       }
@@ -288,6 +317,11 @@ export function layoutComponentSugiyama(
     return { centers, layerOf: resultLayerOf, routedEdgePoints, backEdgeIds: new Set() };
   }
 
+  const dummyPrefix = uniqueSyntheticPrefix(DUMMY_PREFIX, comp);
+  const leafGridPrefix = uniqueSyntheticPrefix(LEAF_GRID_PREFIX, comp);
+  const isDummy = (id: string): boolean => id.startsWith(dummyPrefix);
+  const isLeafGrid = (id: string): boolean => id.startsWith(leafGridPrefix);
+
   const dag = breakCyclesAndAssignLayers(comp, edges);
   const folded = foldLargeLeafFanouts(
     comp,
@@ -299,8 +333,9 @@ export function layoutComponentSugiyama(
     rowGapY,
     foldableIds,
     busOwnerIds,
+    leafGridPrefix,
   );
-  const sub = subdivideLongEdges(folded.layers, folded.layerOf, folded.forwardEdges, folded.extents);
+  const sub = subdivideLongEdges(folded.layers, folded.layerOf, folded.forwardEdges, folded.extents, dummyPrefix);
   const orderedLayers = minimizeCrossings(sub.layers, sub.stepEdges, sub.layerOf, 16);
 
   const colX = new Array<number>(orderedLayers.length).fill(0);
@@ -337,6 +372,7 @@ export function layoutComponentSugiyama(
     sub.layerOf,
     sub.extentsWithDummies,
     rowGapY,
+    isDummy,
     busOwnerIds,
   );
   const allPositions = new Map<string, Point>();
@@ -349,8 +385,8 @@ export function layoutComponentSugiyama(
       let x = cx;
       // Right-align small source nodes that share a wide column with a giant contour/leaf grid.
       if (
-        !isDummyId(id) &&
-        !isLeafGridId(id) &&
+        !isDummy(id) &&
+        !isLeafGrid(id) &&
         maxR > 200 &&
         ext !== undefined &&
         ext.right < maxR - 120 &&
@@ -402,8 +438,8 @@ export function layoutComponentSugiyama(
     maxY = 20;
   }
 
-  const realLayers = orderedLayers.map((layer) => layer.filter((id) => !isDummyId(id) && !isLeafGridId(id)));
-  const sameRoutes = routeSameLayerEdges(dag.sameLayerEdges, realLayers, resultLayerOf, centers, extents);
+  const realLayers = orderedLayers.map((layer) => layer.filter((id) => !isDummy(id) && !isLeafGrid(id)));
+  const sameRoutes = routeSameLayerEdges(dag.sameLayerEdges, realLayers, resultLayerOf, centers, extents, isDummy);
   for (const [pairId, pts] of sameRoutes) routedEdgePoints.set(pairId, pts);
 
   const backRoutes = routeBackEdges(dag.perimeterBackEdges, centers, extents, { minY, maxY });

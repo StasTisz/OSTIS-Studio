@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { UTF_8, WINDOWS_1251 } from '../src/serialization/text/encoding.ts';
 import {
+  MAX_XML_DEPTH,
   XmlError,
   XmlWriter,
   escapeXml,
+  isValidXmlName,
   parseXml,
   stripInvalidXmlChars,
   xmlAttr,
@@ -110,6 +112,121 @@ test('escapeXml drops characters XML cannot represent', () => {
     'tab and newline are legal, other controls are not',
   );
   assert.equal(escapeXml('a\u0000b', false, UTF_8.canEncode), 'ab');
+  // Lone surrogates are dropped while valid surrogate pairs (e.g. emoji) are preserved
+  assert.equal(stripInvalidXmlChars('a\uD800🚀\uDC00b\uFFFE\uFFFF'), 'a🚀b');
+  const escapedUtf8 = escapeXml('a\uD800🚀\uDC00b', true, UTF_8.canEncode);
+  assert.equal(escapedUtf8, 'a🚀b');
+  assert.equal(xmlAttr(parseXml(`<a x="${escapedUtf8}"/>`).root, 'x'), 'a🚀b');
+  const escapedCp1251 = escapeXml('a\uD800🚀\uDC00b', true, WINDOWS_1251.canEncode);
+  assert.equal(escapedCp1251, 'a&#128640;b');
+  assert.equal(xmlAttr(parseXml(`<a x="${escapedCp1251}"/>`).root, 'x'), 'a🚀b');
+});
+
+test('rejects forbidden XML 1.0 raw characters and numeric references while allowing valid surrogate pairs', () => {
+  const validPair = parseXml('<a emoji="🚀">🚀<![CDATA[🚀]]></a>');
+  assert.equal(xmlAttr(validPair.root, 'emoji'), '🚀');
+  assert.equal(validPair.root.text, '🚀🚀');
+
+  const forbiddenRaw = ['\x00', '\x01', '\x08', '\x0B', '\x0C', '\x0E', '\x1F', '\uFFFE', '\uFFFF', '\uD800', '\uDC00'];
+  for (const ch of forbiddenRaw) {
+    for (const xml of [
+      `<a>${ch}</a>`,
+      `<a x="${ch}"/>`,
+      `<a><![CDATA[${ch}]]></a>`,
+      `<!-- ${ch} --><a/>`,
+      `<?pi x="${ch}"?><a/>`,
+    ]) {
+      assert.throws(
+        () => parseXml(xml),
+        (error: unknown) => error instanceof XmlError && /invalid XML 1\.0 character/.test(error.message),
+      );
+    }
+  }
+
+  for (const ref of ['&#1;', '&#8;', '&#x0B;', '&#x0C;', '&#x0E;', '&#x1F;', '&#xFFFE;', '&#xFFFF;']) {
+    assert.throws(
+      () => parseXml(`<a>${ref}</a>`),
+      (error: unknown) => error instanceof XmlError && /out of range/.test(error.message),
+      ref,
+    );
+  }
+  assert.throws(
+    () => parseXml('<a>&#X41;</a>'),
+    (error: unknown) => error instanceof XmlError && /malformed character reference/.test(error.message),
+  );
+});
+
+test('enforces XML nesting depth limit with XmlError instead of stack overflow', () => {
+  const atLimit = '<a>'.repeat(MAX_XML_DEPTH) + '</a>'.repeat(MAX_XML_DEPTH);
+  assert.equal(parseXml(atLimit).root.name, 'a');
+
+  for (const depth of [MAX_XML_DEPTH + 1, 10_000]) {
+    const tooDeep = '<a>'.repeat(depth) + '</a>'.repeat(depth);
+    assert.throws(
+      () => parseXml(tooDeep),
+      (error: unknown) =>
+        error instanceof XmlError &&
+        new RegExp(`maximum XML nesting depth \\(${MAX_XML_DEPTH}\\) exceeded`).test(error.message),
+      `depth=${depth}`,
+    );
+  }
+});
+
+test('enforces XML 1.0 strict syntax rules, exact entity error columns, __proto__ attributes, and XmlWriter guards', () => {
+  const strictCases: [string, RegExp][] = [
+    ['<a><!-- a -- b --></a>', /comment cannot contain "--"/],
+    ['<a><!-----></a>', /comment cannot end with "--->"/],
+    ['<a x="1"y="2"/>', /expected whitespace before attribute "y" in <a>/],
+    ['<?xml version="1.0"encoding="UTF-8"?><a/>', /expected whitespace before attribute "encoding" in "<\?xml"/],
+    ['<a>foo]]>bar</a>', /character data cannot contain "\]\]>"/],
+    [' <?xml version="1.0"?><a/>', /XML declaration is only allowed at the very start/],
+    ['<?xml version="1.0"?><?xml version="1.0"?><a/>', /XML declaration is only allowed at the very start/],
+    ['<a><?xml version="1.0"?></a>', /XML declaration is only allowed at the very start/],
+    ['<?XML version="1.0"?><a/>', /XML declaration is only allowed at the very start/],
+  ];
+  for (const [source, expected] of strictCases) {
+    assert.throws(
+      () => parseXml(source),
+      (error: unknown) => error instanceof XmlError && expected.test(error.message),
+      source,
+    );
+  }
+
+  // Exact column inside text and attribute entity decoding
+  assert.throws(
+    () => parseXml('<a>12345&bad;</a>'),
+    (error: unknown) =>
+      error instanceof XmlError &&
+      error.line === 1 &&
+      error.column === 9 &&
+      /unknown entity "&bad;"/.test(error.message),
+  );
+  assert.throws(
+    () => parseXml('<a x="123&bad;"/>'),
+    (error: unknown) =>
+      error instanceof XmlError &&
+      error.line === 1 &&
+      error.column === 10 &&
+      /unknown entity "&bad;"/.test(error.message),
+  );
+
+  // __proto__ attribute is safely preserved in ordered array
+  const protoDoc = parseXml('<a __proto__="safe" constructor="ok"/>');
+  assert.equal(xmlAttr(protoDoc.root, '__proto__'), 'safe');
+  assert.equal(xmlAttr(protoDoc.root, 'constructor'), 'ok');
+
+  // XmlWriter.end() at depth 0 throws XmlError instead of RangeError
+  assert.throws(
+    () => new XmlWriter(UTF_8.canEncode).end('orphan'),
+    (error: unknown) => error instanceof XmlError && /cannot close <orphan>: no open element/.test(error.message),
+  );
+
+  // isValidXmlName checks
+  assert.equal(isValidXmlName('idtf_pos'), true);
+  assert.equal(isValidXmlName('xml:lang'), true);
+  assert.equal(isValidXmlName('bad attr'), false);
+  assert.equal(isValidXmlName('123bad'), false);
+  assert.equal(isValidXmlName(''), false);
 });
 
 test('XmlWriter writes an indented tree with text leaves on one line', () => {

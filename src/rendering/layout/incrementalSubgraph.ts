@@ -18,19 +18,27 @@ import { computeFullScgLayout } from './full.ts';
 import {
   boxAt,
   computeTempSnapshotBounds,
-  emptyMutableBox,
-  expandBox,
-  expandContourPolygon,
-  mergeBox,
   overlapsAny,
   pointsBox,
-  scopeDepth,
+  sanitizeDot,
+  sanitizePoint,
+  sanitizePoints,
   shiftBox,
   snapshotAnchorPointOf,
 } from './incrementalHelpers.ts';
-import { pointInPolygon } from '../geometry.ts';
 import { nodeExtent } from './context.ts';
 import type { Box, LayoutOptions, LayoutSnapshot } from './types.ts';
+
+const FALLBACK_CONTOUR_POINTS: readonly Point[] = [
+  { x: 0, y: 0 },
+  { x: 160, y: 0 },
+  { x: 160, y: 100 },
+  { x: 0, y: 100 },
+];
+const FALLBACK_BUS_POINTS: readonly Point[] = [
+  { x: 0, y: 0 },
+  { x: 0, y: 56 },
+];
 
 /** Shared read/write state passed across incremental layout helpers. */
 export interface IncrementalState {
@@ -173,7 +181,7 @@ export function layoutSubgraphGroup(
         systemIdtf: c.systemIdtf,
         mainIdtfs: { ...c.mainIdtfs },
         parentId: tempParent,
-        points: c.points.map((p) => ({ x: p.x, y: p.y })),
+        points: sanitizePoints(c.points, 3, FALLBACK_CONTOUR_POINTS),
       });
       origToTemp.set(c.id, cloned.id);
       tempToOrig.set(cloned.id, c.id);
@@ -193,7 +201,7 @@ export function layoutSubgraphGroup(
       mainIdtfs: { ...n.mainIdtfs },
       content: { ...n.content },
       parentId: tempParent,
-      pos: { x: n.pos.x, y: n.pos.y },
+      pos: sanitizePoint(n.pos),
     });
     origToTemp.set(n.id, cloned.id);
     tempToOrig.set(cloned.id, n.id);
@@ -207,7 +215,7 @@ export function layoutSubgraphGroup(
     const clonedBus = createBus(tempDoc, {
       ownerId: tempOwner,
       parentId: origToTemp.get(effectiveParent.get(el.id) ?? NO_PARENT) ?? NO_PARENT,
-      points: el.points.map((p) => ({ x: p.x, y: p.y })),
+      points: sanitizePoints(el.points, 2, FALLBACK_BUS_POINTS),
     });
     origToTemp.set(el.id, clonedBus.id);
     tempToOrig.set(clonedBus.id, el.id);
@@ -232,9 +240,9 @@ export function layoutSubgraphGroup(
         beginId: tBeg,
         endId: tEnd,
         parentId: origToTemp.get(effectiveParent.get(el.id) ?? NO_PARENT) ?? NO_PARENT,
-        points: el.points.map((p) => ({ x: p.x, y: p.y })),
-        beginDot: el.beginDot,
-        endDot: el.endDot,
+        points: sanitizePoints(el.points, 0, []),
+        beginDot: sanitizeDot(el.beginDot),
+        endDot: sanitizeDot(el.endDot),
       });
       origToTemp.set(el.id, clonedPair.id);
       tempToOrig.set(clonedPair.id, el.id);
@@ -385,80 +393,63 @@ export function commitSubgraph(state: IncrementalState, layout: SubgraphLayout, 
   return shiftBox(layout.bbox, dx, dy);
 }
 
-/** Expands one pinned contour if any child extends beyond its bounding box or outside a concave polygon. */
-export function expandSinglePinnedContour(
-  state: IncrementalState,
-  contourId: string,
-  contourPadding: number,
-): Box | null {
-  const { doc, snapshot, effectiveParent, resolveLabel, placedContourBoxes } = state;
-  const contour = doc.elements.get(contourId);
-  if (contour?.kind !== 'contour') return null;
-  const curPts = snapshot.contourPoints.get(contourId) ?? contour.points;
-  const curBox = pointsBox(curPts);
-  const req = emptyMutableBox();
-  const childAnchors: Point[] = [];
+const DEFAULT_UNPINNED_BUS_LENGTH = 56;
 
+/** Anchors unpinned buses owned by pinned nodes onto their owner's position and spreads attached `dot === 0` pairs. */
+export function positionUnpinnedBusesOnPinnedOwners(
+  doc: ScgDocument,
+  pinnedIds: ReadonlySet<string>,
+  snapshot: LayoutSnapshot,
+): void {
   for (const el of doc.elements.values()) {
-    if ((effectiveParent.get(el.id) ?? NO_PARENT) !== contourId) continue;
-    if (el.kind === 'node') {
-      const pos = snapshot.nodePositions.get(el.id) ?? el.pos;
-      mergeBox(req, boxAt(pos, nodeExtent(el, resolveLabel)));
-      childAnchors.push(pos);
-    } else if (el.kind === 'contour') {
-      const pts = snapshot.contourPoints.get(el.id) ?? el.points;
-      for (const p of pts) {
-        expandBox(req, p.x, p.y);
-        childAnchors.push(p);
+    if (el.kind !== 'bus' || pinnedIds.has(el.id) || !pinnedIds.has(el.ownerId)) continue;
+    const owner = doc.elements.get(el.ownerId);
+    if (owner?.kind !== 'node') continue;
+    const ownerPos = snapshot.nodePositions.get(owner.id) ?? owner.pos;
+    const allFinite = el.points.length >= 2 && el.points.every((pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    let totalLen = 0;
+    if (allFinite) {
+      for (let i = 1; i < el.points.length; i++) {
+        const prev = el.points[i - 1]!;
+        const curr = el.points[i]!;
+        totalLen += Math.hypot(curr.x - prev.x, curr.y - prev.y);
       }
-    } else if (el.kind === 'pair') {
-      for (const p of snapshot.pairShapes.get(el.id)?.points ?? el.points) expandBox(req, p.x, p.y, 16, 16);
-    } else if (el.kind === 'bus') {
-      for (const p of snapshot.busPoints.get(el.id) ?? el.points) expandBox(req, p.x, p.y, 10, 10);
     }
-  }
-  if (!Number.isFinite(req.minX)) return null;
-
-  const topPad = resolveLabel(contour).length > 0 ? contourPadding + 16 : contourPadding;
-  const unionBox: Box = {
-    minX: Math.min(curBox.minX, req.minX - contourPadding),
-    minY: Math.min(curBox.minY, req.minY - topPad),
-    maxX: Math.max(curBox.maxX, req.maxX + contourPadding),
-    maxY: Math.max(curBox.maxY, req.maxY + contourPadding),
-  };
-  const exceedsBox =
-    unionBox.minX < curBox.minX ||
-    unionBox.minY < curBox.minY ||
-    unionBox.maxX > curBox.maxX ||
-    unionBox.maxY > curBox.maxY;
-  const anyOutsidePolygon = curPts.length < 3 || childAnchors.some((pt) => !pointInPolygon(curPts, pt));
-  if (!exceedsBox && !anyOutsidePolygon) return null;
-
-  const expanded = expandContourPolygon(curPts, curBox, unionBox, childAnchors);
-  snapshot.contourPoints.set(contourId, expanded);
-  const nextBox = pointsBox(expanded);
-  placedContourBoxes.set(contourId, nextBox);
-  return nextBox;
-}
-
-/** Bottom-up auto-expansion of pinned contours that received at least one unpinned descendant. */
-export function expandAffectedPinnedContours(state: IncrementalState, contourPadding: number): void {
-  const { doc, pinnedIds, effectiveParent } = state;
-  const affectedPinnedContours = new Set<string>();
-  for (const el of doc.elements.values()) {
-    if (pinnedIds.has(el.id)) continue;
-    let cur = effectiveParent.get(el.id) ?? NO_PARENT;
-    while (cur !== NO_PARENT) {
-      if (pinnedIds.has(cur)) affectedPinnedContours.add(cur);
-      cur = effectiveParent.get(cur) ?? NO_PARENT;
+    let nextPts: Point[];
+    if (allFinite && totalLen >= 1e-3) {
+      const first = el.points[0]!;
+      const dx = ownerPos.x - first.x;
+      const dy = ownerPos.y - first.y;
+      nextPts = el.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+      nextPts[0] = { x: ownerPos.x, y: ownerPos.y };
+    } else {
+      nextPts = [
+        { x: ownerPos.x, y: ownerPos.y },
+        { x: ownerPos.x, y: ownerPos.y + DEFAULT_UNPINNED_BUS_LENGTH },
+      ];
     }
-  }
-  if (affectedPinnedContours.size === 0) return;
+    snapshot.busPoints.set(el.id, nextPts);
 
-  const ordered = [...affectedPinnedContours].sort(
-    (a, b) => scopeDepth(b, effectiveParent) - scopeDepth(a, effectiveParent),
-  );
-  for (const contourId of ordered) {
-    expandSinglePinnedContour(state, contourId, contourPadding);
+    const attached: { readonly pairId: string; readonly side: 'begin' | 'end' }[] = [];
+    for (const candidate of doc.elements.values()) {
+      if (candidate.kind !== 'pair' || pinnedIds.has(candidate.id)) continue;
+      const shape = snapshot.pairShapes.get(candidate.id);
+      if (shape === undefined) continue;
+      if (candidate.beginId === el.id && shape.beginDot === 0) {
+        attached.push({ pairId: candidate.id, side: 'begin' });
+      }
+      if (candidate.endId === el.id && shape.endDot === 0) {
+        attached.push({ pairId: candidate.id, side: 'end' });
+      }
+    }
+    const segCount = Math.max(1, nextPts.length - 1);
+    for (let i = 0; i < attached.length; i++) {
+      const entry = attached[i]!;
+      const shape = snapshot.pairShapes.get(entry.pairId);
+      if (shape === undefined) continue;
+      const dot = ((i + 1) / (attached.length + 1)) * segCount;
+      if (entry.side === 'begin') shape.beginDot = dot;
+      else shape.endDot = dot;
+    }
   }
 }

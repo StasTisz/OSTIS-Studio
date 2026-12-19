@@ -5,6 +5,7 @@
  */
 
 import { useRef, useState } from 'react';
+import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
@@ -31,6 +32,8 @@ interface InspectorPanelProps {
   readonly onLoadScsExample?: (scsText: string, fileName: string) => void;
   readonly mapStandardKeynodes?: boolean;
   readonly onToggleMapStandardKeynodes?: () => void;
+  readonly saveScsWithLayout?: boolean;
+  readonly onToggleSaveScsWithLayout?: () => void;
   readonly onToast: (msg: string) => void;
 }
 
@@ -47,14 +50,19 @@ export function InspectorPanel({
   onLoadScsExample,
   mapStandardKeynodes = DEFAULT_MAP_STANDARD_KEYNODES,
   onToggleMapStandardKeynodes,
+  saveScsWithLayout,
+  onToggleSaveScsWithLayout,
   onToast,
 }: InspectorPanelProps) {
   const [resizing, setResizing] = useState(false);
   const activeResizePointerRef = useRef<number | null>(null);
 
   const clampPanelWidth = (raw: number): number => {
-    const maxW = Math.max(300, window.innerWidth - 52);
-    return Math.min(maxW, Math.max(260, Math.round(raw)));
+    const viewportW = Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const maxW = Math.min(viewportW, Math.max(220, viewportW - 52));
+    const minW = Math.min(260, maxW);
+    if (!Number.isFinite(raw)) return minW;
+    return Math.min(maxW, Math.max(minW, Math.round(raw)));
   };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -89,12 +97,16 @@ export function InspectorPanel({
   const selectedBadge =
     selected === undefined
       ? ''
-      : ELEMENT_KIND_LABELS[selected.kind === 'node' && selected.content.kind !== 'empty' ? 'link' : selected.kind];
+      : ELEMENT_KIND_LABELS[
+          selected.kind === 'node' && (selected.content.kind !== 'empty' || ScType.from(selected.scType).isLink())
+            ? 'link'
+            : selected.kind
+        ];
 
   return (
     <aside
       className="side-panel"
-      style={width !== undefined ? { width: `${width}px` } : undefined}
+      style={width !== undefined && Number.isFinite(width) ? { width: `${clampPanelWidth(width)}px` } : undefined}
       aria-label="Панель свойств и SCs"
     >
       {onResize !== undefined && (
@@ -108,6 +120,7 @@ export function InspectorPanel({
           onPointerMove={handleResizePointerMove}
           onPointerUp={handleResizePointerEnd}
           onPointerCancel={handleResizePointerEnd}
+          onLostPointerCapture={handleResizePointerEnd}
         />
       )}
       <div className="panel-header">
@@ -174,9 +187,16 @@ export function InspectorPanel({
               </div>
 
               {selected.kind === 'node' && <NodeInspectorBanners controller={controller} node={selected} />}
-              <InspectorIdtfSection key={selected.id} controller={controller} element={selected} />
+              {selected.kind !== 'bus' && (
+                <InspectorIdtfSection key={`idtf-${selected.id}`} controller={controller} element={selected} />
+              )}
               {selected.kind === 'node' && (
-                <NodeInspectorSection controller={controller} node={selected} onToast={onToast} />
+                <NodeInspectorSection
+                  key={`node-${selected.id}`}
+                  controller={controller}
+                  node={selected}
+                  onToast={onToast}
+                />
               )}
               {selected.kind === 'pair' && <PairInspectorSection controller={controller} pair={selected} />}
               {(selected.kind === 'bus' || selected.kind === 'contour') && (
@@ -196,6 +216,8 @@ export function InspectorPanel({
           revision={revision}
           mapStandardKeynodes={mapStandardKeynodes}
           onToggleMapStandardKeynodes={onToggleMapStandardKeynodes}
+          {...(saveScsWithLayout !== undefined ? { includeLayout: saveScsWithLayout } : {})}
+          {...(onToggleSaveScsWithLayout !== undefined ? { onToggleIncludeLayout: onToggleSaveScsWithLayout } : {})}
           onDownloadScs={onDownloadScs}
           onToast={onToast}
         />

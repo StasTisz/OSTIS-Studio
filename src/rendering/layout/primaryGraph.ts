@@ -35,13 +35,11 @@ export function buildPrimaryGraph(
     const to = proxyInScope(ctx, el.endId, scopeId);
     if (from === undefined || to === undefined) continue;
     if (!primarySet.has(from) || !primarySet.has(to)) continue;
-    // Pairs from another scope still belong here when their lowest common ancestor is this scope.
-    if ((ctx.effectiveParent.get(el.id) ?? NO_PARENT) !== scopeId) {
-      const beginAncestors = ancestorChainOf(ctx, resolveBus(ctx, el.beginId));
-      const endAncestors = new Set(ancestorChainOf(ctx, resolveBus(ctx, el.endId)));
-      const lca = beginAncestors.find((a) => endAncestors.has(a)) ?? NO_PARENT;
-      if (lca !== scopeId) continue;
-    }
+    // Every pair belongs strictly to the lowest common ancestor scope of its resolved endpoints (LA-C5).
+    const beginAncestors = ancestorChainOf(ctx, resolveBus(ctx, el.beginId));
+    const endAncestors = new Set(ancestorChainOf(ctx, resolveBus(ctx, el.endId)));
+    const lca = beginAncestors.find((a) => endAncestors.has(a)) ?? NO_PARENT;
+    if (lca !== scopeId) continue;
     primaryEdges.push({ pairId: el.id, from, to });
     if (from !== to) {
       adjUndirected.get(from)?.add(to);

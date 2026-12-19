@@ -99,9 +99,9 @@ test('variable anonymous nodes (_...) fold structural keynodes as Var ScTypes wi
 });
 
 test('anonymous structural folding handles aliases, subject blocks, sets, compatible merges, conflicts, and contours', () => {
-  // Subject position, set item, alias, compatible combination (both orders)
+  // Valid sc-builder forms: target position, set item, alias, compatible combination (both orders)
   const validSrc = `
-    ... (* <- sc_node_role_relation;; *) -> target_a;;
+    target_a <- ... (* <- sc_node_role_relation;; *);;
     owner -> { ... (* <- sc_node;; <- sc_node_class;; *); ... (* <- sc_node_tuple;; <- sc_node;; *) };;
     @sup = ...;;
     @sup <- sc_node_superclass;;
@@ -112,6 +112,13 @@ test('anonymous structural folding handles aliases, subject blocks, sets, compat
   const ok = readScs(validSrc);
   assert.deepEqual(ok.warnings, []);
   assert.deepEqual(validateDocument(ok.document), []);
+
+  // Subject-position `(* ... *)` is parsed for backwards compatibility with an explicit sc-builder warning (M9)
+  const subjectBlock = readScs('... (* <- sc_node_role_relation;; *) -> target_a;;\n');
+  assert.equal(subjectBlock.warnings.length, 1);
+  assert.match(subjectBlock.warnings[0]!, /not supported by sc-builder/);
+  const subjAnon = byKind(subjectBlock.document, 'node').find((n) => n.systemIdtf === '');
+  assert.equal(subjAnon?.scType, ScType.ConstNodeRole.value);
 
   const anonTypes = byKind(ok.document, 'node')
     .filter((n) => n.systemIdtf === '' && n.content.kind === 'empty')
@@ -168,7 +175,6 @@ test('reserved keynodes referenced as semantic entities (not type declarations) 
       => nrel_first_domain: sc_node_class;
       => nrel_using_constants: { sc_node_class; file };;
     section_entities -> rrel_key_sc_element: sc_node; sc_common_edge;;
-    sc_node_tuple -> rrel_1: elem;;
   `;
   const read = readScs(src);
   assert.deepEqual(read.warnings, []);
@@ -177,11 +183,23 @@ test('reserved keynodes referenced as semantic entities (not type declarations) 
   assert.ok(sysIds.has('sc_node_class'), 'sc_node_class as relation target stays a semantic node');
   assert.ok(sysIds.has('sc_node'), 'sc_node in rrel_key_sc_element stays a semantic node');
   assert.ok(sysIds.has('sc_common_edge'), 'sc_common_edge stays a semantic node');
-  assert.ok(sysIds.has('sc_node_tuple'), 'attributed arc from sc_node_tuple is not swallowed as a type declaration');
 
   const exported = writeScs(read.document);
+  assert.deepEqual(exported.warnings, [], 'active reserved keynodes export with 0 warnings');
   assertValidScs(exported.text);
+  assert.match(exported.text, /\bsc_node_class\b/, 'sc_node_class must not be renamed to ..node_N');
+  assert.match(exported.text, /\bsc_node\b/, 'sc_node must not be renamed to ..node_N');
+  assert.match(exported.text, /\bsc_common_edge\b/, 'sc_common_edge must not be renamed to ..node_N');
+  assert.doesNotMatch(exported.text, /sc_node_class\s*<-\s*sc_node\b/, 'no false sc_node_class <- sc_node declaration');
   assert.deepEqual(readScs(exported.text).warnings, []);
+
+  // Attributed arc from a type keynode (`sc_node_tuple -> rrel_1: elem;;`) warns on both read and write for sc-builder compatibility (C12).
+  const attributedTypeArc = readScs('sc_node_tuple -> rrel_1: elem;;\n');
+  assert.equal(attributedTypeArc.warnings.length, 1);
+  assert.match(attributedTypeArc.warnings[0]!, /sc-builder/);
+  assert.ok(byKind(attributedTypeArc.document, 'node').some((n) => n.systemIdtf === 'sc_node_tuple'));
+  const attributedExport = writeScs(attributedTypeArc.document);
+  assert.ok(attributedExport.warnings.some((w) => /attributed "->" arc from type keynode/.test(w)));
 });
 
 test('ostis_metasystem_components_specification.scs folds every nested sc_node_tuple with 0 read/write warnings', () => {

@@ -59,11 +59,16 @@ export interface HumanizedScsPlan {
 export interface HumanizeState {
   readonly resolved: ResolvedScsDocument;
   readonly edgesByPairId: Map<string, VirtualEdge>;
+  readonly incomingByNode: Map<string, Set<VirtualEdge>>;
+  readonly outgoingByNode: Map<string, Set<VirtualEdge>>;
+  readonly edgeInlineDepth: Map<string, number>;
   readonly pinnedNodeIds: Set<string>;
   readonly aliasedEndTargetCounts: Map<string, number>;
   readonly inlinedNodeIds: Set<string>;
   readonly consumedPairIds: Set<string>;
 }
+
+const MAX_INLINE_DEPTH = 16;
 
 const SET_REVERSE_CONNECTOR: Readonly<Record<string, string>> = {
   '=>': '<=',
@@ -72,8 +77,45 @@ const SET_REVERSE_CONNECTOR: Readonly<Record<string, string>> = {
   '_<=>': '_<=>',
 };
 
+function addEdgeToIndex(state: Pick<HumanizeState, 'incomingByNode' | 'outgoingByNode'>, edge: VirtualEdge): void {
+  let outSet = state.outgoingByNode.get(edge.beginId);
+  if (outSet === undefined) {
+    outSet = new Set();
+    state.outgoingByNode.set(edge.beginId, outSet);
+  }
+  outSet.add(edge);
+
+  let inSet = state.incomingByNode.get(edge.endId);
+  if (inSet === undefined) {
+    inSet = new Set();
+    state.incomingByNode.set(edge.endId, inSet);
+  }
+  inSet.add(edge);
+}
+
+function removeEdgeFromIndex(state: Pick<HumanizeState, 'incomingByNode' | 'outgoingByNode'>, edge: VirtualEdge): void {
+  state.outgoingByNode.get(edge.beginId)?.delete(edge);
+  state.incomingByNode.get(edge.endId)?.delete(edge);
+}
+
+function rewireEdge(
+  state: HumanizeState,
+  edge: VirtualEdge,
+  newBeginId: string,
+  newEndId: string,
+  newConnector: string,
+): void {
+  removeEdgeFromIndex(state, edge);
+  edge.beginId = newBeginId;
+  edge.endId = newEndId;
+  edge.connector = newConnector;
+  addEdgeToIndex(state, edge);
+}
+
 function buildInitialState(resolved: ResolvedScsDocument): HumanizeState {
   const edgesByPairId = new Map<string, VirtualEdge>();
+  const incomingByNode = new Map<string, Set<VirtualEdge>>();
+  const outgoingByNode = new Map<string, Set<VirtualEdge>>();
   const pinnedNodeIds = new Set<string>();
   const aliasedEndTargetCounts = new Map<string, number>();
 
@@ -86,19 +128,24 @@ function buildInitialState(resolved: ResolvedScsDocument): HumanizeState {
       pinnedNodeIds.add(pair.endTargetId);
       continue;
     }
-    edgesByPairId.set(pair.element.id, {
+    const edge: VirtualEdge = {
       pairId: pair.element.id,
       scopeId: pair.scopeId,
       beginId: pair.beginTargetId,
       connector: pair.connector,
       attrs: pair.attrs,
       endId: pair.endTargetId,
-    });
+    };
+    edgesByPairId.set(pair.element.id, edge);
+    addEdgeToIndex({ incomingByNode, outgoingByNode }, edge);
   }
 
   return {
     resolved,
     edgesByPairId,
+    incomingByNode,
+    outgoingByNode,
+    edgeInlineDepth: new Map<string, number>(),
     pinnedNodeIds,
     aliasedEndTargetCounts,
     inlinedNodeIds: new Set<string>(),
@@ -114,14 +161,19 @@ function activeIncidentEdges(
   state: HumanizeState,
   nodeId: string,
 ): { incoming: VirtualEdge[]; outgoing: VirtualEdge[] } {
-  const incoming: VirtualEdge[] = [];
-  const outgoing: VirtualEdge[] = [];
-  for (const edge of state.edgesByPairId.values()) {
-    if (state.consumedPairIds.has(edge.pairId)) continue;
-    if (edge.endId === nodeId) incoming.push(edge);
-    if (edge.beginId === nodeId) outgoing.push(edge);
+  return {
+    incoming: [...(state.incomingByNode.get(nodeId) ?? [])],
+    outgoing: [...(state.outgoingByNode.get(nodeId) ?? [])],
+  };
+}
+
+function wouldExceedInlineDepth(state: HumanizeState, consumed: readonly VirtualEdge[]): boolean {
+  let maxChild = 0;
+  for (const edge of consumed) {
+    const d = state.edgeInlineDepth.get(edge.pairId) ?? 0;
+    if (d > maxChild) maxChild = d;
   }
-  return { incoming, outgoing };
+  return maxChild + 1 > MAX_INLINE_DEPTH;
 }
 
 function pinInlineTree(state: HumanizeState, inline: InlineTarget): void {
@@ -152,7 +204,14 @@ function commitInlineTarget(
   inline: InlineTarget,
 ): void {
   state.inlinedNodeIds.add(nodeId);
-  for (const edge of consumed) state.consumedPairIds.add(edge.pairId);
+  let maxChildDepth = 0;
+  for (const edge of consumed) {
+    state.consumedPairIds.add(edge.pairId);
+    removeEdgeFromIndex(state, edge);
+    const d = state.edgeInlineDepth.get(edge.pairId) ?? 0;
+    if (d > maxChildDepth) maxChildDepth = d;
+  }
+  state.edgeInlineDepth.set(host.pairId, maxChildDepth + 1);
   host.inlineTarget = inline;
   pinInlineTree(state, inline);
 }
@@ -162,15 +221,39 @@ function isCycleIfInlined(
   helperId: string,
   initialBeginId: string,
   skipPairId?: string,
+  zeroInCache?: Set<string>,
 ): boolean {
   const visited = new Set<string>([helperId]);
   let cur = initialBeginId;
   for (;;) {
     if (visited.has(cur)) return true;
+    if (zeroInCache !== undefined && zeroInCache.has(cur)) {
+      for (const v of visited) {
+        if (v !== helperId) zeroInCache.add(v);
+      }
+      return false;
+    }
     visited.add(cur);
-    const incoming = activeIncidentEdges(state, cur).incoming.filter((e) => e.pairId !== skipPairId);
-    if (incoming.length !== 1) return false;
-    cur = incoming[0]!.beginId;
+    const inSet = state.incomingByNode.get(cur);
+    let singleEdge: VirtualEdge | undefined;
+    let count = 0;
+    if (inSet !== undefined) {
+      for (const edge of inSet) {
+        if (edge.pairId === skipPairId) continue;
+        singleEdge = edge;
+        if (++count > 1) break;
+      }
+    }
+    if (count === 0) {
+      if (zeroInCache !== undefined) {
+        for (const v of visited) {
+          if (v !== helperId) zeroInCache.add(v);
+        }
+      }
+      return false;
+    }
+    if (count !== 1) return false;
+    cur = singleEdge!.beginId;
   }
 }
 
@@ -250,12 +333,12 @@ function inlineAnonymousSets(state: HumanizeState): void {
     const hostPartnerId = host.endId === node.element.id ? host.beginId : host.endId;
     if (memberEdges.some((m) => m.endId === node.element.id || m.endId === hostPartnerId)) continue;
 
+    if (wouldExceedInlineDepth(state, memberEdges)) continue;
+
     if (host.beginId === node.element.id) {
       const reversedConn = SET_REVERSE_CONNECTOR[host.connector];
       if (reversedConn === undefined) continue;
-      host.beginId = host.endId;
-      host.endId = node.element.id;
-      host.connector = reversedConn;
+      rewireEdge(state, host, host.endId, node.element.id, reversedConn);
     }
 
     commitInlineTarget(state, node.element.id, host, memberEdges, {
@@ -271,6 +354,7 @@ function inlineAnonymousSets(state: HumanizeState): void {
 
 /** Pass 3 — Inline anonymous single-use helper `sc_node`s (`... (* ... *)`). */
 function inlineAnonymousHelpers(state: HumanizeState): void {
+  const zeroInCache = new Set<string>();
   for (const node of state.resolved.nodes.values()) {
     if (
       state.inlinedNodeIds.has(node.element.id) ||
@@ -291,7 +375,8 @@ function inlineAnonymousHelpers(state: HumanizeState): void {
     if (host.inlineTarget !== undefined || host.beginId === node.element.id) continue;
     if (host.scopeId !== node.scopeId || outgoing.some((e) => e.scopeId !== node.scopeId)) continue;
     if (outgoing.some((e) => e.endId === node.element.id)) continue;
-    if (isCycleIfInlined(state, node.element.id, host.beginId)) continue;
+    if (wouldExceedInlineDepth(state, outgoing)) continue;
+    if (isCycleIfInlined(state, node.element.id, host.beginId, undefined, zeroInCache)) continue;
 
     commitInlineTarget(state, node.element.id, host, outgoing, {
       kind: 'helper',
@@ -311,7 +396,9 @@ export function humanizeResolvedScs(resolved: ResolvedScsDocument): HumanizedScs
   foldNamedSubordinateBlocks(state, {
     hasAliasedIncident,
     activeIncidentEdges,
+    wouldExceedInlineDepth,
     isCycleIfInlined,
+    rewireEdge,
     commitInlineTarget,
   });
   return {

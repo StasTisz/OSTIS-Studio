@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { busOfNode, byKind, validateDocument } from '../src/core/document.ts';
 import type { ScgDocument, ScgElement } from '../src/core/model.ts';
+import { projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { ScType } from '../src/core/types.ts';
 import { GWF_EXTRA_PREFIX } from '../src/serialization/gwf/format.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
-import { loadSample, sampleNames } from './helpers/samples.ts';
+import { writeGwf } from '../src/serialization/gwf/write.ts';
+import { decodeXmlBytes } from '../src/serialization/text/encoding.ts';
+import { stripInvalidXmlChars } from '../src/serialization/xml/xml.ts';
+import { loadSample, resolveSamplePath, sampleNames } from './helpers/samples.ts';
+
+const APP_SAMPLES_DIR = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
+const APP_GWF_FILES = [
+  'kr_variant_100.gwf',
+  'infosec_structural_specification.gwf',
+  'infosec_set_theoretic_ontology.gwf',
+] as const;
 
 /** Object counts per sample, taken from the files themselves. */
 const EXPECTED = {
@@ -173,4 +186,58 @@ test('legacy type spellings are normalised onto OSTIS 0.10 ScType bitmasks', () 
   ]) {
     assert.ok(pairTypes.has(scType), `0x${scType.toString(16)}`);
   }
+});
+
+test('all 7 legacy samples preserve semantic projection and connectivity across GWF round-trip', () => {
+  for (const name of sampleNames()) {
+    const doc = read(name);
+    const projection = projectDocumentSemantics(doc);
+    const projectedValues = [...projection.elements.values()];
+    const semNodes = projectedValues.filter((e) => e.kind === 'node');
+    const semPairs = projectedValues.filter((e) => e.kind === 'pair');
+    assert.equal(semNodes.length, byKind(doc, 'node').length, `${name}: semantic node count`);
+    assert.equal(semPairs.length, byKind(doc, 'pair').length, `${name}: semantic pair count`);
+    assert.equal(projection.busOwnerByBusId.size, byKind(doc, 'bus').length, `${name}: bus owner mapping count`);
+
+    // Every semantic pair endpoint resolves to a real semantic element (buses collapsed to owners)
+    for (const pair of semPairs) {
+      assert.ok(
+        pair.beginId !== undefined && projection.elements.has(pair.beginId),
+        `${name}: pair ${pair.id} beginId ${pair.beginId}`,
+      );
+      assert.ok(
+        pair.endId !== undefined && projection.elements.has(pair.endId),
+        `${name}: pair ${pair.id} endId ${pair.endId}`,
+      );
+    }
+
+    // Round-trip through writeGwf/readGwf must preserve identical semantic projection
+    const reread = readGwf(writeGwf(doc)).document;
+    assert.deepEqual(projectDocumentSemantics(reread), projection, `${name}: round-trip semantic projection`);
+  }
+});
+
+test('all 10 real .gwf files in the repository contain zero forbidden XML 1.0 characters and sample helper blocks path traversal', () => {
+  const allSources: [string, Uint8Array][] = [
+    ...sampleNames().map((name): [string, Uint8Array] => [`standards/gwf-samples/${name}`, loadSample(name)]),
+    ...APP_GWF_FILES.map((name): [string, Uint8Array] => [
+      `src/app/samples/${name}`,
+      new Uint8Array(readFileSync(APP_SAMPLES_DIR + name)),
+    ]),
+  ];
+  assert.equal(allSources.length, 10);
+  for (const [label, bytes] of allSources) {
+    const { text } = decodeXmlBytes(bytes);
+    assert.equal(stripInvalidXmlChars(text), text, `${label}: must contain 0 invalid XML 1.0 characters`);
+  }
+
+  // Helper path traversal guard (H5-m4)
+  assert.throws(
+    () => resolveSamplePath('../package.json'),
+    (error: unknown) => error instanceof Error && /escapes samples directory/.test(error.message),
+  );
+  assert.throws(
+    () => resolveSamplePath(''),
+    (error: unknown) => error instanceof Error && /escapes samples directory/.test(error.message),
+  );
 });

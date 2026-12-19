@@ -29,6 +29,7 @@ import {
   replyHandshakeProbe,
   type CapturedWireFrame,
 } from './helpers/mockScSocket.ts';
+import { MockScMemory } from './helpers/mockScMemory.ts';
 
 async function createConnectedProtocol(
   handler: (frame: CapturedWireFrame, socket: MockWebSocket, raw: string) => void,
@@ -247,27 +248,27 @@ test('ScProtocolClient compensates for sc-server content index-shift on partial 
   const { client, transport } = await createConnectedProtocol((frame, ws) => {
     const reqs = frame.payload as Array<{ command: string }>;
     if (reqs[0]!.command === 'get') {
-      // Simulate sc-server omitting index 1 & 3 from responsePayload!
+      // Simulate ref-attributed shifted payload (note: live 0.10.2 non-link/deleted crashes without ref are covered by C7 bisection tests!)
       ws.simulateJsonMessage({
         id: frame.id,
-        status: 1,
+        status: 0,
         event: 0,
         payload: [
           { value: 'first', type: 'string' },
           { value: 42, type: 'int' },
         ],
         errors: [
-          { ref: 1, message: 'Not a link' },
-          { ref: 3, message: 'Deleted' },
+          [1, ['Unreadable content stream']],
+          [3, ['Invalid link payload']],
         ],
       });
     } else {
       ws.simulateJsonMessage({
         id: frame.id,
-        status: 1,
+        status: 0,
         event: 0,
         payload: [1, 1],
-        errors: [{ ref: 1, message: 'Float expected' }],
+        errors: [[1, ['Float expected']]],
       });
     }
   });
@@ -276,9 +277,9 @@ test('ScProtocolClient compensates for sc-server content index-shift on partial 
   const getOutcomes = await client.getLinkContentsSettled([10, 20, 30, 40]);
   assert.deepEqual(getOutcomes, [
     { ok: true, value: { type: 'string', value: 'first' } },
-    { ok: false, error: 'Not a link' },
+    { ok: false, error: 'Unreadable content stream' },
     { ok: true, value: { type: 'int', value: 42 } },
-    { ok: false, error: 'Deleted' },
+    { ok: false, error: 'Invalid link payload' },
   ]);
 
   // Strict get throws RPC_ERROR instead of returning shifted data!
@@ -707,7 +708,7 @@ test('KeynodeCache guards against stale in-flight cache poisoning, NaN maxSize, 
   assert.equal(staleCache.getCached('nrel_main_idtf'), undefined);
   assert.equal(staleCache.size, 0);
 
-  // 2. NaN maxSize falls back safely instead of disabling eviction; maxSize=2 enforces true LRU promotion
+  // 2. NaN maxSize falls back safely to 512 (insert 520 keys to prove eviction actually fires!); maxSize=2 enforces true LRU promotion
   const db = new Map<string, number>([
     ['a', 1],
     ['b', 2],
@@ -715,13 +716,18 @@ test('KeynodeCache guards against stale in-flight cache poisoning, NaN maxSize, 
     ['d', 4],
   ]);
   const nanCache = new KeynodeCache(
-    { queryKeynodes: async (reqs) => reqs.map((r) => db.get(r.idtf) ?? 0) },
+    { queryKeynodes: async (reqs) => reqs.map((_, i) => 10_000 + i) },
     {
       maxSize: Number.NaN,
     },
   );
-  await nanCache.findKeynodes(['a', 'b']);
-  assert.equal(nanCache.size, 2);
+  const keys520 = Array.from({ length: 520 }, (_, i) => `nan_key_${i}`);
+  await nanCache.findKeynodes(keys520);
+  assert.equal(nanCache.size, 512, 'NaN maxSize must fall back to 512 and evict oldest entries');
+  assert.equal(nanCache.getCached('nan_key_0'), undefined);
+  assert.equal(nanCache.getCached('nan_key_7'), undefined);
+  assert.equal(nanCache.getCached('nan_key_8'), 10_008);
+  assert.equal(nanCache.getCached('nan_key_519'), 10_519);
 
   const lruCache = new KeynodeCache(
     { queryKeynodes: async (reqs) => reqs.map((r) => db.get(r.idtf) ?? 0) },
@@ -919,6 +925,808 @@ test('Adversarial hardening: prototype-safe resolveKeynode, sc-node check on key
   const statusFalseNoErrOutcomes = realignShiftedBatchPayload(2, [true, true], [], false, (v) => Boolean(v));
   assert.equal(statusFalseNoErrOutcomes[0]!.ok, false);
   assert.equal(statusFalseNoErrOutcomes[1]!.ok, false);
+
+  await transport.disconnect();
+});
+
+test('Regression C4 & C5: rejects uint32 ScAddr overflow (>= 2^32) and out-of-range int32/float32 numbers before hitting wire', async () => {
+  const { client, socket, transport } = await createConnectedProtocol((frame, ws) => {
+    // Also test incoming response overflow check
+    if (frame.type === 'create_elements') {
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: [2 ** 32 + 5], errors: [] });
+    }
+  });
+
+  // C4: ScAddr >= 2^32 (and 1e25) MUST be rejected before hitting wire
+  for (const badAddr of [2 ** 32, 2 ** 32 + 123, 1e25]) {
+    await assert.rejects(
+      () => client.checkElements([badAddr]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.deleteElements([badAddr]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.getLinkContents([badAddr]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.setLinkContents([{ addr: badAddr, type: 'string', data: 'x' }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () =>
+        client.createElements([
+          {
+            el: 'edge',
+            type: ScType.ConstPermPosArc,
+            src: { type: 'addr', value: badAddr },
+            trg: { type: 'addr', value: 1 },
+          },
+        ]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.createEvents([{ type: SC_EVENT_TYPE.BeforeEraseElement, addr: badAddr }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.searchByTemplate({ kind: 'addr', addr: badAddr }),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+  }
+
+  // C5: int32 overflow and float32 overflow/underflow rejected before hitting wire
+  for (const badInt of [2_147_483_648, -2_147_483_649, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(
+      () => client.setLinkContents([{ addr: 10, type: 'int', data: badInt }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.createElements([{ el: 'link', type: ScType.ConstNodeLink, content: badInt, contentType: 'int' }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.searchLinksByContents([badInt]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+  }
+  for (const badFloat of [3.5e38, -3.5e38, 1e308, 1e-50, -1e-50]) {
+    assert.throws(
+      () => formatJsonFloatLiteral(badFloat),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.setLinkContents([{ addr: 10, type: 'float', data: badFloat }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+    await assert.rejects(
+      () => client.searchLinksByContents([badFloat]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+  }
+  assert.equal(socket.sentFrames.length, 0);
+
+  // Incoming response ScAddr >= 2^32 rejected as PROTOCOL_ERROR
+  await assert.rejects(
+    () => client.createElements([{ el: 'node', type: ScType.ConstNode }]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'PROTOCOL_ERROR',
+  );
+
+  await transport.disconnect();
+});
+
+test('Regression C6: createEvents rolls back on partial failure (0 leaked subscriptions) and createEventsSettled reports per-item outcomes', async () => {
+  const liveAddrs = new Set([100, 300]);
+  const activeSubs = new Map<number, number>();
+  let nextEventId = 0;
+
+  // Simulate exact live sc-server@0.10.2 non-atomic events.create behavior!
+  const { client, transport } = await createConnectedProtocol((frame, ws) => {
+    const payload = frame.payload as { create?: Array<{ type: string; addr: number }>; delete?: number[] };
+    if (payload.create) {
+      const created: number[] = [];
+      for (const spec of payload.create) {
+        if (!liveAddrs.has(spec.addr)) {
+          // Server already leaked prior items in this batch and returns error without IDs!
+          ws.simulateJsonMessage({
+            id: frame.id,
+            status: 0,
+            event: 0,
+            payload: null,
+            errors: 'InvalidParams: sc_agent_context.cpp:174',
+          });
+          return;
+        }
+        const id = nextEventId++;
+        activeSubs.set(id, spec.addr);
+        created.push(id);
+      }
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: created, errors: [] });
+    } else if (payload.delete) {
+      for (const id of payload.delete) activeSubs.delete(id);
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: payload.delete, errors: [] });
+    }
+  });
+
+  // Batch with [valid, deleted] must reject AND leave ZERO leaked server subscriptions!
+  await assert.rejects(
+    () =>
+      client.createEvents([
+        { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 100 },
+        { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 999 },
+      ]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'RPC_ERROR',
+  );
+  assert.equal(activeSubs.size, 0, 'Partial createEvents failure must NOT leak server subscriptions');
+
+  // Settled variant returns per-item outcomes and keeps valid subscriptions cleanly
+  const settled = await client.createEventsSettled([
+    { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 100 },
+    { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 999 },
+    { type: SC_EVENT_TYPE.BeforeEraseElement, addr: 300 },
+  ]);
+  assert.equal(settled[0]!.ok, true);
+  assert.equal(settled[1]!.ok, false);
+  assert.equal(settled[2]!.ok, true);
+  assert.equal(activeSubs.size, 2);
+  if (settled[0]!.ok && settled[2]!.ok) {
+    await client.destroyEvents([settled[0]!.value, settled[2]!.value]);
+  }
+  assert.equal(activeSubs.size, 0);
+
+  await transport.disconnect();
+});
+
+test('Regression C7 & C8: bisection recovery for getLinkContentsSettled, setLinkContentsSettled (with prefix mutation), and checkElements on live 0.10.2 errors', async () => {
+  const links = new Map<number, { type: 'string' | 'int'; value: string | number }>([
+    [10, { type: 'string', value: 'orig10' }],
+    [30, { type: 'int', value: 30 }],
+  ]);
+  const plainNodes = new Set([20]);
+
+  // Simulate exact live sc-server@0.10.2 behavior (no `ref` on non-link/deleted; prefix mutation on set; InvalidParams on deleted check_elements)
+  const { client, transport } = await createConnectedProtocol((frame, ws) => {
+    if (frame.type === 'check_elements') {
+      const addrs = frame.payload as number[];
+      const out: number[] = [];
+      for (const a of addrs) {
+        if (a === 0) out.push(0);
+        else if (links.has(a)) out.push(ScType.ConstNodeLink.value);
+        else if (plainNodes.has(a)) out.push(ScType.ConstNode.value);
+        else {
+          ws.simulateJsonMessage({
+            id: frame.id,
+            status: 0,
+            event: 0,
+            payload: null,
+            errors:
+              'InvalidParams: Specified sc-element sc-address is invalid to get sc-type.\nFile: sc_memory.cpp\nLine:477',
+          });
+          return;
+        }
+      }
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: out, errors: [] });
+      return;
+    }
+
+    const reqs = frame.payload as Array<{ command: string; addr: number; type?: string; data?: string | number }>;
+    if (reqs[0]!.command === 'get') {
+      const out: Array<{ type: string; value: string | number }> = [];
+      for (const r of reqs) {
+        const l = links.get(r.addr);
+        if (l === undefined) {
+          ws.simulateJsonMessage({
+            id: frame.id,
+            status: 0,
+            event: 0,
+            payload: null,
+            errors: 'InvalidParams: sc_memory.cpp:706',
+          });
+          return;
+        }
+        out.push(l);
+      }
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: out, errors: [] });
+      return;
+    }
+
+    if (reqs[0]!.command === 'set') {
+      const out: number[] = [];
+      for (const r of reqs) {
+        const l = links.get(r.addr);
+        if (l === undefined) {
+          ws.simulateJsonMessage({
+            id: frame.id,
+            status: 0,
+            event: 0,
+            payload: null,
+            errors: 'InvalidParams: sc_memory.cpp:666',
+          });
+          return;
+        }
+        // Physically mutates prefix before hitting plainNode!
+        l.value = r.data!;
+        out.push(1);
+      }
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: out, errors: [] });
+    }
+  });
+
+  // C8: checkElements([link, deleted, node, 0]) recovers live types & Unknown for deleted without crashing batch
+  const checked = await client.checkElements([10, 999, 20, 0]);
+  assert.deepEqual(
+    checked.map((t) => t.value),
+    [ScType.ConstNodeLink.value, ScType.Unknown.value, ScType.ConstNode.value, ScType.Unknown.value],
+  );
+
+  // C7 (get): valid links [10, 30] survive plainNode [20] and deleted [999]
+  const getSettled = await client.getLinkContentsSettled([10, 20, 30, 999]);
+  assert.deepEqual(getSettled[0], { ok: true, value: { type: 'string', value: 'orig10' } });
+  assert.equal(getSettled[1]!.ok, false);
+  assert.deepEqual(getSettled[2], { ok: true, value: { type: 'int', value: 30 } });
+  assert.equal(getSettled[3]!.ok, false);
+
+  // C7 (set): mutated prefix [10] AND suffix [30] accurately report ok: true while plainNode [20] reports ok: false
+  const setSettled = await client.setLinkContentsSettled([
+    { addr: 10, type: 'string', data: 'MUTATED' },
+    { addr: 20, type: 'string', data: 'bad' },
+    { addr: 30, type: 'int', data: 77 },
+  ]);
+  assert.deepEqual(setSettled[0], { ok: true, value: true });
+  assert.equal(setSettled[1]!.ok, false);
+  assert.deepEqual(setSettled[2], { ok: true, value: true });
+  assert.equal(links.get(10)!.value, 'MUTATED');
+  assert.equal(links.get(30)!.value, 77);
+
+  await transport.disconnect();
+
+  // C7 guard: corrupted payload with status=true & 0 errors must NOT trigger wasteful multi-RPC bisection
+  let corruptedCalls = 0;
+  const corruptHarness = await createConnectedProtocol((frame, ws) => {
+    corruptedCalls++;
+    ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: 'corrupted', errors: [] });
+  });
+  const corruptOut = await corruptHarness.client.setLinkContentsSettled([
+    { addr: 10, type: 'string', data: 'a' },
+    { addr: 20, type: 'string', data: 'b' },
+    { addr: 30, type: 'string', data: 'c' },
+    { addr: 40, type: 'string', data: 'd' },
+  ]);
+  assert.equal(corruptedCalls, 1, 'Corrupted status=true payload must fail in 1 RPC without bisecting');
+  assert.ok(corruptOut.every((o) => !o.ok));
+  await corruptHarness.transport.disconnect();
+});
+
+test('Regression C9, M6 & O1: KeynodeCache session marker restart detection, no user-node false positive, invalidate race, and thundering herd coalescing', async () => {
+  // C9a: Real restart where built-in KB keynodes keep IDENTICAL addrs [65678, 65538, 65690], while RAM marker vanishes!
+  let markerAlive = true;
+  let nextCreatedAddr = 50000;
+  const builtinDb = new Map<string, number>([
+    ['nrel_main_idtf', 65678],
+    ['nrel_system_identifier', 65538],
+    ['action', 65690],
+    ['temp_user_node', 70001],
+  ]);
+
+  const port = {
+    queryKeynodes: async (reqs: readonly { idtf: string }[]) => reqs.map((r) => builtinDb.get(r.idtf) ?? 0),
+    createElements: async () => [++nextCreatedAddr],
+    checkElements: async (addrs: readonly number[]) =>
+      addrs.map((a) => (a === nextCreatedAddr && markerAlive ? ScType.ConstNode : ScType.Unknown)),
+    deleteElements: async () => {
+      markerAlive = false;
+      return true;
+    },
+  };
+
+  const cache = new KeynodeCache(port);
+  await cache.findKeynodes(['nrel_main_idtf', 'nrel_system_identifier', 'action']);
+  const markerAddr = await cache.establishSessionMarker();
+  assert.ok(markerAddr > 0);
+  assert.equal(await cache.verifyServerIdentity(), true);
+
+  // Simulate docker restart: built-in KB addrs unchanged, RAM marker gone!
+  markerAlive = false;
+  assert.equal(await cache.verifyServerIdentity(), false, 'Must detect restart when RAM session marker vanishes');
+  assert.equal(cache.size, 0);
+
+  // C9a2: Slot reuse after restart (same ScAddr allocated to another element/nonce!) MUST still detect restart!
+  {
+    let slotType = ScType.ConstNodeLink;
+    let slotNonce = '';
+    const deletedMarkers: number[] = [];
+    const noncePort = {
+      queryKeynodes: async (reqs: readonly { idtf: string }[]) => reqs.map((r) => builtinDb.get(r.idtf) ?? 0),
+      createElements: async (items: readonly { readonly el: string; readonly content?: string | number }[]) => {
+        slotNonce = String(items[0]?.content ?? '');
+        return [65900];
+      },
+      checkElements: async () => [slotType],
+      getLinkContents: async () => [{ type: 'string' as const, value: slotNonce }],
+      deleteElements: async (addrs: readonly number[]) => {
+        deletedMarkers.push(...addrs);
+        return true;
+      },
+    };
+    const nonceCache = new KeynodeCache(noncePort);
+    await nonceCache.findKeynodes(['nrel_main_idtf']);
+    await nonceCache.establishSessionMarker();
+    assert.equal(await nonceCache.verifyServerIdentity(), true);
+
+    // Another client reuses exact same ScAddr with a different nonce after docker restart -> MUST return false!
+    slotNonce = 'ostis-session-marker:different-client-after-restart';
+    assert.equal(
+      await nonceCache.verifyServerIdentity(),
+      false,
+      'Must detect restart when marker ScAddr is reused with a different nonce',
+    );
+    assert.equal(nonceCache.size, 0);
+
+    // Non-link element (e.g. ConstPermPosArc) at same addr also triggers restart detection!
+    await nonceCache.establishSessionMarker();
+    slotType = ScType.ConstPermPosArc;
+    assert.equal(await nonceCache.verifyServerIdentity(), false);
+
+    // Transient TRANSPORT_TIMEOUT / TRANSPORT_CLOSED, PROTOCOL_ERROR, and unexpected runtime errors on
+    // getLinkContents MUST propagate and NOT clear cache or marker; only RPC_ERROR (deleted/non-link marker)
+    // MUST return false and clear cache.
+    {
+      let linkReadMode: 'ok' | 'timeout' | 'closed' | 'protocol_error' | 'runtime_error' | 'rpc_error' = 'ok';
+      let persistedNonce = '';
+      const transientPort = {
+        queryKeynodes: async (reqs: readonly { idtf: string }[]) => reqs.map((r) => builtinDb.get(r.idtf) ?? 0),
+        createElements: async (items: readonly { readonly el: string; readonly content?: string | number }[]) => {
+          persistedNonce = String(items[0]?.content ?? '');
+          return [65901];
+        },
+        checkElements: async () => [ScType.ConstNodeLink],
+        getLinkContents: async () => {
+          if (linkReadMode === 'timeout') {
+            throw new ScServerError('TRANSPORT_TIMEOUT', 'Simulated getLinkContents timeout', { action: 'content' });
+          }
+          if (linkReadMode === 'closed') {
+            throw new ScServerError('TRANSPORT_CLOSED', 'Simulated getLinkContents disconnect', { action: 'content' });
+          }
+          if (linkReadMode === 'protocol_error') {
+            throw new ScServerError('PROTOCOL_ERROR', 'Simulated malformed content[get] payload', {
+              action: 'content',
+            });
+          }
+          if (linkReadMode === 'runtime_error') {
+            throw new TypeError('Simulated unexpected port failure');
+          }
+          if (linkReadMode === 'rpc_error') {
+            throw new ScServerError('RPC_ERROR', 'Simulated marker deleted between check and get', {
+              action: 'content',
+            });
+          }
+          return [{ type: 'string' as const, value: persistedNonce }];
+        },
+        deleteElements: async () => true,
+      };
+      const transientCache = new KeynodeCache(transientPort);
+      await transientCache.findKeynodes(['nrel_main_idtf', 'action']);
+      await transientCache.establishSessionMarker();
+      assert.equal(transientCache.size, 2);
+
+      linkReadMode = 'timeout';
+      await assert.rejects(
+        () => transientCache.verifyServerIdentity(),
+        (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_TIMEOUT',
+      );
+      assert.equal(transientCache.size, 2, 'TRANSPORT_TIMEOUT must NOT clear keynode cache');
+      assert.equal(transientCache.getCached('nrel_main_idtf'), 65678);
+
+      linkReadMode = 'closed';
+      await assert.rejects(
+        () => transientCache.verifyServerIdentity(),
+        (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_CLOSED',
+      );
+      assert.equal(transientCache.size, 2, 'TRANSPORT_CLOSED must NOT clear keynode cache');
+      assert.equal(transientCache.getCached('action'), 65690);
+
+      linkReadMode = 'protocol_error';
+      await assert.rejects(
+        () => transientCache.verifyServerIdentity(),
+        (e: unknown) => e instanceof ScServerError && e.code === 'PROTOCOL_ERROR',
+      );
+      assert.equal(transientCache.size, 2, 'PROTOCOL_ERROR must NOT clear keynode cache');
+
+      linkReadMode = 'runtime_error';
+      await assert.rejects(() => transientCache.verifyServerIdentity(), TypeError);
+      assert.equal(transientCache.size, 2, 'Unexpected runtime error must NOT clear keynode cache');
+
+      // Recovery proves sessionMarker itself remained intact after transient/non-RPC errors
+      linkReadMode = 'ok';
+      assert.equal(await transientCache.verifyServerIdentity(), true);
+      assert.equal(transientCache.size, 2);
+
+      // RPC_ERROR on marker link read means marker vanished/became non-link -> clear cache and return false
+      linkReadMode = 'rpc_error';
+      assert.equal(await transientCache.verifyServerIdentity(), false);
+      assert.equal(transientCache.size, 0);
+    }
+
+    // Replacing the session marker while verifyServerIdentity() is in flight must NOT wipe the cache or new marker!
+    {
+      let nextAddr = 66000;
+      const liveMarkers = new Map<number, string>();
+      let releaseFirstGet!: () => void;
+      let blockFirstGet = true;
+      const racePort = {
+        queryKeynodes: async (reqs: readonly { idtf: string }[]) => reqs.map((r) => builtinDb.get(r.idtf) ?? 0),
+        createElements: async (items: readonly { readonly el: string; readonly content?: string | number }[]) => {
+          const addr = ++nextAddr;
+          liveMarkers.set(addr, String(items[0]?.content ?? ''));
+          return [addr];
+        },
+        checkElements: async (addrs: readonly number[]) =>
+          addrs.map((a) => (liveMarkers.has(a) ? ScType.ConstNodeLink : ScType.Unknown)),
+        getLinkContents: async (addrs: readonly number[]) => {
+          if (blockFirstGet) {
+            blockFirstGet = false;
+            await new Promise<void>((r) => (releaseFirstGet = r));
+          }
+          const value = liveMarkers.get(addrs[0]!);
+          if (value === undefined) {
+            throw new ScServerError('RPC_ERROR', 'Marker deleted by replacement', { action: 'content' });
+          }
+          return [{ type: 'string' as const, value }];
+        },
+        deleteElements: async (addrs: readonly number[]) => {
+          for (const a of addrs) liveMarkers.delete(a);
+          return true;
+        },
+      };
+      const raceCache = new KeynodeCache(racePort);
+      await raceCache.findKeynodes(['nrel_main_idtf', 'action']);
+      const marker1 = await raceCache.establishSessionMarker();
+      const verifyPromise = raceCache.verifyServerIdentity();
+      // Replace marker1 with marker2 while verifyPromise is paused inside getLinkContents(marker1)
+      const marker2 = await raceCache.establishSessionMarker();
+      assert.notEqual(marker2, marker1);
+      assert.equal(liveMarkers.has(marker1), false);
+      releaseFirstGet();
+      assert.equal(await verifyPromise, true);
+      assert.equal(raceCache.size, 2, 'Stale marker check must NOT clear cache after marker replacement');
+      // Subsequent verification still checks marker2 (and detects if marker2 is deleted!)
+      assert.equal(await raceCache.verifyServerIdentity(), true);
+      liveMarkers.delete(marker2);
+      assert.equal(await raceCache.verifyServerIdentity(), false);
+      assert.equal(raceCache.size, 0);
+    }
+
+    // In-flight establishSessionMarker() racing with clear() must NOT install stale marker and must clean it up!
+    let finishCreate!: (addrs: number[]) => void;
+    const raceDeleted: number[] = [];
+    const markerRaceCache = new KeynodeCache({
+      queryKeynodes: async () => [65678],
+      createElements: () => new Promise<number[]>((r) => (finishCreate = r)),
+      checkElements: async () => [ScType.Unknown],
+      deleteElements: async (addrs) => {
+        raceDeleted.push(...addrs);
+        return true;
+      },
+    });
+    const pMarker = markerRaceCache.establishSessionMarker();
+    markerRaceCache.clear();
+    finishCreate([88888]);
+    await pMarker;
+    assert.deepEqual(raceDeleted, [88888]);
+    assert.equal(await markerRaceCache.verifyServerIdentity(), true);
+  }
+
+  // C9b: Cache containing ONLY user nodes must NOT false-positive when a user node is deleted without restart!
+  const userOnlyCache = new KeynodeCache(port);
+  await userOnlyCache.findKeynodes(['temp_user_node']);
+  builtinDb.delete('temp_user_node');
+  assert.equal(
+    await userOnlyCache.verifyServerIdentity(),
+    true,
+    'Deleting a non-anchor user node must NOT trigger false server restart',
+  );
+  assert.equal(userOnlyCache.size, 1);
+
+  // M6: invalidate(idtf) during in-flight findKeynode must NOT poison cache with stale ScAddr
+  let resolveInFlight!: (addrs: number[]) => void;
+  const raceCache = new KeynodeCache({
+    queryKeynodes: () =>
+      new Promise<number[]>((resolve) => {
+        resolveInFlight = resolve;
+      }),
+  });
+  const pendingFind = raceCache.findKeynode('x_node');
+  raceCache.invalidate('x_node');
+  resolveInFlight([444]);
+  assert.equal(await pendingFind, 444);
+  assert.equal(raceCache.getCached('x_node'), undefined, 'Invalidated in-flight lookup must not poison cache');
+
+  // O1: Thundering herd — 100 concurrent findKeynode calls send ONLY 1 RPC!
+  let rpcCalls = 0;
+  let releaseHerd!: (addrs: number[]) => void;
+  const herdCache = new KeynodeCache({
+    queryKeynodes: (reqs) => {
+      rpcCalls++;
+      return new Promise<number[]>((resolve) => {
+        releaseHerd = () => resolve(reqs.map((_, i) => 900 + i));
+      });
+    },
+  });
+  const herdPromises = Array.from({ length: 100 }, () => herdCache.findKeynode('nrel_main_idtf'));
+  assert.equal(rpcCalls, 1, '100 concurrent findKeynode calls must coalesce into 1 RPC');
+  releaseHerd([900]);
+  const herdResults = await Promise.all(herdPromises);
+  assert.ok(herdResults.every((a) => a === 900));
+
+  // Pre-validation failure in findKeynodes(['cold_key', '']) must NOT orphan 'cold_key' in inFlightFinds!
+  let coldCalls = 0;
+  const cleanCache = new KeynodeCache({
+    queryKeynodes: async (reqs) => {
+      coldCalls++;
+      return reqs.map(() => 1234);
+    },
+  });
+  await assert.rejects(
+    () => cleanCache.findKeynodes(['cold_key', '']),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  assert.equal(coldCalls, 0);
+  assert.equal(await cleanCache.findKeynode('cold_key'), 1234);
+  assert.equal(coldCalls, 1);
+
+  // O1 + resolveKeynodes: resolving a keynode must clear any stale in-flight find even after LRU eviction
+  let resolveSlowFind!: (addrs: number[]) => void;
+  let findCallCount = 0;
+  const resolveVsFindCache = new KeynodeCache(
+    {
+      queryKeynodes: (reqs) => {
+        if (reqs[0]!.command === 'find') {
+          findCallCount++;
+          if (findCallCount === 1) {
+            return new Promise<number[]>((r) => (resolveSlowFind = r));
+          }
+          return Promise.resolve([500]);
+        }
+        return Promise.resolve(reqs.map((r) => (r.idtf === 'x' ? 500 : 600)));
+      },
+    },
+    { maxSize: 1 },
+  );
+  const pSlowFind = resolveVsFindCache.findKeynode('x');
+  await resolveVsFindCache.resolveKeynode('x', ScType.ConstNode);
+  await resolveVsFindCache.resolveKeynode('y', ScType.ConstNode); // evicts 'x' from maxSize=1 LRU
+  const pFreshFind = resolveVsFindCache.findKeynode('x');
+  resolveSlowFind([0]);
+  assert.equal(await pSlowFind, null);
+  assert.equal(await pFreshFind, 500);
+});
+
+test('Regression C11, M8 & M13: rejects SC_TYPE_CONST / Unknown in templates, invalid keynode idtfs, and empty substrings', async () => {
+  const { client, socket, transport } = await createConnectedProtocol((frame, ws) => {
+    if (frame.type === 'keynodes') {
+      const reqs = frame.payload as Array<{ idtf: string }>;
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: reqs.map(() => 1001), errors: [] });
+    }
+  });
+
+  // C11: SC_TYPE_CONST forbidden in search_template and generate_template; ScType.Unknown forbidden in generate_template
+  await assert.rejects(
+    () =>
+      client.searchByTemplate({
+        kind: 'triples',
+        triples: [
+          [
+            { type: 'addr', value: 10 },
+            { type: 'type', value: ScType.ConstPermPosArc },
+            { type: 'type', value: ScType.Unknown },
+          ],
+        ],
+      }),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  await assert.rejects(
+    () =>
+      client.generateByTemplate({
+        kind: 'triples',
+        triples: [
+          [
+            { type: 'addr', value: 10 },
+            { type: 'type', value: ScType.VarPermPosArc },
+            { type: 'type', value: ScType.Unknown },
+          ],
+        ],
+      }),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+
+  // M8: queryKeynodes rejects empty / whitespace / Cyrillic before hitting wire
+  for (const bad of ['', '   ', 'привет_мир']) {
+    await assert.rejects(
+      () => client.queryKeynodes([{ command: 'find', idtf: bad }]),
+      (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+    );
+  }
+
+  // M13: empty substring queries rejected before hitting wire
+  await assert.rejects(
+    () => client.searchLinksByContentSubstrings(['']),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  await assert.rejects(
+    () => client.searchLinkContentsByContentSubstrings(['ok', '']),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  assert.equal(socket.sentFrames.length, 0);
+
+  // M8 in KeynodeCache.findKeynodes: invalid non-empty idtfs return 0 without failing valid keys in the same batch!
+  const cache = new KeynodeCache(client);
+  const mixed = await cache.findKeynodes(['nrel_main_idtf', 'привет_мир', '   ']);
+  assert.equal(mixed.get('nrel_main_idtf'), 1001);
+  assert.equal(mixed.get('привет_мир'), 0);
+  assert.equal(mixed.get('   '), 0);
+  assert.equal(socket.sentFrames.length, 1);
+
+  await transport.disconnect();
+});
+
+test('Non-empty unit coverage for createElementsByScs, deleteElements, searchLinksByContents, substring searches, and MockScMemory raw wire parity (M18)', async () => {
+  const { client, socket, transport } = await createConnectedProtocol((frame, ws) => {
+    if (frame.type === 'create_elements_by_scs') {
+      const items = frame.payload as Array<{ scs: string; output_structure: number }>;
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: items.map(() => 1), errors: [] });
+    } else if (frame.type === 'delete_elements') {
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: [1], errors: [] });
+    } else if (frame.type === 'content') {
+      const items = frame.payload as Array<{ command: string; data: unknown }>;
+      if (items[0]!.command === 'find') {
+        ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: [[101, 102], [201]], errors: [] });
+      } else if (items[0]!.command === 'find_links_by_substr') {
+        ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: [[301], [302, 303]], errors: [] });
+      } else if (items[0]!.command === 'find_strings_by_substr') {
+        ws.simulateJsonMessage({
+          id: frame.id,
+          status: 1,
+          event: 0,
+          payload: [['OSTIS-система'], ['База знаний']],
+          errors: [],
+        });
+      }
+    }
+  });
+
+  // 1. createElementsByScs (plain string + explicit outputStructure)
+  const scsFlags = await client.createElementsByScs(['a -> b;;', { scs: 'b -> c;;', outputStructure: 500 }]);
+  assert.deepEqual(scsFlags, [true, true]);
+  assert.deepEqual(socket.sentFrames[0]!.payload, [
+    { scs: 'a -> b;;', output_structure: 0 },
+    { scs: 'b -> c;;', output_structure: 500 },
+  ]);
+
+  // 2. deleteElements (non-empty)
+  assert.equal(await client.deleteElements([10, 20, 30]), true);
+  assert.deepEqual(socket.sentFrames[1]!.payload, [10, 20, 30]);
+
+  // 3. searchLinksByContents (non-empty string + valid int32 + valid scientific float32 like 1e30)
+  assert.deepEqual(await client.searchLinksByContents(['OSTIS', 42]), [[101, 102], [201]]);
+  assert.deepEqual(await client.searchLinksByContents(['OSTIS', 1e30]), [[101, 102], [201]]);
+
+  // 4. searchLinksByContentSubstrings (non-empty)
+  assert.deepEqual(await client.searchLinksByContentSubstrings(['OSTIS', 'БЗ']), [[301], [302, 303]]);
+
+  // 5. searchLinkContentsByContentSubstrings (non-empty)
+  assert.deepEqual(await client.searchLinkContentsByContentSubstrings(['OSTIS', 'знаний']), [
+    ['OSTIS-система'],
+    ['База знаний'],
+  ]);
+
+  await transport.disconnect();
+
+  // 6. M18: MockScMemory raw wire simulator reproduces live 0.10.2 C7/C8/M8 quirks and ScProtocolClient recovers cleanly!
+  const mem = new MockScMemory();
+  const link1 = mem.seedLink(ScType.ConstNodeLink, 'hello', 'string');
+  const plainNode = mem.seedNode(ScType.ConstNode);
+  const link2 = mem.seedLink(ScType.ConstNodeLink, 7, 'int');
+
+  // Direct MockScMemory rejects invalid Cyrillic keynode & empty substring (M8, M13, M18)
+  await assert.rejects(
+    () => mem.queryKeynodes([{ command: 'find', idtf: 'привет_мир' }]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+  await assert.rejects(
+    () => mem.searchLinksByContentSubstrings(['']),
+    (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+  );
+
+  // ScProtocolClient over MockScMemory.handleWireFrame recovers from raw InvalidParams & unattributed content crashes!
+  const rawHarness = await createConnectedProtocol((frame, ws) => {
+    mem.handleWireFrame(frame, ws);
+  });
+  const checked = await rawHarness.client.checkElements([link1, 999999, plainNode]);
+  assert.deepEqual(
+    checked.map((t) => t.value),
+    [ScType.ConstNodeLink.value, ScType.Unknown.value, ScType.ConstNode.value],
+  );
+  const got = await rawHarness.client.getLinkContentsSettled([link1, plainNode, link2]);
+  assert.deepEqual(got[0], { ok: true, value: { type: 'string', value: 'hello' } });
+  assert.equal(got[1]!.ok, false);
+  assert.deepEqual(got[2], { ok: true, value: { type: 'int', value: 7 } });
+  const set = await rawHarness.client.setLinkContentsSettled([
+    { addr: link1, type: 'string', data: 'updated' },
+    { addr: plainNode, type: 'string', data: 'nope' },
+    { addr: link2, type: 'int', data: 9 },
+  ]);
+  assert.deepEqual(set[0], { ok: true, value: true });
+  assert.equal(set[1]!.ok, false);
+  assert.deepEqual(set[2], { ok: true, value: true });
+
+  // M18: MockScMemory.handleWireFrame also simulates non-atomic events.create and C6 rollback leaves 0 activeEvents
+  await assert.rejects(
+    () =>
+      rawHarness.client.createEvents([
+        { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: plainNode },
+        { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 999999 },
+      ]),
+    (e: unknown) => e instanceof ScServerError && e.code === 'RPC_ERROR',
+  );
+  assert.equal(mem.activeEvents.size, 0);
+  await rawHarness.transport.disconnect();
+});
+
+test('Regression M11: searchByTemplate rejects non-empty params for triples/scs templates while allowing addr/idtf and generateByTemplate', async () => {
+  const { client, socket, transport } = await createConnectedProtocol((frame, ws) => {
+    if (frame.type === 'search_template') {
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: { aliases: {}, addrs: [] }, errors: [] });
+    } else if (frame.type === 'generate_template') {
+      ws.simulateJsonMessage({ id: frame.id, status: 1, event: 0, payload: { aliases: {}, addrs: [] }, errors: [] });
+    }
+  });
+
+  await assert.rejects(
+    () => client.searchByTemplate({ kind: 'scs', scs: 'a -> _b;;' }, { _b: 10 }),
+    (e: unknown) =>
+      e instanceof ScServerError && e.code === 'VALIDATION_ERROR' && /does not support params/.test(e.message),
+  );
+  await assert.rejects(
+    () =>
+      client.searchByTemplate(
+        {
+          kind: 'triples',
+          triples: [
+            [
+              { type: 'addr', value: 10 },
+              { type: 'type', value: ScType.VarPermPosArc },
+              { type: 'type', value: ScType.VarNode, alias: '_b' },
+            ],
+          ],
+        },
+        { _b: 10 },
+      ),
+    (e: unknown) =>
+      e instanceof ScServerError && e.code === 'VALIDATION_ERROR' && /does not support params/.test(e.message),
+  );
+  assert.equal(socket.sentFrames.length, 0, 'Rejected search_template calls must send 0 RPC frames');
+
+  // Allowed combinations: empty params on scs/triples, params on addr/idtf, and params on generateByTemplate
+  await client.searchByTemplate({ kind: 'scs', scs: 'a -> _b;;' }, {});
+  await client.searchByTemplate({ kind: 'addr', addr: 55 }, { _b: 10 });
+  await client.searchByTemplate({ kind: 'idtf', idtf: 'tpl_1' }, { _b: 'node_1' });
+  await client.generateByTemplate({ kind: 'scs', scs: 'a -> _b;;' }, { _b: 10 });
+  await client.generateByTemplate(
+    {
+      kind: 'triples',
+      triples: [
+        [
+          { type: 'addr', value: 10 },
+          { type: 'type', value: ScType.VarPermPosArc },
+          { type: 'type', value: ScType.VarNode, alias: '_b' },
+        ],
+      ],
+    },
+    { _b: 10 },
+  );
+  assert.equal(socket.sentFrames.length, 5);
 
   await transport.disconnect();
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { Point } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 import type { PointerSample } from '../input/types.ts';
+import type { Canvas2DContext } from '../rendering/canvas.ts';
 import type { InputPointerKind } from '../rendering/hitTest.ts';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { renderScene, type GridStyle } from '../rendering/renderer.ts';
@@ -12,6 +13,19 @@ interface ScgCanvasProps {
   readonly theme: RenderTheme;
   readonly gridStyle: GridStyle;
   readonly hiddenIds?: ReadonlySet<string>;
+}
+
+function clampDpr(raw: number): number {
+  return Number.isFinite(raw) && raw > 0 ? Math.min(4, Math.max(0.5, raw)) : 1;
+}
+
+function normalizeWheelDeltaY(event: WheelEvent, rectHeight: number): number {
+  if (event.deltaMode === 1) return event.deltaY * 16;
+  if (event.deltaMode === 2) {
+    const pageHeight = Number.isFinite(rectHeight) && rectHeight > 100 ? rectHeight : 100;
+    return event.deltaY * pageHeight;
+  }
+  return event.deltaY;
 }
 
 function normalizePointerKind(pointerType: string): InputPointerKind {
@@ -57,6 +71,7 @@ function toPointerSample(
 /** Interactive HiDPI HTML5 Canvas 2D surface bound to `EditorController` via Pointer Events API. */
 export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
   const sizeRef = useRef<{ width: number; height: number; dpr: number }>({ width: 0, height: 0, dpr: 1 });
   const rafRef = useRef<number | null>(null);
   const renderOptionsRef = useRef<{
@@ -71,6 +86,8 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
     if (canvas === null) return;
 
     const imageCache = createCanvasImageCache(() => scheduleDrawRef.current?.());
+    let cachedRawCtx: CanvasRenderingContext2D | null = null;
+    let cachedCtx: Canvas2DContext | null = null;
 
     const drawFrame = (): void => {
       rafRef.current = null;
@@ -78,11 +95,14 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
       if (width <= 0 || height <= 0) return;
       const rawCtx = canvas.getContext('2d');
       if (rawCtx === null) return;
-      const ctx = wrapCanvas2DContext(rawCtx, imageCache);
+      if (cachedRawCtx !== rawCtx || cachedCtx === null) {
+        cachedRawCtx = rawCtx;
+        cachedCtx = wrapCanvas2DContext(rawCtx, imageCache);
+      }
       const overlay = controller.getOverlay();
       const { theme: currentTheme, gridStyle: currentGrid, hiddenIds: currentHiddenIds } = renderOptionsRef.current;
       renderScene(
-        ctx,
+        cachedCtx,
         controller.getDocument(),
         controller.getGeometry(),
         controller.getViewport(),
@@ -104,16 +124,41 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
     };
     scheduleDrawRef.current = scheduleDraw;
 
+    let dprMediaQuery: MediaQueryList | null = null;
+    const onDprChange = (): void => {
+      attachDprListener();
+      updateSize();
+    };
+    const detachDprListener = (): void => {
+      if (dprMediaQuery === null) return;
+      if (typeof dprMediaQuery.removeEventListener === 'function') {
+        dprMediaQuery.removeEventListener('change', onDprChange);
+      }
+      dprMediaQuery = null;
+    };
+    const attachDprListener = (): void => {
+      detachDprListener();
+      if (typeof window.matchMedia !== 'function') return;
+      const currentDpr = clampDpr(window.devicePixelRatio);
+      dprMediaQuery = window.matchMedia(`(resolution: ${currentDpr}dppx)`);
+      if (typeof dprMediaQuery.addEventListener === 'function') {
+        dprMediaQuery.addEventListener('change', onDprChange);
+      }
+    };
+
     const updateSize = (): void => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 1 || rect.height < 1) {
+        return;
+      }
+      const dpr = clampDpr(window.devicePixelRatio);
       const width = Math.max(1, Math.floor(rect.width));
       const height = Math.max(1, Math.floor(rect.height));
-      const pixelWidth = Math.round(width * dpr);
-      const pixelHeight = Math.round(height * dpr);
+      const pixelWidth = Math.max(1, Math.round(width * dpr));
+      const pixelHeight = Math.max(1, Math.round(height * dpr));
       const prevSize = sizeRef.current;
       const logicalChanged = prevSize.width !== width || prevSize.height !== height;
-      const backingChanged = canvas.width !== pixelWidth || canvas.height !== pixelHeight;
+      const backingChanged = canvas.width !== pixelWidth || canvas.height !== pixelHeight || prevSize.dpr !== dpr;
       sizeRef.current = { width, height, dpr };
 
       if (logicalChanged) {
@@ -134,6 +179,7 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
     };
 
     updateSize();
+    attachDprListener();
     const observer = new ResizeObserver(updateSize);
     observer.observe(canvas);
     const unsubscribe = controller.subscribe(scheduleDraw);
@@ -144,21 +190,40 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
       controller.onWheel({
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
-        deltaY: event.deltaY,
+        deltaY: normalizeWheelDeltaY(event, rect.height),
         ctrlKey: event.ctrlKey,
       });
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
 
+    const onWindowBlur = (): void => {
+      activePointersRef.current.clear();
+      controller.resetInput();
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        activePointersRef.current.clear();
+        controller.resetInput();
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
       scheduleDrawRef.current = null;
+      detachDprListener();
       observer.disconnect();
       unsubscribe();
       canvas.removeEventListener('wheel', onWheel);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      imageCache.dispose();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [controller]);
 
@@ -170,6 +235,7 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
+    activePointersRef.current.add(event.pointerId);
     try {
       canvas.setPointerCapture(event.pointerId);
     } catch {
@@ -189,6 +255,7 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
+    activePointersRef.current.delete(event.pointerId);
     const rect = canvas.getBoundingClientRect();
     controller.onPointerUp(toPointerSample(event, rect, false));
   };
@@ -196,18 +263,27 @@ export function ScgCanvas({ controller, theme, gridStyle, hiddenIds }: ScgCanvas
   const handlePointerCancel = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
+    activePointersRef.current.delete(event.pointerId);
     const rect = canvas.getBoundingClientRect();
     controller.onPointerCancel(toPointerSample(event, rect, false));
+  };
+
+  const handleLostPointerCapture = (event: React.PointerEvent<HTMLCanvasElement>): void => {
+    if (!activePointersRef.current.has(event.pointerId)) return;
+    activePointersRef.current.clear();
+    controller.resetInput();
   };
 
   return (
     <canvas
       ref={canvasRef}
       className="scg-canvas"
+      aria-label="Холст SCg-графа"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handleLostPointerCapture}
       onContextMenu={(e) => e.preventDefault()}
     />
   );

@@ -46,6 +46,9 @@ jobs:
       - name: Run unit & golden tests
         run: npm test
 
+      - name: Verify test matrix
+        run: node scripts/check-test-matrix.mjs
+
       - name: Build production bundle
         run: npm run build
 

@@ -156,6 +156,16 @@ export const SCS_DEPRECATED_KEYNODES: Readonly<Record<string, string>> = {
   sc_node_norole_relation: 'sc_node_non_role_relation',
 };
 
+/** True when `name` is a deprecated 0.6 level-1 prefix keynode. */
+export function isDeprecatedReservedKeynode(name: string): boolean {
+  return Object.hasOwn(SCS_DEPRECATED_KEYNODES, name);
+}
+
+/** True when `name` is an active (non-deprecated) OSTIS 0.10 keynode from `idtf_lvl1_preffix`. */
+export function isActiveReservedKeynode(name: string): boolean {
+  return SCS_RESERVED_KEYNODES.has(name) && !Object.hasOwn(SCS_DEPRECATED_KEYNODES, name);
+}
+
 /* --------------------------------------------------- lexical rules */
 
 /**
@@ -196,6 +206,17 @@ export function unescapeScsContent(rawBody: string): string {
   return inner.replace(/\\([\\[\]*])/g, '$1');
 }
 
+const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+
+/**
+ * True when `data` can be safely serialized as an SCs `"..."` URL literal (`LINK` rule in `scs.g4`):
+ * must carry a `scheme://` prefix (required by `sc-builder@0.10.2`), contain no CR/LF, and not end
+ * with `\` (ANTLR's `LINK` rule has no `\\` escape, so a trailing `\` would fuse with the closing `"`).
+ */
+export function isValidScsUrlLiteral(data: string): boolean {
+  return URL_SCHEME_RE.test(data) && !/[\r\n]/.test(data) && !data.endsWith('\\');
+}
+
 /** Renders node content as an sc-link literal (`[...]`, `_[...]` for var, or `"..."` for url). */
 export function formatScsContent(
   content: ScgContent,
@@ -203,6 +224,13 @@ export function formatScsContent(
 ): { literal: string; warning?: string } {
   if (content.kind === 'empty') throw new Error('Cannot format empty content as sc-link');
   if (content.kind === 'url') {
+    if (!isValidScsUrlLiteral(content.data)) {
+      const prefix = constancy === 'var' ? '_' : '';
+      return {
+        literal: `${prefix}[${escapeScsContent(content.data)}]`,
+        warning: `URL sc-link "${content.data}" is not a valid SCs "..." literal; exported as string content`,
+      };
+    }
     const literal = `"${content.data.replace(/"/g, '\\"')}"`;
     return constancy === 'var'
       ? { literal, warning: 'URL sc-link literals ("...") in SCs are constant; constancy downgraded to const' }

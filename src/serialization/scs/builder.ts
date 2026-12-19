@@ -32,6 +32,8 @@ export interface BuildOptions {
   readonly preserveTopologyForLayout?: boolean;
   /** Internal: per-base-key link budget present in `@ostis-studio-layout:v1` to avoid over-folding explicit links. */
   readonly preservedLinkCounts?: ReadonlyMap<string, number>;
+  /** Internal: exact node keys present in `@ostis-studio-layout:v1` for named-link budget accounting. */
+  readonly layoutNodeKeys?: ReadonlySet<string>;
 }
 
 /** Constructed `ScgDocument` and combined parser/builder warnings from `buildDocumentFromIr`. */
@@ -78,7 +80,7 @@ class IrDocumentBuilder {
     this.cloneHighDegreeAttrs = preserve ? false : (options.cloneHighDegreeAttrs ?? true);
     this.foldPlan =
       (options.foldMainIdtf ?? true)
-        ? analyzeFoldableMainIdtfs(ir, options.preservedLinkCounts)
+        ? analyzeFoldableMainIdtfs(ir, options.preservedLinkCounts, options.layoutNodeKeys)
         : EMPTY_MAIN_IDTF_FOLD_PLAN;
     this.hubBusThreshold = preserve ? 0 : (options.hubBusThreshold ?? DEFAULT_HUB_BUS_THRESHOLD);
   }
@@ -270,7 +272,7 @@ class IrDocumentBuilder {
         return existing;
       }
     }
-    const linkInfo = this.ir.namedLinks.get(name);
+    const linkInfo = this.ir.namedLinksByScope.get(key) ?? this.ir.namedLinks.get(name);
     const declared = this.ir.declaredTypesByScope.get(key) ?? this.ir.declaredTypesAny.get(name);
 
     let scType: number;
@@ -349,9 +351,12 @@ class IrDocumentBuilder {
         return node.id;
       }
       case 'symbol': {
-        // Resolve directly to an ScgContour only when that contour is a direct child of this scope.
-        // Cross-scope references to a sibling/ancestor contour become local `sc_node_structure`
-        // proxy nodes inside `scopeIrId`, avoiding long cross-contour edge bundles in SCg.
+        // Resolve directly to an ScgContour when that contour is either the enclosing scope itself
+        // or a direct child of this scope. Cross-scope references to a sibling/ancestor contour
+        // become local `sc_node_structure` proxy nodes inside `scopeIrId`.
+        if (this.ir.contours.get(scopeIrId)?.name === ref.name) {
+          return this.contourIdByIrId.get(scopeIrId)!;
+        }
         const localContourIrId = this.ir.namedContoursByScope.get(`${scopeIrId}\0${ref.name}`);
         if (localContourIrId !== undefined && localContourIrId !== scopeIrId) {
           return this.contourIdByIrId.get(localContourIrId)!;
@@ -407,9 +412,11 @@ class IrDocumentBuilder {
 
   /** A standalone `name = [content];;` or `sc_link_class -> [content];;` creates its link node even without triples. */
   private ensureStandaloneLinks(): void {
-    for (const name of this.ir.namedLinks.keys()) {
-      if (!this.sharedNodes.has(`${NO_PARENT}\0${name}`)) {
-        this.getOrCreateSymbolNode(NO_PARENT, name, false);
+    for (const [scopeKey, link] of this.ir.namedLinksByScope) {
+      if (!this.sharedNodes.has(scopeKey)) {
+        const sepIdx = scopeKey.indexOf('\0');
+        const name = sepIdx >= 0 ? scopeKey.slice(sepIdx + 1) : scopeKey;
+        this.getOrCreateSymbolNode(link.scopeIrId, name, false);
       }
     }
     for (const entry of this.ir.declaredInlineLinks) {

@@ -21,7 +21,9 @@ const REVERSE_CONNECTOR: Readonly<Record<string, string>> = {
 export interface SubordinateFoldHelpers {
   hasAliasedIncident(state: HumanizeState, nodeId: string): boolean;
   activeIncidentEdges(state: HumanizeState, nodeId: string): { incoming: VirtualEdge[]; outgoing: VirtualEdge[] };
+  wouldExceedInlineDepth(state: HumanizeState, consumed: readonly VirtualEdge[]): boolean;
   isCycleIfInlined(state: HumanizeState, helperId: string, initialBeginId: string, skipPairId?: string): boolean;
+  rewireEdge(state: HumanizeState, edge: VirtualEdge, newBeginId: string, newEndId: string, newConnector: string): void;
   commitInlineTarget(
     state: HumanizeState,
     nodeId: string,
@@ -48,6 +50,7 @@ function tryFoldIncomingSubordinate(
   if (incoming.length !== 1 || outgoing.length < 1) return false;
   const host = incoming[0]!;
   if (host.attrs.length === 0 || host.inlineTarget !== undefined) return false;
+  if (helpers.wouldExceedInlineDepth(state, outgoing)) return false;
   if (helpers.isCycleIfInlined(state, id, host.beginId)) return false;
   helpers.commitInlineTarget(state, id, host, outgoing, {
     kind: 'helper',
@@ -72,12 +75,14 @@ function tryFoldReverseSetSubordinate(
   if (hostCandidates.length !== 1) return false;
   const host = hostCandidates[0]!;
   const others = outgoing.filter((e) => e !== host);
-  if (!others.every((e) => e.connector === '->') || helpers.isCycleIfInlined(state, id, host.endId, host.pairId)) {
+  if (
+    !others.every((e) => e.connector === '->') ||
+    helpers.wouldExceedInlineDepth(state, others) ||
+    helpers.isCycleIfInlined(state, id, host.endId, host.pairId)
+  ) {
     return false;
   }
-  host.beginId = host.endId;
-  host.endId = id;
-  host.connector = REVERSE_CONNECTOR['=>']!;
+  helpers.rewireEdge(state, host, host.endId, id, REVERSE_CONNECTOR['=>']!);
   helpers.commitInlineTarget(state, id, host, others, { kind: 'helper', nodeId: id, named: true, predicates: others });
   return true;
 }
@@ -106,23 +111,18 @@ function tryFoldClassifiedSubordinate(
   if (hostCandidates.length !== 1) return false;
   const host = hostCandidates[0]!;
   const others = outgoing.filter((e) => e !== host);
+  const predicates = [clsTag, ...others];
   if (
     !others.every((e) => e.connector === '=>' || e.connector === '<=') ||
     host.endId === clsTag.beginId ||
+    helpers.wouldExceedInlineDepth(state, predicates) ||
     helpers.isCycleIfInlined(state, id, host.endId, host.pairId)
   ) {
     return false;
   }
 
-  clsTag.beginId = id;
-  clsTag.endId = clsNode.element.id;
-  clsTag.connector = REVERSE_CONNECTOR['->']!;
-
-  host.beginId = host.endId;
-  host.endId = id;
-  host.connector = REVERSE_CONNECTOR['->']!;
-
-  const predicates = [clsTag, ...others];
+  helpers.rewireEdge(state, clsTag, id, clsNode.element.id, REVERSE_CONNECTOR['->']!);
+  helpers.rewireEdge(state, host, host.endId, id, REVERSE_CONNECTOR['->']!);
   helpers.commitInlineTarget(state, id, host, predicates, { kind: 'helper', nodeId: id, named: true, predicates });
   return true;
 }
@@ -136,6 +136,7 @@ function isFoldableNamedNode(state: HumanizeState, helpers: SubordinateFoldHelpe
     node.keynode === 'sc_node' &&
     node.constancy === 'const' &&
     node.element.systemIdtf !== '' &&
+    !/^\.\._?node_\d+$/.test(node.element.systemIdtf) &&
     !helpers.hasAliasedIncident(state, id)
   );
 }

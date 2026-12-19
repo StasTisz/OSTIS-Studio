@@ -18,19 +18,26 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
-    const dpr = window.devicePixelRatio || 1;
+    const rawDpr = window.devicePixelRatio;
+    const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(4, Math.max(0.5, rawDpr)) : 1;
+    const safeSize = Number.isFinite(size) && size > 0 ? size : 28;
     const scale = 0.7;
-    const baseWidth = kind === 'pair' ? size + 20 : kind === 'link' ? Math.max(48, size + 18) : size;
-    const baseHeight = size;
-    const cssWidth = Math.round(baseWidth * scale);
-    const cssHeight = Math.round(baseHeight * scale);
-    canvas.width = Math.round(cssWidth * dpr);
-    canvas.height = Math.round(cssHeight * dpr);
+    const baseWidth = kind === 'pair' ? safeSize + 20 : kind === 'link' ? Math.max(48, safeSize + 18) : safeSize;
+    const baseHeight = safeSize;
+    const cssWidth = Math.max(1, Math.round(baseWidth * scale));
+    const cssHeight = Math.max(1, Math.round(baseHeight * scale));
+    canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+    canvas.height = Math.max(1, Math.round(cssHeight * dpr));
     canvas.style.width = `${cssWidth}px`;
     canvas.style.height = `${cssHeight}px`;
 
     const rawCtx = canvas.getContext('2d');
-    if (rawCtx === null) return;
+    if (rawCtx === null) {
+      return () => {
+        canvas.width = 0;
+        canvas.height = 0;
+      };
+    }
     const ctx = rawCtx as unknown as Canvas2DContext;
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
     ctx.clearRect(0, 0, baseWidth, baseHeight);
@@ -76,6 +83,11 @@ export function ScgGlyph({ kind, scType, theme, size = 28 }: ScgGlyphProps) {
         theme,
       );
     }
+
+    return () => {
+      canvas.width = 0;
+      canvas.height = 0;
+    };
   }, [kind, scType, theme, size]);
 
   return <canvas ref={canvasRef} className="scg-glyph" aria-hidden="true" />;

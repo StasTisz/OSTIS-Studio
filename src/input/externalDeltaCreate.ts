@@ -10,7 +10,8 @@ import type { ScgCommand } from '../core/history.ts';
 import { isValidSystemIdtf, type ScgDocument } from '../core/model.ts';
 import type { SemanticElementProjection } from '../core/ostisBoundary.ts';
 import { isValidNodeScType, isValidPairScType } from '../core/types.ts';
-import type { ScAddrClaimTracker } from './externalDeltaHelpers.ts';
+import { collectDesiredExtraContours, emitVisualAliasInContour } from './externalDeltaAliases.ts';
+import { sanitizeScAddr, type ScAddrClaimTracker } from './externalDeltaHelpers.ts';
 
 const DEFAULT_CONTOUR_POINTS = [
   { x: 0, y: 0 },
@@ -19,15 +20,28 @@ const DEFAULT_CONTOUR_POINTS = [
   { x: 0, y: 100 },
 ] as const;
 
+/** Mutable live pair endpoint record tracked across Phase 2 creates and Phase 3 alias cleanups. */
+export interface LivePairEndpoints {
+  readonly beginId: string;
+  readonly endId: string;
+  readonly beginDot: number;
+  readonly endDot: number;
+}
+
 /** Mutable scratch context threaded through external-delta element creation passes. */
 export interface DeltaCreateContext {
   readonly doc: ScgDocument;
   readonly knownElementIds: Set<string>;
   readonly validContours: Set<string>;
+  readonly allDeletedIds: ReadonlySet<string>;
+  readonly reservedCreateIds: ReadonlySet<string>;
   readonly projectionIdToLocalId: ReadonlyMap<string, string>;
   readonly addrTracker: ScAddrClaimTracker;
   readonly currentContourParents: Map<string, string>;
   readonly effectiveParentById: Map<string, string>;
+  readonly livePairEndpoints: Map<string, LivePairEndpoints>;
+  readonly removedInPhase3: Set<string>;
+  readonly replacedInPhase3: Map<string, string>;
   readonly commands: ScgCommand[];
   readonly createdIds: string[];
   readonly warnings: string[];
@@ -61,7 +75,7 @@ function sanitizeMainIdtfs(
   const clean: Record<string, string> = {};
   for (const [lang, value] of Object.entries(mainIdtfs)) {
     if (value.length === 0) continue;
-    if (!isValidSystemIdtf(lang)) {
+    if (!isValidSystemIdtf(lang) || lang === '__proto__') {
       warnings.push(`External delta "${elementId}": skipped invalid language idtf "${lang}"`);
       continue;
     }
@@ -94,13 +108,57 @@ function collectUniqueByKind(
   return result;
 }
 
+/**
+ * Computes the subset of `candidateCreated` projections whose dependencies will actually resolve in
+ * Phase 2 (valid contour/node IDs plus pairs whose mapped endpoints exist in surviving `doc` or
+ * earlier resolvable creates). Prevents uncreatable Phase-2 pairs from falsely rescuing pairs from cascade-delete.
+ */
+export function computeResolvableCreatedIds(
+  doc: ScgDocument,
+  candidateCreated: readonly SemanticElementProjection[],
+  projectionIdToLocalId: ReadonlyMap<string, string>,
+  staticDeletes: ReadonlySet<string>,
+): Set<string> {
+  const availableIds = new Set<string>();
+  for (const id of doc.elements.keys()) {
+    if (!staticDeletes.has(id)) availableIds.add(id);
+  }
+  const resolvable = new Set<string>();
+  const pendingPairs: SemanticElementProjection[] = [];
+  for (const proj of candidateCreated) {
+    if (proj.id.length === 0 || proj.id === NO_PARENT || availableIds.has(proj.id)) continue;
+    if (proj.kind === 'contour' || (proj.kind === 'node' && isValidNodeScType(proj.scType))) {
+      resolvable.add(proj.id);
+      availableIds.add(proj.id);
+    } else if (proj.kind === 'pair' && isValidPairScType(proj.scType)) {
+      pendingPairs.push(proj);
+    }
+  }
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const proj of pendingPairs) {
+      if (resolvable.has(proj.id) || proj.beginId === undefined || proj.endId === undefined) continue;
+      const b = mapProjId(proj.beginId, projectionIdToLocalId);
+      const e = mapProjId(proj.endId, projectionIdToLocalId);
+      if (availableIds.has(b) && availableIds.has(e)) {
+        resolvable.add(proj.id);
+        availableIds.add(proj.id);
+        progress = true;
+      }
+    }
+  }
+  return resolvable;
+}
+
 /** Plans `AddElementCommand`s for newly created contours in parent-before-child topological order. */
 export function planCreatedContours(items: readonly SemanticElementProjection[], ctx: DeltaCreateContext): void {
   const pending = collectUniqueByKind(items, 'contour', ctx.knownElementIds, ctx.warnings);
   const placed = new Set<string>();
 
   const emitContour = (proj: SemanticElementProjection, parentId: string): void => {
-    ctx.addrTracker.claimForCreated(proj.id, proj.scAddr, ctx.commands);
+    const validAddr = sanitizeScAddr(proj.id, proj.scAddr, ctx.warnings);
+    ctx.addrTracker.claimForCreated(proj.id, validAddr, ctx.commands);
     const contour = buildContour(
       ctx.doc,
       {
@@ -111,7 +169,7 @@ export function planCreatedContours(items: readonly SemanticElementProjection[],
       },
       proj.id,
     );
-    if (proj.scAddr !== undefined) contour.scAddr = proj.scAddr;
+    if (validAddr !== undefined) contour.scAddr = validAddr;
     ctx.commands.push(new AddElementCommand(contour));
     ctx.createdIds.push(contour.id);
     ctx.knownElementIds.add(contour.id);
@@ -150,11 +208,16 @@ export function planCreatedContours(items: readonly SemanticElementProjection[],
 export function planCreatedNodes(items: readonly SemanticElementProjection[], ctx: DeltaCreateContext): void {
   const pending = collectUniqueByKind(items, 'node', ctx.knownElementIds, ctx.warnings);
   for (const proj of pending) {
+    if (ctx.knownElementIds.has(proj.id)) {
+      ctx.warnings.push(`External delta: duplicate element id "${proj.id}", skipped`);
+      continue;
+    }
     if (!isValidNodeScType(proj.scType)) {
       ctx.warnings.push(`External delta node "${proj.id}": invalid scType 0x${proj.scType.toString(16)}, skipped`);
       continue;
     }
-    ctx.addrTracker.claimForCreated(proj.id, proj.scAddr, ctx.commands);
+    const validAddr = sanitizeScAddr(proj.id, proj.scAddr, ctx.warnings);
+    ctx.addrTracker.claimForCreated(proj.id, validAddr, ctx.commands);
     const parentId = resolveParentId(
       proj.parentId,
       ctx.projectionIdToLocalId,
@@ -173,11 +236,16 @@ export function planCreatedNodes(items: readonly SemanticElementProjection[], ct
       },
       proj.id,
     );
-    if (proj.scAddr !== undefined) node.scAddr = proj.scAddr;
+    if (validAddr !== undefined) node.scAddr = validAddr;
     ctx.commands.push(new AddElementCommand(node));
     ctx.createdIds.push(node.id);
     ctx.knownElementIds.add(node.id);
     ctx.effectiveParentById.set(node.id, parentId);
+
+    // Materialize extra contours from `memberContourIds` as `visualAliasOfId` clones so Pull -> Apply -> Push is lossless (C13).
+    for (const extraCid of collectDesiredExtraContours(node.id, parentId, proj, ctx)) {
+      emitVisualAliasInContour(node.id, proj.scType, proj, extraCid, ctx);
+    }
   }
 }
 
@@ -199,7 +267,8 @@ export function planCreatedPairs(items: readonly SemanticElementProjection[], ct
         placed.add(proj.id);
         continue;
       }
-      ctx.addrTracker.claimForCreated(proj.id, proj.scAddr, ctx.commands);
+      const validAddr = sanitizeScAddr(proj.id, proj.scAddr, ctx.warnings);
+      ctx.addrTracker.claimForCreated(proj.id, validAddr, ctx.commands);
       const parentId = resolveParentId(
         proj.parentId,
         ctx.projectionIdToLocalId,
@@ -219,11 +288,12 @@ export function planCreatedPairs(items: readonly SemanticElementProjection[], ct
         },
         proj.id,
       );
-      if (proj.scAddr !== undefined) pair.scAddr = proj.scAddr;
+      if (validAddr !== undefined) pair.scAddr = validAddr;
       ctx.commands.push(new AddElementCommand(pair));
       ctx.createdIds.push(pair.id);
       ctx.knownElementIds.add(pair.id);
       ctx.effectiveParentById.set(pair.id, parentId);
+      ctx.livePairEndpoints.set(pair.id, { beginId, endId, beginDot: 0, endDot: 0 });
       placed.add(proj.id);
       progress = true;
     }

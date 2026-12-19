@@ -7,9 +7,11 @@
 
 import { NO_PARENT } from '../../core/document.ts';
 import type { ScgDocument } from '../../core/model.ts';
+import { ScType } from '../../core/types.ts';
 import { humanizeResolvedScs, type HumanizedScsPlan, type VirtualEdge } from './humanize.ts';
 import { buildScsLayoutBlock } from './layoutExport.ts';
 import { formatScsLayoutComment } from './layoutSchema.ts';
+import { isActiveReservedKeynode, mapScsKeynodeToScType } from './mapping.ts';
 import { resolveDocumentForScs, type ResolvedPair, type ResolvedScsDocument, type ScopePlan } from './resolve.ts';
 import {
   buildMainIdtfPredicates,
@@ -46,6 +48,11 @@ export interface ScsWriteResult {
   warnings: string[];
 }
 
+interface EmittedNodeType {
+  readonly scTypeBits: number;
+  readonly keynode: string;
+}
+
 interface ScsWriteState {
   readonly resolved: ResolvedScsDocument;
   readonly humanized: HumanizedScsPlan;
@@ -55,6 +62,19 @@ interface ScsWriteState {
   readonly participatingNodesGlobal: ReadonlySet<string>;
   readonly participatingNodesInScope: ReadonlyMap<string, ReadonlySet<string>>;
   readonly emittedTypeDecl: Set<string>;
+  readonly emittedNodeTypeByScsId: Map<string, EmittedNodeType>;
+}
+
+const AUTO_NODE_RE = /^\.\._?node_(\d+)$/;
+
+function cmpScsId(a: string, b: string): number {
+  const mA = AUTO_NODE_RE.exec(a);
+  const mB = AUTO_NODE_RE.exec(b);
+  if (mA !== null && mB !== null) {
+    const diff = Number(mA[1]) - Number(mB[1]);
+    if (diff !== 0) return diff;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 interface ScopePairPartitions {
@@ -87,14 +107,26 @@ function createWriteState(
   };
 
   const emittedTypeDecl = new Set<string>();
+  const emittedNodeTypeByScsId = new Map<string, EmittedNodeType>();
   // Contours (`X = [* ... *]`) are intrinsically `sc_node_structure` in SCs 0.10;
   // do not re-emit redundant `<- sc_node_structure` on cross-scope proxy nodes for them.
   for (const contour of resolved.contours.values()) {
     emittedTypeDecl.add(`${contour.scsId}\0sc_node_structure`);
+    emittedNodeTypeByScsId.set(contour.scsId, {
+      scTypeBits: ScType.NodeStructure.value,
+      keynode: 'sc_node_structure',
+    });
+  }
+  // Pre-register non-inlined sc-links so a node sharing the same scsId cannot emit an incompatible `sc_node_*`.
+  for (const [nodeId, node] of resolved.nodes) {
+    if (node.isLink && !humanized.inlinedNodeIds.has(nodeId) && !emittedNodeTypeByScsId.has(node.scsId)) {
+      emittedNodeTypeByScsId.set(node.scsId, { scTypeBits: ScType.NodeLink.value, keynode: 'sc_link' });
+    }
   }
 
   const ctx: ScsFormatContext = {
     resolved,
+    emitMainIdtf,
     indent,
     warnings,
     emittedMainIdtf: collectPreEmittedMainIdtfs(resolved, refOf),
@@ -111,7 +143,40 @@ function createWriteState(
     participatingNodesGlobal,
     participatingNodesInScope,
     emittedTypeDecl,
+    emittedNodeTypeByScsId,
   };
+}
+
+/**
+ * Verifies that declaring `keynode` on `scsId` is compatible with all previously emitted
+ * type declarations for `scsId`. Returns the keynode to emit, or `undefined` on conflict.
+ */
+function resolveCompatibleTypeDecl(
+  state: ScsWriteState,
+  nodeId: string,
+  scsId: string,
+  keynode: string,
+  fallbackIfIsolated: boolean,
+): string | undefined {
+  const nextBits = mapScsKeynodeToScType(keynode);
+  if (nextBits === undefined) return keynode;
+  const existing = state.emittedNodeTypeByScsId.get(scsId);
+  if (existing === undefined) {
+    state.emittedNodeTypeByScsId.set(scsId, { scTypeBits: nextBits, keynode });
+    return keynode;
+  }
+  const merged = ScType.from(existing.scTypeBits).combine(ScType.from(nextBits));
+  if (merged === null) {
+    state.ctx.warnings.push(
+      `Node "${nodeId}": scsId "${scsId}" has conflicting type "${keynode}" vs "${existing.keynode}"; skipped conflicting declaration`,
+    );
+    return fallbackIfIsolated ? existing.keynode : undefined;
+  }
+  state.emittedNodeTypeByScsId.set(scsId, {
+    scTypeBits: merged.value,
+    keynode: merged.value === existing.scTypeBits ? existing.keynode : keynode,
+  });
+  return keynode;
 }
 
 function emitAliasedPair(state: ScsWriteState, pair: ResolvedPair, pad: string, lines: string[]): void {
@@ -126,11 +191,17 @@ function emitAliasedPair(state: ScsWriteState, pair: ResolvedPair, pad: string, 
   }
 }
 
-function emitEdgeGroups(state: ScsWriteState, edges: readonly VirtualEdge[], pad: string, lines: string[]): void {
+function emitEdgeGroups(
+  state: ScsWriteState,
+  scopeId: string,
+  edges: readonly VirtualEdge[],
+  pad: string,
+  lines: string[],
+): void {
   const bySubject = new Map<string, VirtualEdge[]>();
   const subjectOrder: string[] = [];
   for (const edge of edges) {
-    const subj = state.ctx.refOf(edge.beginId);
+    const subj = scopeId !== NO_PARENT && edge.beginId === scopeId ? '' : state.ctx.refOf(edge.beginId);
     let list = bySubject.get(subj);
     if (list === undefined) {
       list = [];
@@ -139,6 +210,7 @@ function emitEdgeGroups(state: ScsWriteState, edges: readonly VirtualEdge[], pad
     }
     list.push(edge);
   }
+  subjectOrder.sort(cmpScsId);
   for (const subj of subjectOrder) {
     emitSubjectStatement(
       subj,
@@ -243,8 +315,11 @@ function emitLocalNode(
     if (node.keynode === 'sc_link_class' || node.keynode === 'sc_node_class') {
       const typeKey = `${node.scsId}\0sc_link_class`;
       if (!state.emittedTypeDecl.has(typeKey)) {
-        state.emittedTypeDecl.add(typeKey);
-        predicates.push({ header: '<-', renderTarget: () => 'sc_link_class' });
+        const compat = resolveCompatibleTypeDecl(state, node.element.id, node.scsId, 'sc_link_class', false);
+        if (compat !== undefined) {
+          state.emittedTypeDecl.add(typeKey);
+          predicates.push({ header: '<-', renderTarget: () => compat });
+        }
       }
     } else if (node.keynode !== 'sc_link' && node.keynode !== 'sc_node') {
       state.ctx.warnings.push(
@@ -254,17 +329,28 @@ function emitLocalNode(
   } else {
     const participatesInScope = scopeParticipants?.has(nodeId) ?? false;
     const isolatedInContour = scopeId !== NO_PARENT && !participatesInScope && !hasEmittedMain;
+    const isActiveReserved = isActiveReservedKeynode(node.scsId);
     const skipMappedBoilerplate = Boolean(
       node.mappedStandardKeynode && state.participatingNodesGlobal.has(nodeId) && !isolatedInContour,
     );
+    const skipReservedBoilerplate =
+      isActiveReserved && (state.participatingNodesGlobal.has(nodeId) || hasEmittedMain) && !isolatedInContour;
     const needsGlobalType =
       node.keynode !== 'sc_node' ||
       (!state.participatingNodesGlobal.has(nodeId) && !(state.emitMainIdtf && node.mainIdtfs.length > 0));
     const typeKey = `${node.scsId}\0${node.keynode}`;
 
-    if (!skipMappedBoilerplate && (isolatedInContour || (needsGlobalType && !state.emittedTypeDecl.has(typeKey)))) {
-      state.emittedTypeDecl.add(typeKey);
-      predicates.push({ header: '<-', renderTarget: () => node.keynode });
+    if (
+      !skipMappedBoilerplate &&
+      !skipReservedBoilerplate &&
+      (isolatedInContour || (needsGlobalType && !state.emittedTypeDecl.has(typeKey)))
+    ) {
+      const targetKeynode = isActiveReserved ? 'sc_node' : node.keynode;
+      const compat = resolveCompatibleTypeDecl(state, node.element.id, node.scsId, targetKeynode, isolatedInContour);
+      if (compat !== undefined) {
+        state.emittedTypeDecl.add(`${node.scsId}\0${compat}`);
+        predicates.push({ header: '<-', renderTarget: () => compat });
+      }
     }
   }
 
@@ -276,7 +362,7 @@ function emitLocalNode(
   emitSubjectStatement(node.scsId, predicates, pad, state.indent, targetLines);
 }
 
-function emitChildContours(
+function emitContourStage(
   state: ScsWriteState,
   scopeId: string,
   scope: ScopePlan,
@@ -286,8 +372,21 @@ function emitChildContours(
   lines: string[],
 ): void {
   let prevWasContour = false;
-  for (const contourId of scope.contourIds) {
-    const contour = state.resolved.contours.get(contourId);
+  for (const item of scope.contourStage) {
+    if (item.kind === 'pair') {
+      const pair = state.resolved.pairs.get(item.id);
+      if (pair === undefined) continue;
+      if (depth === 0 && lines.length > 0 && prevWasContour) lines.push('');
+      if (pair.alias !== undefined) {
+        emitAliasedPair(state, pair, pad, lines);
+      } else if (!state.humanized.consumedPairIds.has(item.id)) {
+        const edge = state.humanized.edgesByPairId.get(item.id);
+        if (edge !== undefined) emitEdgeGroups(state, scopeId, [edge], pad, lines);
+      }
+      prevWasContour = false;
+      continue;
+    }
+    const contour = state.resolved.contours.get(item.id);
     if (contour === undefined) continue;
     const inner: string[] = [];
     emitScope(state, contour.element.id, depth + 1, inner);
@@ -299,7 +398,7 @@ function emitChildContours(
     if (state.emitMainIdtf && contour.mainIdtfs.length > 0) {
       contourPredicates.push(...buildMainIdtfPredicates(state.ctx, scopeId, contour.scsId, contour.mainIdtfs));
     }
-    for (const edge of safeEdgesByContourId.get(contourId) ?? []) {
+    for (const edge of safeEdgesByContourId.get(item.id) ?? []) {
       contourPredicates.push(edgeToPredicate(state.ctx, edge));
     }
     emitSubjectStatement(contour.scsId, contourPredicates, pad, state.indent, lines);
@@ -323,21 +422,24 @@ function emitScope(state: ScsWriteState, scopeId: string, depth: number, lines: 
 
   // Block B-pre: pairsBeforeContours (aliases needed inside child contours).
   for (const p of parts.beforeAliased) emitAliasedPair(state, p, pad, lines);
-  if (parts.beforeEdges.length > 0) emitEdgeGroups(state, parts.beforeEdges, pad, lines);
+  if (parts.beforeEdges.length > 0) emitEdgeGroups(state, scopeId, parts.beforeEdges, pad, lines);
 
-  // Block A: non-inlined nodes in scope, co-located with their type decl, mainIdtfs & outgoing safe edges.
+  // Block A: non-inlined nodes in scope in canonical scsId order, co-located with their type decl, mainIdtfs & outgoing safe edges.
+  const sortedNodeIds = [...scope.nodeIds].sort((a, b) =>
+    cmpScsId(state.resolved.nodes.get(a)?.scsId ?? a, state.resolved.nodes.get(b)?.scsId ?? b),
+  );
   const emittedEdgeIds = new Set<string>();
   if (scopeId === NO_PARENT) {
-    for (const nodeId of scope.nodeIds) {
+    for (const nodeId of sortedNodeIds) {
       if (state.humanized.inlinedNodeIds.has(nodeId)) continue;
       emitLocalNode(state, scopeId, nodeId, parts.safeEdgesByNodeId, scopeParticipants, pad, emittedEdgeIds, lines);
     }
     const outerSubjectEdges = parts.safeEdgesBeforeContours.filter((e) => !emittedEdgeIds.has(e.pairId));
-    if (outerSubjectEdges.length > 0) emitEdgeGroups(state, outerSubjectEdges, pad, lines);
+    if (outerSubjectEdges.length > 0) emitEdgeGroups(state, scopeId, outerSubjectEdges, pad, lines);
   } else {
     const localNodesWithEdges: string[] = [];
     const localBareDeclNodes: string[] = [];
-    for (const nodeId of scope.nodeIds) {
+    for (const nodeId of sortedNodeIds) {
       if (state.humanized.inlinedNodeIds.has(nodeId)) continue;
       if ((parts.safeEdgesByNodeId.get(nodeId)?.length ?? 0) > 0) localNodesWithEdges.push(nodeId);
       else localBareDeclNodes.push(nodeId);
@@ -346,7 +448,7 @@ function emitScope(state: ScsWriteState, scopeId: string, depth: number, lines: 
     const outerSubjectEdges = parts.safeEdgesBeforeContours.filter((e) => !localNodesWithEdgesSet.has(e.beginId));
 
     const factLines: string[] = [];
-    if (outerSubjectEdges.length > 0) emitEdgeGroups(state, outerSubjectEdges, pad, factLines);
+    if (outerSubjectEdges.length > 0) emitEdgeGroups(state, scopeId, outerSubjectEdges, pad, factLines);
     for (const nodeId of localNodesWithEdges) {
       emitLocalNode(state, scopeId, nodeId, parts.safeEdgesByNodeId, scopeParticipants, pad, emittedEdgeIds, factLines);
     }
@@ -360,14 +462,14 @@ function emitScope(state: ScsWriteState, scopeId: string, depth: number, lines: 
     lines.push(...declLines);
   }
 
-  // Block C: child contours, co-located with their mainIdtfs.
-  emitChildContours(state, scopeId, scope, parts.safeEdgesByContourId, depth, pad, lines);
+  // Block C: child contours and interleaved dependent pairs, co-located with contour mainIdtfs.
+  emitContourStage(state, scopeId, scope, parts.safeEdgesByContourId, depth, pad, lines);
 
   // Block D: remaining pairsAfterContours (aliased in topoOrder + deferred non-aliased).
   const hasTrailing = parts.afterAliased.length > 0 || parts.deferredAfterEdges.length > 0;
-  if (depth === 0 && scope.contourIds.length > 0 && hasTrailing) lines.push('');
+  if (depth === 0 && scope.contourStage.length > 0 && hasTrailing) lines.push('');
   for (const p of parts.afterAliased) emitAliasedPair(state, p, pad, lines);
-  if (parts.deferredAfterEdges.length > 0) emitEdgeGroups(state, parts.deferredAfterEdges, pad, lines);
+  if (parts.deferredAfterEdges.length > 0) emitEdgeGroups(state, scopeId, parts.deferredAfterEdges, pad, lines);
 }
 
 /** Serializes an `ScgDocument` into humanized, `sc-builder`-valid SCs 0.10 text with optional trailing layout block. */

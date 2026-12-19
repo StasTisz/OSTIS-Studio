@@ -142,8 +142,25 @@ test('assertValidScs rejects malformed or invalid SCs 0.10 inputs', () => {
     ['extra contour close', 'a <- sc_node;;\n*];;\n'],
     ['missing trailing ;;', 'a <- sc_node'],
     ['content attached to identifier', 'foo[bar] <- sc_node;;\n'],
-    ['space between _ and [', 'a = _ [bar];;\n'],
+    ['space between _ and [*', 'a = _ [*bar];;\n'],
     ['empty sentence', ';;\n'],
+    ['bare identifier without connector', 'a;;\n'],
+    ['missing target after connector', 'a -> ;;\n'],
+    ['missing rhs after assign', 'a = ;;\n'],
+    ['missing target after attribute', 'a -> rrel_1: ;;\n'],
+    ['internal sentence block on sentence subject (M9)', 'a (* <- b;; *) -> c;;\n'],
+    ['empty url literal (C8)', 'a = "";;\n'],
+    ['schemeless url literal (C8)', 'a = "plain";;\n'],
+    ['trailing backslash url literal (C4)', 'a = "file://C:\\dir\\";; b = "https://x";;\n'],
+    ['underscore-only system identifier (C7)', 'sc_node -> __;;\n'],
+    ['conflicting sc_node_* declarations (C9)', 'dup <- sc_node_class;; dup <- sc_node_tuple;;\n'],
+    ['reserved keynode in attr position (C12)', 'a -> sc_node_class: b;;\n'],
+    ['second connector without ;', 'a -> b -> c;;\n'],
+    ['connector after internal block without ;', 'a -> b (* <- c;; *) -> d;;\n'],
+    ['connector after assignment', 'a = [foo] -> b;;\n'],
+    ['assignment after connector', 'a -> b = [foo];;\n'],
+    ['attributed arc from type keynode (C12)', 'sc_node_tuple -> rrel_1: elem;;\n'],
+    ['type declaration inside connector expression (M12)', '@p = (sc_node_class -> x);;\nr -> @p;;\n'],
     ['consecutive connectors', 'a -> -> b;;\n'],
     ['empty internal sentence block', 'a => nrel_main_idtf: [x] (* *);;\n'],
     ['unclosed internal sentence block', 'a => nrel_main_idtf: [x] (* <- lang_ru;;\n'],
@@ -154,6 +171,14 @@ test('assertValidScs rejects malformed or invalid SCs 0.10 inputs', () => {
     ['double semicolon inside set', 'a -> { b;; c };;\n'],
   ];
   for (const [label, sample] of invalidCases) {
-    assert.throws(() => assertValidScs(sample), `${label} should fail validation`);
+    assert.throws(
+      () => assertValidScs(sample),
+      (err: unknown) =>
+        err instanceof assert.AssertionError &&
+        /(\(line \d+, column \d+\)|end of the file|last meaningful token must be ";;")/i.test(err.message),
+      `${label} should fail assertValidScs with an AssertionError describing the syntax violation`,
+    );
   }
+  // Valid scs.g4:51 construct with whitespace between `_` and `[...]` (C10)
+  assert.doesNotThrow(() => assertValidScs('a = _ [bar];;\n'));
 });

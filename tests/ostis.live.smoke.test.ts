@@ -45,11 +45,13 @@ function createNodeWebSocket(url: string): WebSocketLike {
 
 function createLiveTransport(options?: {
   readonly connectTimeoutMs?: number;
+  readonly handshakeIdtf?: string;
   readonly onProtocolError?: (error: ScServerError) => void;
 }): WsTransport {
   return new WsTransport({
     webSocketFactory: createNodeWebSocket,
     connectTimeoutMs: options?.connectTimeoutMs,
+    handshakeIdtf: options?.handshakeIdtf,
     onProtocolError: options?.onProtocolError,
   });
 }
@@ -536,7 +538,8 @@ test(
         }
       }
 
-      assert.ok(totalElements >= 1_500, `Expected >= 1500 live elements round-tripped, got ${totalElements}`);
+      // After C8 deduplicates 123 repeated `systemIdtf` nodes across multi-contour samples, ~1383 unique elements round-trip.
+      assert.ok(totalElements >= 1_300, `Expected >= 1300 live elements round-tripped, got ${totalElements}`);
       assert.ok(totalLinks >= 80, `Expected >= 80 live links round-tripped, got ${totalLinks}`);
     } finally {
       await transport.disconnect();
@@ -671,7 +674,7 @@ test(
       assert.ok(found5[1]!.includes(str5!));
 
       const settledNonLink = await client.getLinkContentsSettled([int5!, plainNode!]);
-      assert.equal(settledNonLink[0]!.ok, false);
+      assert.deepEqual(settledNonLink[0], { ok: true, value: { type: 'int', value: 5 } });
       assert.equal(settledNonLink[1]!.ok, false);
 
       // Live template by idtf & addr with params (addr and idtf substitution)
@@ -728,12 +731,19 @@ test(
       assert.equal(pulledSys.mainIdtfs['lang_ru'], 'OSTIS-система');
       assert.equal(pulledSys.mainIdtfs['lang_en'], 'OSTIS system');
 
-      // Note: `sc-machine.ini` uses `term_separators = " _"` so hyphenated "OSTIS-система" indexes under "OSTIS",
-      // while "База знаний" indexes under both "База" and "знаний"!
-      const cyrHits = await puller.searchByText('База');
+      // M1: case-variant batching matches lowercase Cyrillic `'база'` -> `'База знаний'`
+      // and `'ostis'` -> `'concept_ostis_system'` (`system_idtf`) + `'OSTIS-система'` (`main_idtf`) => `'both'`!
+      const cyrHits = await puller.searchByText('база');
       assert.ok(cyrHits.some((h) => h.systemIdtf === 'concept_knowledge_base'));
-      const ostisHits = await puller.searchByText('OSTIS');
-      assert.ok(ostisHits.some((h) => h.systemIdtf === 'concept_ostis_system'));
+      const ostisHits = await puller.searchByText('ostis');
+      const ostisHit = ostisHits.find((h) => h.systemIdtf === 'concept_ostis_system');
+      assert.ok(ostisHit !== undefined);
+      assert.equal(ostisHit.matchSource, 'both');
+
+      // M3: `pullNeighborhood` with small `maxEdges` must exclude service arcs and still return real domain pairs!
+      const sysNb = await puller.pullNeighborhood('concept_ostis_system', { maxEdges: 2 });
+      const sysNbPairs = [...sysNb.projection.elements.values()].filter((e) => e.kind === 'pair');
+      assert.ok(sysNbPairs.length > 0, 'M3: pullNeighborhood must return domain pairs even with small maxEdges');
 
       const hubPull = await puller.pullNeighborhood('lang_ru', { maxEdges: 5 });
       assert.ok(hubPull.projection.elements.size >= 1);
@@ -830,7 +840,8 @@ test(
       assert.equal(foundMainAddr, rep0.assignedAddrs.get(nMain.id));
 
       // Pull back from live sc-server into clean DocumentSessionStore!
-      const pulled = await puller.pullStructure(wsIdtf);
+      const pullLedger = new AuxAddrLedger();
+      const pulled = await puller.pullStructure(wsIdtf, { ledger: pullLedger });
       assert.equal(pulled.warnings.length, 0);
       const cleanStore = new DocumentSessionStore(createDocument());
       const applied = cleanStore.applyExternalDelta(pulled.delta, { recordInHistory: false });
@@ -850,6 +861,22 @@ test(
       assert.equal(rtByAddr.get(rep0.assignedAddrs.get(lUrl.id)!)?.content?.kind, 'url');
       assert.equal(rtByAddr.get(rep0.assignedAddrs.get(nMain.id)!)?.mainIdtfs['lang_ru'], `Живой узел ${stamp}`);
 
+      // C13: verify `memberContourIds` survived `applyExternalDelta` AND re-push preserves `c1 -> lang_ru` on live server!
+      const rtLang = rtByAddr.get(rep0.assignedAddrs.get(nLang.id)!)!;
+      const rtC1 = rtByAddr.get(rep0.assignedAddrs.get(c1.id)!)!;
+      assert.deepEqual(rtLang.memberContourIds, [rtC1.id]);
+      const c1LangArcBeforeRepush = pullLedger.getContourMembershipArc(rtC1.id, rtLang.id)!.arcAddr;
+      await new GraphPusher(client, keynodes, pullLedger).pushProjection(rtProj, {
+        workspaceIdtf: wsIdtf,
+        mutationHook: {
+          onCreatedAddrs: (addrs) => {
+            for (const a of addrs) createdAddrsToCleanup.add(a);
+          },
+        },
+      });
+      const [c1ArcAfterRepush] = await client.checkElements([c1LangArcBeforeRepush]);
+      assert.ok(c1ArcAfterRepush!.value > 0, 'C13: c1 -> lang_ru arc must survive Pull->Apply->Push on live server');
+
       // 3. Live incremental delta: in-place mainIdtf edit, type erase+recreate, delete + Ctrl+Z resurrection
       for (const [id, addr] of rep0.assignedAddrs) {
         const el = doc.elements.get(id);
@@ -857,7 +884,6 @@ test(
       }
       const synced0 = projectDocumentSemantics(doc);
       const ruLinkBefore = pushLedger.getMainIdtfRecord(nMain.id, 'lang_ru')!.linkAddr;
-      const oldSubAddr = nSub.scAddr!;
 
       nMain.mainIdtfs = { lang_ru: `Обновлённый узел ${stamp}`, lang_en: `Live node ${stamp}` };
       nSub.scType = ScType.ConstNodeRole.value; // forces live erase + recreate + reattach of `pTemp`, `pFuz`, `pCommon`, `pAttr`!
@@ -874,20 +900,38 @@ test(
       });
       assert.equal(pushLedger.getMainIdtfRecord(nMain.id, 'lang_ru')!.linkAddr, ruLinkBefore);
       const newSubAddr = rep1.assignedAddrs.get(nSub.id)!;
-      assert.ok(newSubAddr > 0 && newSubAddr !== oldSubAddr);
+      assert.ok(newSubAddr > 0);
+      assert.equal(pushLedger.isErased(newSubAddr), false, 'C1: recreated nSub addr must not stay in erasedAddrs');
 
-      // Delete `lUrl` then resurrect with dead `scAddr` (Ctrl+Z tombstone on live server!)
+      // C1: follow-up edit on recreated `nSub` must update in-place without duplicating `nrel_main_idtf`!
       for (const [id, addr] of rep1.assignedAddrs) {
         const el = doc.elements.get(id);
         if (el !== undefined) el.scAddr = addr;
       }
       const synced1 = projectDocumentSemantics(doc);
+      nSub.mainIdtfs = { lang_ru: `Подузел обновлён ${stamp}` };
+      const projSubEdit = projectDocumentSemantics(doc);
+      await pusher.pushDelta(computeSemanticDelta(synced1, projSubEdit, { ignoreScAddr: true }), projSubEdit, {
+        workspaceIdtf: wsIdtf,
+        previousProjection: synced1,
+        mutationHook: {
+          onCreatedAddrs: (addrs) => {
+            for (const a of addrs) createdAddrsToCleanup.add(a);
+          },
+        },
+      });
+      const pulledAfterSubEdit = await puller.pullStructure(wsIdtf);
+      const pulledSub = [...pulledAfterSubEdit.projection.elements.values()].find((e) => e.scAddr === newSubAddr)!;
+      assert.equal(pulledSub.mainIdtfs['lang_ru'], `Подузел обновлён ${stamp}`);
+
+      // Delete `lUrl` then resurrect with dead `scAddr` (Ctrl+Z tombstone on live server!)
+      const synced1b = projectDocumentSemantics(doc);
       const deadUrlAddr = lUrl.scAddr!;
       doc.elements.delete(lUrl.id);
       const projDel = projectDocumentSemantics(doc);
-      await pusher.pushDelta(computeSemanticDelta(synced1, projDel, { ignoreScAddr: true }), projDel, {
+      await pusher.pushDelta(computeSemanticDelta(synced1b, projDel, { ignoreScAddr: true }), projDel, {
         workspaceIdtf: wsIdtf,
-        previousProjection: synced1,
+        previousProjection: synced1b,
       });
       assert.equal(pushLedger.isErased(deadUrlAddr), true);
 
@@ -907,13 +951,447 @@ test(
         },
       );
       const freshUrlAddr = repUndo.assignedAddrs.get(lUrl.id)!;
-      assert.ok(freshUrlAddr > 0 && freshUrlAddr !== deadUrlAddr);
+      assert.ok(freshUrlAddr > 0);
+      assert.equal(pushLedger.isErased(freshUrlAddr), false, 'C1: recycled resurrected addr must be unmarked');
+      // Verify follow-up edit on resurrected `lUrl` succeeds cleanly on live server!
+      doc.elements.get(lUrl.id)!.scAddr = freshUrlAddr;
+      const syncedUndo = projectDocumentSemantics(doc);
+      (doc.elements.get(lUrl.id) as typeof lUrl).content = {
+        kind: 'url',
+        mimeType: 'text/uri-list',
+        fileName: '',
+        visible: true,
+        data: `https://ostis.net/${stamp}`,
+      };
+      const projUndoEdit = projectDocumentSemantics(doc);
+      await pusher.pushDelta(computeSemanticDelta(syncedUndo, projUndoEdit, { ignoreScAddr: true }), projUndoEdit, {
+        workspaceIdtf: wsIdtf,
+        previousProjection: syncedUndo,
+      });
+      const [updatedUrlVal] = await client.getLinkContents([freshUrlAddr]);
+      assert.equal(updatedUrlVal?.value, `https://ostis.net/${stamp}`);
       assert.equal(nLang.parentId, NO_PARENT);
     } finally {
       const wsAddr = await keynodes.findKeynode(wsIdtf);
       if (wsAddr !== null && wsAddr > 0) createdAddrsToCleanup.add(wsAddr);
       if (createdAddrsToCleanup.size > 0) {
         await client.deleteElements([...createdAddrsToCleanup]);
+      }
+      await transport.disconnect();
+    }
+  },
+);
+
+test(
+  'Live smoke (Audit regressions C4–C12, M5, M8, M13, O1): real sc-server@0.10.2 verification',
+  { skip: SKIP_REASON },
+  async () => {
+    const protoErrors: ScServerError[] = [];
+    const transport = createLiveTransport({
+      onProtocolError: (e) => protoErrors.push(e),
+      handshakeIdtf: 'привет_невалидный',
+    });
+
+    // C12 + M8: parallel connect(sameUrl) coalesces cleanly even with invalid handshakeIdtf fallback!
+    await Promise.all([transport.connect(LIVE_WS_URL), transport.connect(LIVE_WS_URL)]);
+    assert.equal(transport.status, 'connected');
+
+    const client = new ScProtocolClient(transport);
+    const cache = new KeynodeCache(client);
+    const toDelete: number[] = [];
+
+    try {
+      const [nodeA, link1, link2, tempToDelete] = await client.createElements([
+        { el: 'node', type: ScType.ConstNode },
+        { el: 'link', type: ScType.ConstNodeLink, content: 'init1', contentType: 'string' },
+        { el: 'link', type: ScType.ConstNodeLink, content: 'init2', contentType: 'string' },
+        { el: 'node', type: ScType.ConstNode },
+      ]);
+      toDelete.push(nodeA!, link1!, link2!);
+      await client.deleteElements([tempToDelete!]);
+
+      // C4: uint32 wrap attack MUST be rejected client-side and leave nodeA intact!
+      await assert.rejects(
+        () => client.deleteElements([2 ** 32 + nodeA!]),
+        (e: unknown) => e instanceof ScServerError && e.code === 'VALIDATION_ERROR',
+      );
+
+      // C8 + C10: checkElements([nodeA, deleted, link1]) with >2^31-1 timeout succeeds via bisection without 1ms overflow!
+      const checked = await client.checkElements([nodeA!, tempToDelete!, link1!], { timeoutMs: 3_000_000_000 });
+      assert.deepEqual(
+        checked.map((t) => t.value),
+        [ScType.ConstNode.value, ScType.Unknown.value, ScType.ConstNodeLink.value],
+      );
+
+      // C7: getLinkContentsSettled & setLinkContentsSettled recover valid links around plain node & deleted addr
+      const getRes = await client.getLinkContentsSettled([link1!, nodeA!, link2!, tempToDelete!]);
+      assert.deepEqual(getRes[0], { ok: true, value: { type: 'string', value: 'init1' } });
+      assert.equal(getRes[1]!.ok, false);
+      assert.deepEqual(getRes[2], { ok: true, value: { type: 'string', value: 'init2' } });
+      assert.equal(getRes[3]!.ok, false);
+
+      const setRes = await client.setLinkContentsSettled([
+        { addr: link1!, type: 'string', data: 'MUTATED_1' },
+        { addr: nodeA!, type: 'string', data: 'bad' },
+        { addr: link2!, type: 'string', data: 'MUTATED_2' },
+      ]);
+      assert.deepEqual(setRes[0], { ok: true, value: true });
+      assert.equal(setRes[1]!.ok, false);
+      assert.deepEqual(setRes[2], { ok: true, value: true });
+      const verifyLinks = await client.getLinkContents([link1!, link2!]);
+      assert.deepEqual(verifyLinks, [
+        { type: 'string', value: 'MUTATED_1' },
+        { type: 'string', value: 'MUTATED_2' },
+      ]);
+
+      // C6: createEvents([valid, deleted]) rolls back valid subscription with ZERO live event leaks!
+      const leakedEvents: ScWireEventFrame[] = [];
+      const unsub = client.subscribeEvent((e) => leakedEvents.push(e));
+      try {
+        await assert.rejects(
+          () =>
+            client.createEvents([
+              { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: nodeA! },
+              { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: tempToDelete! },
+            ]),
+          (e: unknown) => e instanceof ScServerError && e.code === 'RPC_ERROR',
+        );
+        // Trigger outgoing arc on nodeA — if subscription #0 leaked, an event would arrive!
+        const [probeArc] = await client.createElements([
+          {
+            el: 'edge',
+            type: ScType.ConstPermPosArc,
+            src: { type: 'addr', value: nodeA! },
+            trg: { type: 'addr', value: link1! },
+          },
+        ]);
+        toDelete.push(probeArc!);
+        await new Promise((r) => setTimeout(r, 120));
+        assert.equal(leakedEvents.length, 0, 'Rolled-back createEvents must NOT leak live server subscriptions');
+
+        // Note: `probeArc` may reuse `tempToDelete`'s freed slot in sc-machine's allocator, so use an unallocated addr!
+        const settledEv = await client.createEventsSettled([
+          { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: nodeA! },
+          { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: 999_999_999 },
+        ]);
+        const createdSettledIds = settledEv.filter((o) => o.ok).map((o) => o.value);
+        try {
+          assert.equal(settledEv[0]!.ok, true);
+          assert.equal(settledEv[1]!.ok, false);
+        } finally {
+          if (createdSettledIds.length > 0) {
+            await client.destroyEvents(createdSettledIds);
+          }
+        }
+      } finally {
+        unsub();
+      }
+
+      // C9: nonce-link session marker detects RAM loss AND slot reuse even when built-in keynode addrs are unchanged!
+      await cache.findKeynodes(['nrel_main_idtf', 'nrel_system_identifier', 'action']);
+      const markerAddr = await cache.establishSessionMarker();
+      assert.equal(await cache.verifyServerIdentity(), true);
+      // Overwriting marker link content simulates another client reusing the same deterministic slot after restart!
+      await client.setLinkContents([{ addr: markerAddr, type: 'string', data: 'different-session-nonce' }]);
+      assert.equal(await cache.verifyServerIdentity(), false);
+      assert.equal(cache.size, 0);
+      await client.deleteElements([markerAddr]);
+
+      // C5: valid scientific float32 (1e30) round-trips AND succeeds in searchLinksByContents!
+      const [sciFloatLink] = await client.createElements([
+        { el: 'link', type: ScType.ConstNodeLink, content: 1e30, contentType: 'float' },
+      ]);
+      toDelete.push(sciFloatLink!);
+      const sciFound = await client.searchLinksByContents([1e30]);
+      assert.ok(sciFound[0]!.includes(sciFloatLink!));
+
+      // M8 + O1: mixed valid/Cyrillic/whitespace findKeynodes + concurrent cold-cache coalescing
+      const mixed = await cache.findKeynodes(['nrel_main_idtf', 'привет_мир', '   ']);
+      assert.ok((mixed.get('nrel_main_idtf') ?? 0) > 0);
+      assert.equal(mixed.get('привет_мир'), 0);
+      assert.equal(mixed.get('   '), 0);
+
+      cache.clear();
+      const herd = await Promise.all(Array.from({ length: 50 }, () => cache.findKeynode('nrel_main_idtf')));
+      assert.ok(herd[0]! > 0 && herd.every((a) => a === herd[0]));
+
+      // C5, C11, M13 quick client-side guards
+      await assert.rejects(() => client.searchLinksByContents([2_147_483_648]), ScServerError);
+      await assert.rejects(() => client.searchLinksByContentSubstrings(['']), ScServerError);
+      await assert.rejects(
+        () =>
+          client.generateByTemplate({
+            kind: 'triples',
+            triples: [
+              [
+                { type: 'addr', value: nodeA! },
+                { type: 'type', value: ScType.VarPermPosArc },
+                { type: 'type', value: ScType.Unknown },
+              ],
+            ],
+          }),
+        ScServerError,
+      );
+    } finally {
+      if (toDelete.length > 0) await client.deleteElements(toDelete);
+      // M5: >123B UTF-8 close reason on real Node 22 WHATWG WebSocket produces 0 protocol errors!
+      await transport.disconnect(1000, 'Ж'.repeat(70));
+      assert.equal(protoErrors.length, 0);
+    }
+  },
+);
+
+test(
+  'Live smoke (Phase 2.2 Audit regressions C1–C13, M1–M7, M14, M15, M17): real sc-server@0.10.2 verification',
+  { skip: SKIP_REASON },
+  async () => {
+    const transport = createLiveTransport();
+    await transport.connect(LIVE_WS_URL);
+    const client = new ScProtocolClient(transport);
+    const keynodes = new KeynodeCache(client);
+    const puller = new GraphPuller(client, keynodes);
+    const stamp = Date.now();
+    const wsBase = `ostis_live_p22_audit_${stamp}`;
+    const toCleanup = new Set<number>();
+    const hookTrack = {
+      onCreatedAddrs: (addrs: readonly number[]) => {
+        for (const a of addrs) toCleanup.add(a);
+      },
+    };
+
+    try {
+      const langRuAddr = (await keynodes.findKeynode('lang_ru'))!;
+      const langEnAddr = (await keynodes.findKeynode('lang_en'))!;
+      const nrelMainAddr = (await keynodes.findKeynode('nrel_main_idtf'))!;
+
+      // C2: deleting reused KB keynode & pulled `lang_ru` must NEVER destroy KB nodes or external arcs!
+      const [kbNode, extPeer, extArc] = await client.createElements([
+        { el: 'node', type: ScType.ConstNodeClass },
+        { el: 'node', type: ScType.ConstNode },
+        { el: 'edge', type: ScType.ConstPermPosArc, src: { type: 'ref', value: 0 }, trg: { type: 'ref', value: 1 } },
+      ]);
+      const nrelSysAddr = (await keynodes.findKeynode('nrel_system_identifier'))!;
+      const kbIdtf = `live_kb_c2_${stamp}`;
+      const [kbSysLink, kbSysCommon, kbSysNrel] = await client.createElements([
+        { el: 'link', type: ScType.ConstNodeLink, content: kbIdtf, contentType: 'string' },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: kbNode! },
+          trg: { type: 'ref', value: 0 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelSysAddr },
+          trg: { type: 'ref', value: 1 },
+        },
+      ]);
+      for (const a of [kbNode!, extPeer!, extArc!, kbSysLink!, kbSysCommon!, kbSysNrel!]) toCleanup.add(a);
+
+      const c2Ledger = new AuxAddrLedger();
+      const c2Pusher = new GraphPusher(client, keynodes, c2Ledger);
+      const c2Doc = createDocument();
+      const nKb = createNode(c2Doc, { scType: ScType.ConstNodeClass.value, systemIdtf: kbIdtf });
+      const nRu = createNode(c2Doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_ru' });
+      const c2Rep0 = await c2Pusher.pushProjection(projectDocumentSemantics(c2Doc), {
+        workspaceIdtf: `${wsBase}_c2`,
+        mutationHook: hookTrack,
+      });
+      for (const [id, addr] of c2Rep0.assignedAddrs) c2Doc.elements.get(id)!.scAddr = addr;
+      const c2Synced0 = projectDocumentSemantics(c2Doc);
+
+      // Change type on reused KB node -> warns only, never destroys `kbNode` or `extArc`!
+      nKb.scType = ScType.ConstNodeTuple.value;
+      const c2ProjType = projectDocumentSemantics(c2Doc);
+      const c2RepType = await c2Pusher.pushDelta(
+        computeSemanticDelta(c2Synced0, c2ProjType, { ignoreScAddr: true }),
+        c2ProjType,
+        { previousProjection: c2Synced0, workspaceIdtf: `${wsBase}_c2`, mutationHook: hookTrack },
+      );
+      assert.ok(c2RepType.warnings.length > 0);
+      const [kbAfterType, extArcAfterType] = await client.checkElements([kbNode!, extArc!]);
+      assert.equal(kbAfterType!.value, ScType.ConstNodeClass.value);
+      assert.ok(extArcAfterType!.value > 0);
+
+      // Delete both from canvas -> KB nodes & external arc remain alive!
+      const c2Synced1 = projectDocumentSemantics(c2Doc);
+      c2Doc.elements.delete(nKb.id);
+      c2Doc.elements.delete(nRu.id);
+      const c2ProjDel = projectDocumentSemantics(c2Doc);
+      await c2Pusher.pushDelta(computeSemanticDelta(c2Synced1, c2ProjDel, { ignoreScAddr: true }), c2ProjDel, {
+        previousProjection: c2Synced1,
+        workspaceIdtf: `${wsBase}_c2`,
+      });
+      const [kbAfterDel, extAfterDel, ruAfterDel] = await client.checkElements([kbNode!, extArc!, langRuAddr]);
+      assert.equal(kbAfterDel!.value, ScType.ConstNodeClass.value);
+      assert.ok(extAfterDel!.value > 0);
+      assert.equal(ruAfterDel!.value, ScType.ConstNodeClass.value);
+
+      // C2: Delete -> Ctrl+Z resurrect -> 2nd Delete of reused KB keynode MUST still keep `kbNode` & `extArc` alive!
+      c2Doc.elements.set(nKb.id, { ...nKb, scAddr: kbNode! });
+      const c2ProjUndo = projectDocumentSemantics(c2Doc);
+      await c2Pusher.pushDelta(computeSemanticDelta(c2ProjDel, c2ProjUndo, { ignoreScAddr: true }), c2ProjUndo, {
+        previousProjection: c2ProjDel,
+        workspaceIdtf: `${wsBase}_c2`,
+        mutationHook: hookTrack,
+      });
+      c2Doc.elements.delete(nKb.id);
+      const c2ProjDel2 = projectDocumentSemantics(c2Doc);
+      await c2Pusher.pushDelta(computeSemanticDelta(c2ProjUndo, c2ProjDel2, { ignoreScAddr: true }), c2ProjDel2, {
+        previousProjection: c2ProjUndo,
+        workspaceIdtf: `${wsBase}_c2`,
+      });
+      const [kbAfterDel2, extAfterDel2] = await client.checkElements([kbNode!, extArc!]);
+      assert.equal(kbAfterDel2!.value, ScType.ConstNodeClass.value);
+      assert.ok(extAfterDel2!.value > 0);
+
+      // C3 + C4 + C6 + C10 + C12 + M6 + M17 on live server
+      const miscLedger = new AuxAddrLedger();
+      const miscPusher = new GraphPusher(client, keynodes, miscLedger);
+      const miscDoc = createDocument();
+      createNode(miscDoc, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'real', mimeType: 'content/term', fileName: '', visible: true, data: '1e-50' },
+      });
+      const nBadIdtf = createNode(miscDoc, {
+        scType: ScType.ConstNode.value,
+        systemIdtf: '__',
+        mainIdtfs: { __: 'bad', lang_ru: `Живой C6 ${stamp}` },
+      });
+      const m6a = createNode(miscDoc, { scType: ScType.ConstNode.value });
+      const m6b = createNode(miscDoc, { scType: ScType.ConstNode.value });
+      const m6Edge = createPair(miscDoc, { scType: ScType.ConstCommonEdge.value, beginId: m6a.id, endId: m6b.id });
+
+      const miscProj0 = projectDocumentSemantics(miscDoc);
+      // C12: concurrent double push rejects 2nd call cleanly with zero duplicates
+      const [firstRes, secondRes] = await Promise.allSettled([
+        miscPusher.pushProjection(miscProj0, { workspaceIdtf: `${wsBase}_misc`, mutationHook: hookTrack }),
+        miscPusher.pushProjection(miscProj0, { workspaceIdtf: `${wsBase}_misc`, mutationHook: hookTrack }),
+      ]);
+      assert.equal(firstRes.status, 'fulfilled');
+      assert.equal(secondRes.status, 'rejected');
+      const miscRep0 = (firstRes as PromiseFulfilledResult<Awaited<ReturnType<GraphPusher['pushProjection']>>>).value;
+      for (const [id, addr] of miscRep0.assignedAddrs) miscDoc.elements.get(id)!.scAddr = addr;
+      const miscSynced0 = projectDocumentSemantics(miscDoc);
+
+      // M6: swap CommonEdge endpoints `(A, B) -> (B, A)` -> must NOT recreate!
+      const origEdgeAddr = m6Edge.scAddr!;
+      m6Edge.beginId = m6b.id;
+      m6Edge.endId = m6a.id;
+      const swappedProj = projectDocumentSemantics(miscDoc);
+      const swapRep = await miscPusher.pushProjection(swappedProj, {
+        workspaceIdtf: `${wsBase}_misc`,
+        mutationHook: hookTrack,
+      });
+      assert.equal(swapRep.assignedAddrs.has(m6Edge.id), false);
+      assert.ok((await client.checkElements([origEdgeAddr]))[0]!.value > 0);
+
+      // C6: externally delete `mainIdtf` link on live server -> edit recreates 4-tuple cleanly!
+      const deadMainLink = miscLedger.getMainIdtfRecord(nBadIdtf.id, 'lang_ru')!.linkAddr;
+      await client.deleteElements([deadMainLink]);
+      nBadIdtf.mainIdtfs = { __: 'bad', lang_ru: `Восстановлен C6 ${stamp}` };
+      const c6Proj = projectDocumentSemantics(miscDoc);
+      await miscPusher.pushDelta(computeSemanticDelta(miscSynced0, c6Proj, { ignoreScAddr: true }), c6Proj, {
+        previousProjection: miscSynced0,
+        workspaceIdtf: `${wsBase}_misc`,
+        mutationHook: hookTrack,
+      });
+      const pulledMisc = await puller.pullStructure(`${wsBase}_misc`);
+      const pulledBad = [...pulledMisc.projection.elements.values()].find((e) => e.scAddr === nBadIdtf.scAddr)!;
+      assert.equal(pulledBad.mainIdtfs['lang_ru'], `Восстановлен C6 ${stamp}`);
+
+      // C8: real multi-contour `infosec_kb.scs` pushes to live server with 0 duplicate systemIdtf warnings!
+      const infoDoc = readScs(readFileSync('src/app/samples/infosec_kb.scs', 'utf8')).document;
+      const infoProj = projectDocumentSemantics(infoDoc);
+      const infoRep = await new GraphPusher(client, keynodes, new AuxAddrLedger()).pushProjection(infoProj, {
+        workspaceIdtf: `${wsBase}_infosec`,
+        mutationHook: hookTrack,
+      });
+      assert.equal(
+        infoRep.warnings.filter((w) => w.includes('duplicate systemIdtf')).length,
+        0,
+        'C8: infosec_kb.scs must push to live sc-server with 0 duplicate systemIdtf warnings',
+      );
+
+      // M14: TWO nodes sharing ONE `nrel_main_idtf` link tagged with `lang_ru` + `lang_en` on live server -> edit only node1 `lang_ru`!
+      const m14WsIdtf = `${wsBase}_m14`;
+      const m14WsAddr = (await keynodes.resolveKeynodes([{ idtf: m14WsIdtf, elType: ScType.ConstNodeStructure }])).get(
+        m14WsIdtf,
+      )!;
+      toCleanup.add(m14WsAddr);
+      const m14Created = await client.createElements([
+        { el: 'node', type: ScType.ConstNodeClass },
+        { el: 'node', type: ScType.ConstNodeClass },
+        { el: 'link', type: ScType.ConstNodeLink, content: `OSTIS_${stamp}`, contentType: 'string' },
+        { el: 'edge', type: ScType.ConstCommonArc, src: { type: 'ref', value: 0 }, trg: { type: 'ref', value: 2 } },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelMainAddr },
+          trg: { type: 'ref', value: 3 },
+        },
+        { el: 'edge', type: ScType.ConstCommonArc, src: { type: 'ref', value: 1 }, trg: { type: 'ref', value: 2 } },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelMainAddr },
+          trg: { type: 'ref', value: 5 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: langRuAddr },
+          trg: { type: 'ref', value: 2 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: langEnAddr },
+          trg: { type: 'ref', value: 2 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: m14WsAddr },
+          trg: { type: 'ref', value: 0 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: m14WsAddr },
+          trg: { type: 'ref', value: 1 },
+        },
+      ]);
+      for (const a of m14Created) toCleanup.add(a);
+      const m14NodeAddr = m14Created[0]!;
+      const m14PeerAddr = m14Created[1]!;
+
+      const m14Ledger = new AuxAddrLedger();
+      const pulledM14 = await puller.pullStructure(m14WsIdtf, { ledger: m14Ledger });
+      const m14Store = new DocumentSessionStore(createDocument());
+      m14Store.applyExternalDelta(pulledM14.delta, { recordInHistory: false });
+      const m14Prev = projectDocumentSemantics(m14Store.getDocument());
+      const m14Local = [...m14Store.getDocument().elements.values()].find((e) => e.scAddr === m14NodeAddr)!;
+      m14Local.mainIdtfs = { lang_ru: `ОСТИС_${stamp}`, lang_en: `OSTIS_${stamp}` };
+      const m14Next = projectDocumentSemantics(m14Store.getDocument());
+      await new GraphPusher(client, keynodes, m14Ledger).pushDelta(
+        computeSemanticDelta(m14Prev, m14Next, { ignoreScAddr: true }),
+        m14Next,
+        { previousProjection: m14Prev, workspaceIdtf: m14WsIdtf, mutationHook: hookTrack },
+      );
+      const repulledM14 = await puller.pullStructure(m14WsIdtf);
+      const repulledM14Node = [...repulledM14.projection.elements.values()].find((e) => e.scAddr === m14NodeAddr)!;
+      const repulledM14Peer = [...repulledM14.projection.elements.values()].find((e) => e.scAddr === m14PeerAddr)!;
+      assert.deepEqual(repulledM14Node.mainIdtfs, { lang_ru: `ОСТИС_${stamp}`, lang_en: `OSTIS_${stamp}` });
+      assert.deepEqual(repulledM14Peer.mainIdtfs, { lang_ru: `OSTIS_${stamp}`, lang_en: `OSTIS_${stamp}` });
+    } finally {
+      for (const suffix of ['_c2', '_misc', '_infosec', '_m14']) {
+        const wsAddr = await keynodes.findKeynode(`${wsBase}${suffix}`);
+        if (wsAddr !== null && wsAddr > 0) toCleanup.add(wsAddr);
+      }
+      if (toCleanup.size > 0) {
+        await client.deleteElements([...toCleanup]);
       }
       await transport.disconnect();
     }

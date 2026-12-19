@@ -20,10 +20,10 @@ export function handleKeyDown(host: GestureHost & SpaceState, sample: KeySample)
   const mod = (sample.ctrlKey ?? false) || (sample.metaKey ?? false);
   const lower = sample.key.toLowerCase();
 
-  if (mod && lower === 'z') {
+  if (mod && (lower === 'z' || sample.code === 'KeyZ')) {
     return sample.shiftKey ? host.redo() : host.undo();
   }
-  if (mod && lower === 'y') {
+  if (mod && (lower === 'y' || sample.code === 'KeyY')) {
     return host.redo();
   }
   if (!mod && (sample.key === 'Delete' || sample.key === 'Backspace')) {
@@ -41,7 +41,7 @@ export function handleKeyDown(host: GestureHost & SpaceState, sample: KeySample)
     }
     return false;
   }
-  if (!mod && !sample.altKey) {
+  if (!mod && !sample.altKey && Object.hasOwn(TOOL_BY_DIGIT, sample.key)) {
     const tool = TOOL_BY_DIGIT[sample.key];
     if (tool !== undefined) {
       host.setTool(tool);

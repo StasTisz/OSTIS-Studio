@@ -1,4 +1,5 @@
 import {
+  NO_PARENT,
   copyInferredScType,
   type GwfDocumentMeta,
   type Point,
@@ -13,8 +14,20 @@ import {
 } from './model.ts';
 import { isValidNodeScType, isValidPairScType, ScType, syncNodeLinkBit } from './types.ts';
 
-/** `parentId` value of objects that are not inside a contour. */
-export const NO_PARENT = '0';
+export { NO_PARENT };
+export { validateDocument, type ScgIssue } from './validateDocument.ts';
+
+function assertFinitePoint(point: Point, label: string): void {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    throw new Error(`${label} must have finite coordinates, got (${point.x}, ${point.y})`);
+  }
+}
+
+function assertValidDot(dot: number, label: string): void {
+  if (!Number.isFinite(dot) || dot < 0) {
+    throw new Error(`${label} must be a finite number >= 0, got ${dot}`);
+  }
+}
 
 /** Creates an empty `ScgDocument`, optionally seeded with source-format metadata. */
 export function createDocument(init: { gwf?: Partial<GwfDocumentMeta> } = {}): ScgDocument {
@@ -109,7 +122,8 @@ function copyMainIdtfs(src?: Readonly<Record<string, string>>): Record<string, s
   const out: Record<string, string> = {};
   if (src === undefined) return out;
   for (const [lang, value] of Object.entries(src)) {
-    if (value.length > 0) out[lang] = value;
+    if (lang === '__proto__' || value.length === 0) continue;
+    out[lang] = value;
   }
   return out;
 }
@@ -121,10 +135,18 @@ function copyMainIdtfs(src?: Readonly<Record<string, string>>): Record<string, s
 export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): ScgNode {
   const contentKind = init.content?.kind ?? 'empty';
   const rawScType = init.scType ?? ScType.ConstNode.value;
+  if (!isValidNodeScType(rawScType)) {
+    throw new Error(`Invalid node scType: 0x${rawScType.toString(16)}`);
+  }
   const scType = contentKind !== 'empty' ? syncNodeLinkBit(rawScType, true, false) : rawScType;
   if (!isValidNodeScType(scType)) {
     throw new Error(`Invalid node scType: 0x${scType.toString(16)}`);
   }
+  if (init.inferredScType !== undefined && !isValidNodeScType(init.inferredScType)) {
+    throw new Error(`Invalid node inferredScType: 0x${init.inferredScType.toString(16)}`);
+  }
+  const pos = init.pos !== undefined ? { x: init.pos.x, y: init.pos.y } : { x: 0, y: 0 };
+  assertFinitePoint(pos, 'Node position');
   return {
     kind: 'node',
     id: id ?? nextId(doc),
@@ -136,7 +158,7 @@ export function buildNode(doc: ScgDocument, init: NewNodeInit, id?: string): Scg
     scType,
     ...copyInferredScType(init),
     ...(init.visualAliasOfId !== undefined ? { visualAliasOfId: init.visualAliasOfId } : {}),
-    pos: init.pos !== undefined ? { x: init.pos.x, y: init.pos.y } : { x: 0, y: 0 },
+    pos,
     content: {
       kind: contentKind,
       mimeType: init.content?.mimeType ?? '',
@@ -173,6 +195,17 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
   if (!isValidPairScType(scType)) {
     throw new Error(`Invalid pair scType: 0x${scType.toString(16)}`);
   }
+  const beginDot = init.beginDot ?? 0;
+  const endDot = init.endDot ?? 0;
+  assertValidDot(beginDot, 'Pair beginDot');
+  assertValidDot(endDot, 'Pair endDot');
+  const points =
+    init.points !== undefined
+      ? init.points.map((p) => {
+          assertFinitePoint(p, 'Pair point');
+          return { x: p.x, y: p.y };
+        })
+      : [];
   return {
     kind: 'pair',
     id: id ?? nextId(doc),
@@ -184,9 +217,9 @@ export function buildPair(doc: ScgDocument, init: NewPairInit, id?: string): Scg
     scType,
     beginId: init.beginId,
     endId: init.endId,
-    beginDot: init.beginDot ?? 0,
-    endDot: init.endDot ?? 0,
-    points: init.points !== undefined ? init.points.map((p) => ({ x: p.x, y: p.y })) : [],
+    beginDot,
+    endDot,
+    points,
     ...(init.extra !== undefined ? { extra: { ...init.extra } } : {}),
   };
 }
@@ -207,6 +240,10 @@ export interface NewBusInit {
 /** Builds a bus without adding it (see `buildNode`). */
 export function buildBus(doc: ScgDocument, init: NewBusInit, id?: string): ScgBus {
   if (init.points.length < 2) throw new Error('A bus needs at least two points');
+  const points = init.points.map((point) => {
+    assertFinitePoint(point, 'Bus point');
+    return { x: point.x, y: point.y };
+  });
   return {
     kind: 'bus',
     id: id ?? nextId(doc),
@@ -216,7 +253,7 @@ export function buildBus(doc: ScgDocument, init: NewBusInit, id?: string): ScgBu
     shapeColor: 0,
     text: {},
     ownerId: init.ownerId,
-    points: init.points.map((point) => ({ ...point })),
+    points,
   };
 }
 
@@ -237,6 +274,10 @@ export interface NewContourInit {
 /** Builds a contour without adding it (see `buildNode`). */
 export function buildContour(doc: ScgDocument, init: NewContourInit, id?: string): ScgContour {
   if (init.points.length < 3) throw new Error('A contour needs at least three points');
+  const points = init.points.map((point) => {
+    assertFinitePoint(point, 'Contour point');
+    return { x: point.x, y: point.y };
+  });
   return {
     kind: 'contour',
     id: id ?? nextId(doc),
@@ -245,68 +286,11 @@ export function buildContour(doc: ScgDocument, init: NewContourInit, id?: string
     parentId: init.parentId ?? NO_PARENT,
     shapeColor: 0,
     text: {},
-    points: init.points.map((point) => ({ ...point })),
+    points,
   };
 }
 
 /** Builds a contour and inserts it into `doc` in one step (see `buildContour`). */
 export function createContour(doc: ScgDocument, init: NewContourInit): ScgContour {
   return addElement(doc, buildContour(doc, init));
-}
-
-/** Structural or referential integrity problem reported by `validateDocument`. */
-export interface ScgIssue {
-  /** Id of the broken element, or null for a document-level problem. */
-  elementId: string | null;
-  message: string;
-}
-
-/**
- * Checks that every reference resolves and every shape is well formed. The GWF reader
- * accepts structurally valid files with broken references (KBE does the same and reports
- * them after loading), so callers run this to learn what is wrong with such a document.
- */
-export function validateDocument(doc: ScgDocument): ScgIssue[] {
-  const issues: ScgIssue[] = [];
-  const issue = (elementId: string, message: string): void => {
-    issues.push({ elementId, message });
-  };
-  const busOwners = new Map<string, string>();
-
-  for (const element of doc.elements.values()) {
-    if (element.parentId !== NO_PARENT) {
-      const parent = doc.elements.get(element.parentId);
-      if (parent === undefined) issue(element.id, `parent "${element.parentId}" does not exist`);
-      else if (parent.kind !== 'contour') issue(element.id, `parent "${parent.id}" is a ${parent.kind}, not a contour`);
-      else if (parent.id === element.id) issue(element.id, 'contains itself');
-    }
-
-    switch (element.kind) {
-      case 'node':
-        break;
-      case 'pair': {
-        for (const [role, targetId] of [
-          ['begin', element.beginId],
-          ['end', element.endId],
-        ] as const) {
-          if (!doc.elements.has(targetId)) issue(element.id, `${role} object "${targetId}" does not exist`);
-        }
-        break;
-      }
-      case 'bus': {
-        const owner = doc.elements.get(element.ownerId);
-        if (owner === undefined) issue(element.id, `owner node "${element.ownerId}" does not exist`);
-        else if (owner.kind !== 'node') issue(element.id, `owner "${owner.id}" is a ${owner.kind}, not a node`);
-        const otherBus = busOwners.get(element.ownerId);
-        if (otherBus !== undefined) issue(element.id, `owner node "${element.ownerId}" already has bus "${otherBus}"`);
-        busOwners.set(element.ownerId, element.id);
-        if (element.points.length < 2) issue(element.id, 'has fewer than two points');
-        break;
-      }
-      case 'contour':
-        if (element.points.length < 3) issue(element.id, 'has fewer than three points');
-        break;
-    }
-  }
-  return issues;
 }

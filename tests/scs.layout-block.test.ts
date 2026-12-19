@@ -6,7 +6,12 @@ import type { Point, ScgContour, ScgNode } from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 import { layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readGwf } from '../src/serialization/gwf/read.ts';
-import { extractScsLayoutBlock, OSTIS_LAYOUT_MARKER } from '../src/serialization/scs/layoutSchema.ts';
+import { applyScsLayout } from '../src/serialization/scs/layoutImport.ts';
+import {
+  extractScsLayoutBlock,
+  MAX_LAYOUT_ALIASES_PER_NODE,
+  OSTIS_LAYOUT_MARKER,
+} from '../src/serialization/scs/layoutSchema.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
 import { assertValidScs } from './helpers/scsCheck.ts';
@@ -190,17 +195,25 @@ test('writeScs({ includeLayout: true }) + readScs lossless round-trips nodes, al
   assert.deepEqual(reBusPair.points, [{ x: 205, y: 210 }]);
 });
 
-test('real GWF samples (kr_variant_100.gwf & infosec_structural_specification.gwf) preserve geometry via @ostis-studio-layout:v1', () => {
-  for (const name of ['kr_variant_100.gwf', 'infosec_structural_specification.gwf']) {
-    const raw = readFileSync(new URL(`../src/app/samples/${name}`, import.meta.url));
+test('real GWF and SCs samples preserve full geometry (nodes, pairs, buses, contours) via @ostis-studio-layout:v1', () => {
+  const gwfCases: [string, string][] = [
+    ['kr_variant_100.gwf', '../src/app/samples/kr_variant_100.gwf'],
+    ['infosec_structural_specification.gwf', '../src/app/samples/infosec_structural_specification.gwf'],
+    ['mercury.gwf', '../standards/gwf-samples/mercury.gwf'],
+    ['venus.gwf', '../standards/gwf-samples/venus.gwf'],
+    ['test1.gwf', '../standards/gwf-samples/test1.gwf'],
+  ];
+  for (const [name, relPath] of gwfCases) {
+    const raw = readFileSync(new URL(relPath, import.meta.url));
     const gwf = readGwf(new Uint8Array(raw));
     const exported = writeScs(gwf.document, { includeLayout: true });
     assertValidScs(exported.text);
 
     const parsed = readScs(exported.text);
     assert.equal(parsed.hasLayout, true, `${name} should restore layout`);
-    assert.deepEqual(parsed.warnings, []);
-    layoutScgDocument(parsed.document, { pinnedIds: parsed.layoutRestoredIds });
+    assert.deepEqual(parsed.warnings, [], `${name} read warnings`);
+    const restoredIds = parsed.layoutRestoredIds!;
+    assert.ok(restoredIds);
 
     const origBuses = [...gwf.document.elements.values()].filter((e) => e.kind === 'bus');
     const reBuses = [...parsed.document.elements.values()].filter((e) => e.kind === 'bus');
@@ -209,7 +222,66 @@ test('real GWF samples (kr_variant_100.gwf & infosec_structural_specification.gw
     const origContours = [...gwf.document.elements.values()].filter((e): e is ScgContour => e.kind === 'contour');
     const reContours = [...parsed.document.elements.values()].filter((e): e is ScgContour => e.kind === 'contour');
     assert.equal(reContours.length, origContours.length, `${name} contour count`);
+
+    // Verify no phantom node inflation and full layout restoration (C1, M3, M10).
+    const reNodes = [...parsed.document.elements.values()].filter((e): e is ScgNode => e.kind === 'node');
+    const rePairs = [...parsed.document.elements.values()].filter((e) => e.kind === 'pair');
+    const origNodes = [...gwf.document.elements.values()].filter((e): e is ScgNode => e.kind === 'node');
+    const unrestoredNodes = reNodes.filter((n) => !restoredIds.has(n.id));
+    const unrestoredPairs = rePairs.filter((p) => !restoredIds.has(p.id));
+    if (name === 'infosec_structural_specification.gwf') {
+      // Only the single cross-contour root hub (`..node_2` referenced from inside `..contour_1`)
+      // creates a local contour proxy node (previously C1 created +20 phantom nodes and 87 unrestored pairs).
+      assert.equal(reNodes.length, origNodes.length + 1, `${name}: no C1 cross-contour phantom clones`);
+      assert.equal(unrestoredNodes.length, 1, `${name}: only the cross-contour proxy hub is unpinned`);
+      const c2 = reContours.find((c) =>
+        Object.values(c.mainIdtfs).includes('Предметная область информационной безопасности'),
+      );
+      assert.ok(c2);
+      assert.equal(
+        reNodes.filter((n) => n.parentId === c2.id && !restoredIds.has(n.id)).length,
+        0,
+        `${name}: 100% of ..contour_2 nodes restored`,
+      );
+      assert.equal(
+        rePairs.filter((p) => p.parentId === c2.id && !restoredIds.has(p.id)).length,
+        0,
+        `${name}: 100% of ..contour_2 pairs restored`,
+      );
+    } else {
+      assert.equal(reNodes.length, origNodes.length, `${name}: exact node count preserved`);
+      assert.equal(unrestoredNodes.length, 0, `${name}: 100% of nodes restored`);
+      assert.equal(unrestoredPairs.length, 0, `${name}: 100% of pairs restored`);
+    }
+
+    layoutScgDocument(parsed.document, { pinnedIds: restoredIds });
   }
+
+  // Contour internal predicates (`c = [* -> rrel_key_sc_element: x;; *];;`) preserve node count & layout (M2).
+  const specSrc = readFileSync(
+    new URL('../standards/metasystem-samples/ostis_standard_specification.scs', import.meta.url),
+    'utf8',
+  );
+  const r1 = readScs(specSrc);
+  layoutScgDocument(r1.document);
+  const expSpec = writeScs(r1.document, { includeLayout: true });
+  assertValidScs(expSpec.text);
+  const r2 = readScs(expSpec.text);
+  assert.deepEqual(r2.warnings, []);
+  const r1Nodes = [...r1.document.elements.values()].filter((e) => e.kind === 'node');
+  const r2Nodes = [...r2.document.elements.values()].filter((e) => e.kind === 'node');
+  const r2Pairs = [...r2.document.elements.values()].filter((e) => e.kind === 'pair');
+  assert.equal(r2Nodes.length, r1Nodes.length, 'ostis_standard_specification: no phantom proxy node (M2)');
+  assert.equal(
+    r2Nodes.filter((n) => !r2.layoutRestoredIds?.has(n.id)).length,
+    0,
+    'ostis_standard_specification: all nodes restored',
+  );
+  assert.equal(
+    r2Pairs.filter((p) => !r2.layoutRestoredIds?.has(p.id)).length,
+    0,
+    'ostis_standard_specification: all pairs restored',
+  );
 });
 
 test('manual edits appended in Notepad preserve saved node coordinates and incrementally lay out new nodes', () => {
@@ -271,4 +343,109 @@ test('corrupted JSON, unsupported version, or spoofed marker inside link text de
   assert.equal(extractScsLayoutBlock(spoofedInLink), undefined);
   const resSpoofed = readScs(spoofedInLink);
   assert.equal(resSpoofed.hasLayout, undefined);
+});
+
+test('layout schema and import resist prototype pollution (C2), bus hijacking (C3), contour cycles (C11), link keys (M13), and DoS limits (m3)', () => {
+  // C2: Object.prototype keys (`toString`, `constructor`, `__proto__`) never crash or pollute prototypes.
+  const protoNodeSrc =
+    'toString -> constructor;;\n/* @ostis-studio-layout:v1 {"version":1,"nodes":{"other":{"x":1,"y":2}}} */\n';
+  const protoNodeRes = readScs(protoNodeSrc);
+  assert.equal(protoNodeRes.hasLayout, false);
+  for (const el of protoNodeRes.document.elements.values()) {
+    if (el.kind === 'node') {
+      assert.ok(Number.isFinite(el.pos.x) && Number.isFinite(el.pos.y));
+    }
+  }
+
+  const protoContourSrc =
+    'toString = [* a -> b;; *];;\n/* @ostis-studio-layout:v1 {"version":1,"nodes":{},"contours":{"other":{"points":[{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":10}]}}} */\n';
+  assert.doesNotThrow(() => readScs(protoContourSrc));
+
+  const protoKeyBlock = extractScsLayoutBlock(
+    'a -> b;; /* @ostis-studio-layout:v1 {"version":1,"nodes":{"__proto__":{"x":1,"y":2},"a":{"x":10,"y":20}}} */',
+  );
+  assert.ok(protoKeyBlock);
+  assert.equal(Object.getPrototypeOf(protoKeyBlock.nodes), null);
+  assert.equal(Object.hasOwn(protoKeyBlock.nodes, '__proto__'), true);
+
+  // C3: Bus hijacking via tampered @ostis-studio-layout:v1 cannot alter graph semantics.
+  const hijackPrimary =
+    'a -> b;;\nc -> d;;\n/* @ostis-studio-layout:v1 {"version":1,"nodes":{"a":{"x":0,"y":0},"b":{"x":10,"y":0},"c":{"x":0,"y":50},"d":{"x":10,"y":50}},"buses":[{"owner":"c","points":[{"x":0,"y":50},{"x":0,"y":100}]}],"edges":{"|a|b|0xc8b0||1":{"beginBus":0}}} */\n';
+  const hijacked1 = writeScs(readScs(hijackPrimary).document).text;
+  assert.match(hijacked1, /\ba -> b;;/);
+  assert.match(hijacked1, /\bc -> d;;/);
+
+  const hijackAttr =
+    'a => nrel_rel: b;;\nc -> d;;\n/* @ostis-studio-layout:v1 {"version":1,"nodes":{"a":{"x":0,"y":0},"b":{"x":10,"y":0},"nrel_rel":{"x":5,"y":5},"c":{"x":0,"y":50},"d":{"x":10,"y":50}},"buses":[{"owner":"c","points":[{"x":0,"y":50},{"x":0,"y":100}]}],"edges":{"attr:|a|b|0x824|nrel_rel|1|nrel_rel|1":{"endBus":0}}} */\n';
+  const hijacked2 = writeScs(readScs(hijackAttr).document).text;
+  assert.match(hijacked2, /\ba => nrel_rel: b;;/);
+
+  const hijackContour =
+    'c1 = [* a -> b;; *];;\nc1 -> x;;\nc1 = [link_c1];;\n/* @ostis-studio-layout:v1 {"version":1,"nodes":{"c1":{"x":10,"y":20,"aliases":[{"x":99,"y":99}]},"x":{"x":50,"y":50}},"buses":[{"owner":"c1","points":[{"x":10,"y":20},{"x":10,"y":80}]}],"edges":{"|c1|x|0xc8b0||1":{"beginBus":0}}} */\n';
+  const hijackedContourDoc = readScs(hijackContour).document;
+  const contourEdge = [...hijackedContourDoc.elements.values()].find(
+    (e) =>
+      e.kind === 'pair' &&
+      hijackedContourDoc.elements.get(e.endId)?.kind === 'node' &&
+      (hijackedContourDoc.elements.get(e.endId) as ScgNode).systemIdtf === 'x',
+  );
+  assert.ok(contourEdge && contourEdge.kind === 'pair');
+  assert.equal(
+    hijackedContourDoc.elements.get(contourEdge.beginId)?.kind,
+    'contour',
+    'contour endpoint must never be hijacked onto a node bus sharing the same key',
+  );
+
+  // C11: applyScsLayout handles cyclic contour parentId without RangeError stack overflow.
+  const cycDoc = createDocument();
+  const cA = createContour(cycDoc, {
+    systemIdtf: 'cA',
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ],
+  });
+  const cB = createContour(cycDoc, {
+    systemIdtf: 'cB',
+    parentId: cA.id,
+    points: [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ],
+  });
+  cA.parentId = cB.id;
+  assert.doesNotThrow(() => applyScsLayout(cycDoc, { version: 1, nodes: {} }));
+
+  // M13: Links with `..my_link` or invalid Cyrillic systemIdtf restore their layout coordinates.
+  const linkDoc = createDocument();
+  const localLink = createNode(linkDoc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: '..my_link',
+    content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'hello' },
+    pos: { x: 111, y: 222 },
+  });
+  const cyrLink = createNode(linkDoc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'Кириллица',
+    content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'текст' },
+    pos: { x: 333, y: 444 },
+  });
+  const linkExp = writeScs(linkDoc, { includeLayout: true });
+  assertValidScs(linkExp.text);
+  const linkRe = readScs(linkExp.text);
+  const reNodes = [...linkRe.document.elements.values()].filter((e): e is ScgNode => e.kind === 'node');
+  const reLocal = reNodes.find((n) => n.content.data === 'hello');
+  const reCyr = reNodes.find((n) => n.content.data === 'текст');
+  assert.ok(reLocal && reCyr);
+  assertPointClose(reLocal.pos, localLink.pos, '..my_link pos');
+  assertPointClose(reCyr.pos, cyrLink.pos, 'cyrillic link pos');
+
+  // m3: Oversized alias array in untrusted JSON layout is rejected cleanly.
+  const hugeAliases = Array.from({ length: MAX_LAYOUT_ALIASES_PER_NODE + 1 }, () => ({ x: 1, y: 2 }));
+  const hugeBlock = extractScsLayoutBlock(
+    `a -> b;; /* @ostis-studio-layout:v1 ${JSON.stringify({ version: 1, nodes: { a: { x: 0, y: 0, aliases: hugeAliases } } })} */`,
+  );
+  assert.equal(hugeBlock, undefined);
 });

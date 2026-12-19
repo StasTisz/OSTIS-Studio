@@ -64,10 +64,16 @@ export interface ResolvedPair {
   readonly scopeId: string;
 }
 
+/** One interleaved entry in a scope's contour emission stage (contour or dependent aliased pair). */
+export type ScopeContourStageItem =
+  { readonly kind: 'contour'; readonly id: string } | { readonly kind: 'pair'; readonly id: string };
+
 /** Ordered emission plan for one SCs scope (`NO_PARENT` or a contour). */
 export interface ScopePlan {
   readonly nodeIds: string[];
   readonly contourIds: string[];
+  /** Interleaved topological order of child contours and cross-contour dependent pairs. */
+  readonly contourStage: ScopeContourStageItem[];
   /** Pairs in this scope emitted BEFORE child contours (a pair inside a child contour references their @alias). */
   readonly pairsBeforeContours: string[];
   /** Remaining pairs in this scope, in topological order. */
@@ -92,6 +98,7 @@ export interface ResolvedScsDocument {
 export interface MutableScopePlan {
   nodeIds: string[];
   contourIds: string[];
+  contourStage: ScopeContourStageItem[];
   pairsBeforeContours: string[];
   pairsAfterContours: string[];
 }

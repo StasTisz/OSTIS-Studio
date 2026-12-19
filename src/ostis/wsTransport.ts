@@ -12,7 +12,12 @@ import {
   encodeOutgoingWireFrame,
   notifyListeners,
   parseIncomingWireFrame,
+  rejectAllPendingRpcRequests,
+  resolveRequestTimeoutMs,
   resolveWsTransportOptions,
+  safeReportProtocolError,
+  sendPendingRpcFrame,
+  type PendingRpcRequest,
   type ResolvedWsTransportOptions,
 } from './transportHelpers.ts';
 import {
@@ -29,13 +34,8 @@ import {
   type WebSocketMessageEventLike,
   type WsTransportOptions,
 } from './types.ts';
-
-interface PendingRequest {
-  readonly action: ScWireAction;
-  readonly timer: OstisTimerHandle;
-  readonly resolve: (response: ScRpcResponse<unknown>) => void;
-  readonly reject: (error: ScServerError) => void;
-}
+import { isValidScAddr } from './wireValidation.ts';
+import { MAX_TIMER_DELAY_MS } from './wireValidation.ts';
 
 interface PendingConnect {
   readonly resolve: () => void;
@@ -62,8 +62,9 @@ export class WsTransport implements ScRpcTransport {
   private handshakeDelayCancel: (() => void) | null = null;
   private lastSocketError: unknown = undefined;
 
-  private readonly pendingRequests = new Map<number, PendingRequest>();
+  private readonly pendingRequests = new Map<number, PendingRpcRequest>();
   private pendingConnect: PendingConnect | null = null;
+  private pendingConnectPromise: Promise<void> | null = null;
   private readonly statusListeners = new Set<ScConnectionStatusListener>();
   private readonly eventListeners = new Set<ScWireEventListener>();
 
@@ -103,9 +104,12 @@ export class WsTransport implements ScRpcTransport {
   }
 
   /** Connects to `url` and completes the post-`onopen` `sc-server` handshake probe before resolving. */
-  async connect(url: string): Promise<void> {
+  connect(url: string): Promise<void> {
     if (this._status === 'connected' && this._endpointUrl === url && this.socket?.readyState === WS_READY_STATE.OPEN) {
-      return;
+      return Promise.resolve();
+    }
+    if (this._status === 'connecting' && this._endpointUrl === url && this.pendingConnectPromise !== null) {
+      return this.pendingConnectPromise;
     }
 
     if (this.socket !== null || this.reconnectTimer !== null || this.pendingConnect !== null) {
@@ -116,16 +120,26 @@ export class WsTransport implements ScRpcTransport {
     this.manualDisconnect = false;
     this.reconnectAttempt = 0;
     const connectToken = ++this.sessionToken;
-    this.setStatus('connecting');
 
+    let resolveConnect!: () => void;
+    let rejectConnect!: (error: ScServerError) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveConnect = resolve;
+      rejectConnect = reject;
+    });
+    this.pendingConnect = { resolve: resolveConnect, reject: rejectConnect };
+    this.pendingConnectPromise = promise;
+
+    this.setStatus('connecting');
     if (connectToken !== this.sessionToken || this.manualDisconnect) {
-      throw new ScServerError('TRANSPORT_CLOSED', 'Connection aborted before socket open');
+      if (this.pendingConnectPromise === promise) {
+        this.settlePendingConnect(new ScServerError('TRANSPORT_CLOSED', 'Connection aborted before socket open'));
+      }
+      return promise;
     }
 
-    return new Promise<void>((resolve, reject) => {
-      this.pendingConnect = { resolve, reject };
-      this.openSocket(url, false);
-    });
+    this.openSocket(url, false);
+    return promise;
   }
 
   /** Cleanly closes the connection, cancels timers, and rejects any in-flight RPC calls. */
@@ -146,11 +160,7 @@ export class WsTransport implements ScRpcTransport {
         action,
       });
     }
-    const rawTimeout = options?.timeoutMs;
-    const timeoutMs =
-      rawTimeout !== undefined && Number.isFinite(rawTimeout) && rawTimeout >= 1
-        ? rawTimeout
-        : this.options.requestTimeoutMs;
+    const timeoutMs = resolveRequestTimeoutMs(options?.timeoutMs, this.options.requestTimeoutMs);
     return this.sendRawRequest<TPayload>(action, payload, timeoutMs, options?.rawPayloadJson);
   }
 
@@ -159,7 +169,7 @@ export class WsTransport implements ScRpcTransport {
   private setStatus(next: ScConnectionStatus): void {
     if (this._status === next) return;
     this._status = next;
-    notifyListeners(this.statusListeners, next);
+    notifyListeners(this.statusListeners, next, this.options.onProtocolError);
   }
 
   private clearConnectTimer(): void {
@@ -198,17 +208,14 @@ export class WsTransport implements ScRpcTransport {
   }
 
   private rejectAllPendingRequests(error: ScServerError): void {
-    for (const [id, pending] of this.pendingRequests) {
-      this.options.scheduler.clearTimeout(pending.timer);
-      this.pendingRequests.delete(id);
-      pending.reject(new ScServerError(error.code, error.message, { action: pending.action, cause: error.cause }));
-    }
+    rejectAllPendingRpcRequests(this.pendingRequests, this.options.scheduler, error);
   }
 
   private settlePendingConnect(error?: ScServerError): void {
     const pending = this.pendingConnect;
     if (pending === null) return;
     this.pendingConnect = null;
+    this.pendingConnectPromise = null;
     if (error !== undefined) {
       pending.reject(error);
     } else {
@@ -291,6 +298,7 @@ export class WsTransport implements ScRpcTransport {
   private async runHandshakeProbe(token: number, isReconnect: boolean): Promise<void> {
     const maxAttempts = this.options.handshakeMaxAttempts;
     let lastError: ScServerError | undefined;
+    let succeeded = false;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (token !== this.sessionToken) {
@@ -309,14 +317,17 @@ export class WsTransport implements ScRpcTransport {
             errors: response.errors,
           });
         }
-        this.reconnectAttempt = 0;
-        const shouldNotifyConnected = this._status !== 'connected';
-        this._status = 'connected';
-        this.settlePendingConnect();
-        if (shouldNotifyConnected) {
-          notifyListeners(this.statusListeners, 'connected');
+        if (
+          !Array.isArray(response.payload) ||
+          response.payload.length !== 1 ||
+          !isValidScAddr(response.payload[0], true)
+        ) {
+          throw new ScServerError('HANDSHAKE_FAILED', 'sc-server handshake probe returned invalid keynodes payload', {
+            action: 'keynodes',
+          });
         }
-        return;
+        succeeded = true;
+        break;
       } catch (err) {
         if (token !== this.sessionToken) return;
         lastError =
@@ -332,6 +343,17 @@ export class WsTransport implements ScRpcTransport {
     }
 
     if (token !== this.sessionToken) return;
+    if (succeeded) {
+      this.reconnectAttempt = 0;
+      const shouldNotifyConnected = this._status !== 'connected';
+      this._status = 'connected';
+      this.settlePendingConnect();
+      if (shouldNotifyConnected) {
+        notifyListeners(this.statusListeners, 'connected', this.options.onProtocolError);
+      }
+      return;
+    }
+
     const handshakeErr = new ScServerError(
       'HANDSHAKE_FAILED',
       `sc-server handshake probe failed after ${maxAttempts} attempt(s): ${lastError?.message ?? 'no response'}`,
@@ -401,12 +423,15 @@ export class WsTransport implements ScRpcTransport {
       this.setStatus('error');
       return;
     }
-    const delayMs = computeBackoffDelayMs(
-      this.reconnectAttempt,
-      this.options.reconnectBaseDelayMs,
-      this.options.reconnectMaxDelayMs,
-      this.options.reconnectJitterRatio,
-      this.options.scheduler.random(),
+    const delayMs = Math.min(
+      MAX_TIMER_DELAY_MS,
+      computeBackoffDelayMs(
+        this.reconnectAttempt,
+        this.options.reconnectBaseDelayMs,
+        this.options.reconnectMaxDelayMs,
+        this.options.reconnectJitterRatio,
+        this.options.scheduler.random(),
+      ),
     );
     const url = this._endpointUrl;
     const scheduledToken = this.sessionToken;
@@ -435,47 +460,25 @@ export class WsTransport implements ScRpcTransport {
 
     const id = ++this.nextRequestId;
     const frame = encodeOutgoingWireFrame(id, action, payload, rawPayloadJson);
-
-    return new Promise<ScRpcResponse<TPayload>>((resolve, reject) => {
-      const timer = this.options.scheduler.setTimeout(() => {
-        if (!this.pendingRequests.delete(id)) return;
-        reject(
-          new ScServerError('TRANSPORT_TIMEOUT', `Request #${id} ("${action}") timed out after ${timeoutMs}ms`, {
-            action,
-          }),
-        );
-      }, timeoutMs);
-
-      this.pendingRequests.set(id, {
-        action,
-        timer,
-        resolve: resolve as (response: ScRpcResponse<unknown>) => void,
-        reject,
-      });
-
-      try {
-        ws.send(frame);
-      } catch (err) {
-        this.options.scheduler.clearTimeout(timer);
-        this.pendingRequests.delete(id);
-        reject(
-          new ScServerError('TRANSPORT_CLOSED', `Failed to send request #${id} ("${action}")`, {
-            action,
-            cause: err,
-          }),
-        );
-      }
-    });
+    return sendPendingRpcFrame<TPayload>(
+      ws,
+      this.pendingRequests,
+      this.options.scheduler,
+      id,
+      action,
+      frame,
+      timeoutMs,
+    );
   }
 
   private handleMessage(event: WebSocketMessageEventLike): void {
     const parsed = parseIncomingWireFrame(event);
     if (parsed.kind === 'error') {
-      this.options.onProtocolError?.(parsed.error);
+      safeReportProtocolError(this.options.onProtocolError, parsed.error);
       return;
     }
     if (parsed.kind === 'event') {
-      notifyListeners(this.eventListeners, parsed.frame);
+      notifyListeners(this.eventListeners, parsed.frame, this.options.onProtocolError);
       return;
     }
     const pending = this.pendingRequests.get(parsed.response.id);

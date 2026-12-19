@@ -4,10 +4,48 @@
  * live-sync entry points (`bindScAddrs`, `applyExternalDelta`) aligned with `ostisBoundary.ts`.
  */
 
+import { NO_PARENT } from '../core/document.ts';
 import { CommandHistory, CompositeCommand, type ScgCommand } from '../core/history.ts';
 import type { ScgDocument } from '../core/model.ts';
 import type { ScAddr, ScMemoryDelta } from '../core/ostisBoundary.ts';
+import { isValidScAddr } from './externalDeltaHelpers.ts';
 import { planExternalDeltaCommands } from './externalDeltaPlanner.ts';
+
+function addUndirectedEdge(adj: Map<string, Set<string>>, a: string, b: string): void {
+  if (a === b) return;
+  let la = adj.get(a);
+  if (la === undefined) {
+    la = new Set<string>();
+    adj.set(a, la);
+  }
+  la.add(b);
+  let lb = adj.get(b);
+  if (lb === undefined) {
+    lb = new Set<string>();
+    adj.set(b, lb);
+  }
+  lb.add(a);
+}
+
+function expandConnectedIds(
+  seeds: ReadonlySet<string>,
+  adj: ReadonlyMap<string, ReadonlySet<string>>,
+  out: Set<string>,
+): void {
+  if (seeds.size === 0) return;
+  const visited = new Set<string>(seeds);
+  const stack = [...seeds];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    out.add(cur);
+    for (const next of adj.get(cur) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+}
 
 /** Options controlling how incoming Stage 2 external deltas interact with `CommandHistory`. */
 export interface ApplyExternalDeltaOptions {
@@ -76,14 +114,18 @@ export class DocumentSessionStore {
   }
 
   undo(): boolean {
+    const prevOwnerByAddr = new Map<ScAddr, string>(this.elementIdByScAddr);
     if (!this.history.undo()) return false;
+    this.reconcileRestoredScAddrs(prevOwnerByAddr);
     this.rebuildScAddrIndex();
     this.revision++;
     return true;
   }
 
   redo(): boolean {
+    const prevOwnerByAddr = new Map<ScAddr, string>(this.elementIdByScAddr);
     if (!this.history.redo()) return false;
+    this.reconcileRestoredScAddrs(prevOwnerByAddr);
     this.rebuildScAddrIndex();
     this.revision++;
     return true;
@@ -113,7 +155,8 @@ export class DocumentSessionStore {
     const nextAddrByElement = new Map<string, ScAddr>(this.scAddrByElementId);
 
     for (const [elementId, addr] of assigned) {
-      if (!this.doc.elements.has(elementId)) continue;
+      const el = this.doc.elements.get(elementId);
+      if (el === undefined || el.kind === 'bus' || !isValidScAddr(addr)) continue;
       const oldAddr = nextAddrByElement.get(elementId);
       if (oldAddr === addr) continue;
       if (oldAddr !== undefined && nextOwnerByAddr.get(oldAddr) === elementId) {
@@ -203,24 +246,65 @@ export class DocumentSessionStore {
     if (options.recordInHistory) {
       this.history.execute(composite);
     } else {
-      // Snapshot parentId & scAddr on surviving elements so implicit orphan reparenting and
-      // ScAddr evictions are accurately classified as direct mutations without over-invalidating
-      // unrelated non-structural commands on referenced endpoints/containers.
+      // Snapshot parentId, scAddr, and pair endpoints on surviving elements so implicit orphan reparenting,
+      // ScAddr evictions, and alias-bus pair reconnections are accurately classified as direct mutations
+      // without over-invalidating unrelated non-structural commands on referenced endpoints/containers.
       const prevParentById = new Map<string, string>();
       const prevAddrById = new Map<string, ScAddr | undefined>();
+      const prevPairEndsById = new Map<string, readonly [string, string]>();
+      const contourAdj = new Map<string, Set<string>>();
+      const pairAdj = new Map<string, Set<string>>();
       for (const el of this.doc.elements.values()) {
         prevParentById.set(el.id, el.parentId);
         prevAddrById.set(el.id, el.scAddr);
+        if (el.kind === 'contour' && el.parentId !== NO_PARENT) {
+          addUndirectedEdge(contourAdj, el.id, el.parentId);
+        } else if (el.kind === 'pair') {
+          prevPairEndsById.set(el.id, [el.beginId, el.endId]);
+          if (this.doc.elements.get(el.beginId)?.kind === 'pair') addUndirectedEdge(pairAdj, el.id, el.beginId);
+          if (this.doc.elements.get(el.endId)?.kind === 'pair') addUndirectedEdge(pairAdj, el.id, el.endId);
+        }
       }
       composite.execute(this.doc);
       const mutatedIds = new Set<string>([...planned.deletedIds, ...planned.updatedIds, ...planned.createdIds]);
+      const changedContourHierarchy = new Set<string>();
+      const changedPairGraph = new Set<string>();
       for (const el of this.doc.elements.values()) {
+        if (el.kind === 'contour' && el.parentId !== NO_PARENT) {
+          addUndirectedEdge(contourAdj, el.id, el.parentId);
+        } else if (el.kind === 'pair') {
+          if (this.doc.elements.get(el.beginId)?.kind === 'pair') addUndirectedEdge(pairAdj, el.id, el.beginId);
+          if (this.doc.elements.get(el.endId)?.kind === 'pair') addUndirectedEdge(pairAdj, el.id, el.endId);
+        }
         if (prevParentById.has(el.id)) {
-          if (prevParentById.get(el.id) !== el.parentId || prevAddrById.get(el.id) !== el.scAddr) {
+          const parentChanged = prevParentById.get(el.id) !== el.parentId;
+          if (parentChanged || prevAddrById.get(el.id) !== el.scAddr) {
             mutatedIds.add(el.id);
+          }
+          if (parentChanged && el.kind === 'contour') {
+            changedContourHierarchy.add(el.id);
+          }
+          if (el.kind === 'pair') {
+            const prevEnds = prevPairEndsById.get(el.id);
+            if (prevEnds !== undefined && (prevEnds[0] !== el.beginId || prevEnds[1] !== el.endId)) {
+              mutatedIds.add(el.id);
+              changedPairGraph.add(el.id);
+            }
+          }
+        } else {
+          if (el.kind === 'contour' && el.parentId !== NO_PARENT) {
+            changedContourHierarchy.add(el.id);
+          } else if (
+            el.kind === 'pair' &&
+            (this.doc.elements.get(el.beginId)?.kind === 'pair' || this.doc.elements.get(el.endId)?.kind === 'pair')
+          ) {
+            changedPairGraph.add(el.id);
           }
         }
       }
+      // Expand structural cycle-bearing components (IN-C2) so multi-hop contour/pair history conflicts cannot form cycles on undo/redo.
+      expandConnectedIds(changedContourHierarchy, contourAdj, mutatedIds);
+      expandConnectedIds(changedPairGraph, pairAdj, mutatedIds);
       const referencedIds = new Set<string>();
       for (const id of composite.getAffectedElementIds()) {
         if (!mutatedIds.has(id)) referencedIds.add(id);
@@ -242,11 +326,39 @@ export class DocumentSessionStore {
     };
   }
 
+  /** Strips stale `scAddr` bindings from elements restored by undo/redo if `bindScAddrs` recycled that address (IN-M1). */
+  private reconcileRestoredScAddrs(prevOwnerByAddr: ReadonlyMap<ScAddr, string>): void {
+    const ownersByAddr = new Map<ScAddr, string[]>();
+    for (const el of this.doc.elements.values()) {
+      if (el.scAddr === undefined) continue;
+      if (!isValidScAddr(el.scAddr)) {
+        delete el.scAddr;
+        continue;
+      }
+      let list = ownersByAddr.get(el.scAddr);
+      if (list === undefined) {
+        list = [];
+        ownersByAddr.set(el.scAddr, list);
+      }
+      list.push(el.id);
+    }
+    for (const [addr, ids] of ownersByAddr) {
+      if (ids.length <= 1) continue;
+      const prevOwner = prevOwnerByAddr.get(addr);
+      const keeperId = prevOwner !== undefined && ids.includes(prevOwner) ? prevOwner : ids[0]!;
+      for (const id of ids) {
+        if (id === keeperId) continue;
+        const el = this.doc.elements.get(id);
+        if (el !== undefined) delete el.scAddr;
+      }
+    }
+  }
+
   private rebuildScAddrIndex(): void {
     this.elementIdByScAddr.clear();
     this.scAddrByElementId.clear();
     for (const el of this.doc.elements.values()) {
-      if (el.scAddr === undefined) continue;
+      if (el.scAddr === undefined || !isValidScAddr(el.scAddr)) continue;
       const prevOwner = this.elementIdByScAddr.get(el.scAddr);
       if (prevOwner !== undefined && prevOwner !== el.id) {
         this.scAddrByElementId.delete(prevOwner);

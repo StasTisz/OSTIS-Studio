@@ -1,15 +1,14 @@
 /*
  * Auxiliary element reconciliation planners and staged ledger commit for `GraphPusher`:
- * handles `nrel_system_identifier`, `nrel_main_idtf`, `nrel_format`, contour membership arcs,
- * and `ostis_studio_workspace` membership arcs cleanly outside the main transaction orchestrator.
- * Pure ES2023 without DOM, Node, or external dependencies.
+ * handles `nrel_system_identifier`, `nrel_main_idtf` (including shared links), `nrel_format`,
+ * contour membership arcs, and `ostis_studio_workspace` membership arcs cleanly outside the
+ * main transaction orchestrator. Pure ES2023 without DOM, Node, or external dependencies.
  */
 
 import { NO_PARENT } from '../core/document.ts';
-import { isValidSystemIdtf } from '../core/model.ts';
 import type { ScAddr, SemanticDocumentProjection, SemanticElementProjection } from '../core/ostisBoundary.ts';
 import { ScType } from '../core/scType.ts';
-import type { AuxAddrLedger } from './auxAddrLedger.ts';
+import type { AuxAddrLedger, SharedMainIdtfAuxRecord } from './auxAddrLedger.ts';
 import {
   encodeScgContentForWire,
   NREL_FORMAT_IDTF,
@@ -18,13 +17,14 @@ import {
 } from './contentCodec.ts';
 import { isSafeRecordKey } from './graphPullHydration.ts';
 import { isLinkProjection, type PendingLedgerState, type ScCreateBatchBuilder } from './graphPushHelpers.ts';
-import type { KeynodeCache } from './keynodeCache.ts';
-import type { KeynodeResolveSpec, ScConnectorEndpointRef, ScSetLinkContentItem } from './types.ts';
+import { mainIdtfCheckKey } from './graphPushKeynodes.ts';
+import { isCoreSystemKeynodeIdtf } from './keynodeConstants.ts';
+import type { ScConnectorEndpointRef, ScSetLinkContentItem } from './types.ts';
+import { isValidWireSystemIdtf } from './wireValidation.ts';
 
 /** Shared context passed into `planElementAuxSync`. */
 export interface AuxSyncContext {
   readonly ledger: AuxAddrLedger;
-  readonly keynodes: KeynodeCache;
   readonly workspaceIdtf: string;
   readonly workspaceAddr: ScAddr;
   readonly resolvedKeynodes: ReadonlyMap<string, ScAddr>;
@@ -33,6 +33,8 @@ export interface AuxSyncContext {
   readonly newElementIds: ReadonlySet<string>;
   readonly reusedSystemIdtfIds: ReadonlySet<string>;
   readonly verifiedExistingSystemIdtfIds: ReadonlySet<string>;
+  readonly occupiedServerSystemIdtfs: ReadonlyMap<string, ScAddr>;
+  readonly deadMainIdtfKeys: ReadonlySet<string>;
   readonly recreateIds: ReadonlySet<string>;
   readonly desiredContoursByMember: ReadonlyMap<string, ReadonlySet<string>>;
   readonly builder: ScCreateBatchBuilder;
@@ -43,75 +45,24 @@ export interface AuxSyncContext {
   readonly warnings: string[];
 }
 
-function addPositive(set: Set<ScAddr>, addr: ScAddr | undefined): void {
-  if (addr !== undefined && Number.isInteger(addr) && addr > 0) set.add(addr);
+/** Adds `addr` to `staleAuxToDelete` ONLY when positive and NOT already marked erased (C11). */
+function addLiveAuxToDelete(set: Set<ScAddr>, ledger: AuxAddrLedger, addr: ScAddr | undefined): void {
+  if (addr !== undefined && Number.isInteger(addr) && addr > 0 && !ledger.isErased(addr)) {
+    set.add(addr);
+  }
 }
 
-/** Collects all unique auxiliary keynodes needed for a push batch (`workspace`, `nrel_*`, `lang_*`, `format_*`). */
-export function collectRequiredPushKeynodes(
-  ledger: AuxAddrLedger,
-  workspaceIdtf: string,
-  elementsToProcess: ReadonlySet<string>,
-  newElementIds: ReadonlySet<string>,
-  reusedSystemIdtfIds: ReadonlySet<string>,
-  verifiedExistingSystemIdtfIds: ReadonlySet<string>,
-  elements: ReadonlyMap<string, SemanticElementProjection>,
-): KeynodeResolveSpec[] {
-  const specs: KeynodeResolveSpec[] = [];
-  const seen = new Set<string>();
-  const addSpec = (idtf: string, elType: ScType): void => {
-    if (idtf.length === 0 || seen.has(idtf)) return;
-    seen.add(idtf);
-    specs.push({ idtf, elType });
-  };
-
-  if (workspaceIdtf.length > 0 && isValidSystemIdtf(workspaceIdtf)) {
-    addSpec(workspaceIdtf, ScType.ConstNodeStructure);
-  }
-
-  for (const id of elementsToProcess) {
-    const el = elements.get(id);
-    if (el === undefined) continue;
-
-    if (
-      el.systemIdtf.length > 0 &&
-      isValidSystemIdtf(el.systemIdtf) &&
-      !reusedSystemIdtfIds.has(id) &&
-      !verifiedExistingSystemIdtfIds.has(id)
-    ) {
-      const prevSys = ledger.getSystemIdtfRecord(id);
-      if (newElementIds.has(id) || prevSys === undefined || prevSys.idtf !== el.systemIdtf) {
-        addSpec('nrel_system_identifier', ScType.ConstNodeNonRole);
-      }
-    }
-
-    for (const [lang, text] of Object.entries(el.mainIdtfs)) {
-      if (text.length === 0 || !isValidSystemIdtf(lang) || !isSafeRecordKey(lang)) continue;
-      const prevMain = ledger.getMainIdtfRecord(id, lang);
-      if (newElementIds.has(id) || prevMain === undefined || ledger.isErased(prevMain.linkAddr)) {
-        addSpec('nrel_main_idtf', ScType.ConstNodeNonRole);
-        addSpec(lang, ScType.ConstNodeClass);
-      }
-    }
-
-    if (isLinkProjection(el)) {
-      const fmt = resolveFormatIdtfForContent(el.content);
-      if (fmt !== undefined) {
-        const prevFmt = ledger.getFormatRecord(id);
-        if (
-          newElementIds.has(id) ||
-          prevFmt === undefined ||
-          prevFmt.formatIdtf !== fmt ||
-          ledger.isErased(prevFmt.commonArcAddr)
-        ) {
-          addSpec(NREL_FORMAT_IDTF, ScType.ConstNodeNonRole);
-          addSpec(fmt, ScType.ConstNodeClass);
-        }
-      }
-    }
-  }
-
-  return specs;
+function detachSharedMainIdtf(
+  elementId: string,
+  lang: string,
+  sharedRec: SharedMainIdtfAuxRecord,
+  ctx: AuxSyncContext,
+): void {
+  // Always detach ONLY this element's own `commonArcAddr` + `nrelArcAddr` (never mutating the shared
+  // `linkAddr` or its `lang_*` arcs, so other pulled or unpulled targets sharing the link remain intact).
+  addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, sharedRec.nrelArcAddr);
+  addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, sharedRec.commonArcAddr);
+  ctx.pending.removedSharedMainIdtfs.push({ elementId, lang });
 }
 
 /** Plans link content, `nrel_format`, `nrel_system_identifier`, `nrel_main_idtf`, contour & workspace arcs for one element. */
@@ -121,6 +72,7 @@ export function planElementAuxSync(
   ctx: AuxSyncContext,
 ): void {
   const id = el.id;
+  const isRecreated = ctx.recreateIds.has(id);
   const isFresh = ctx.newElementIds.has(id);
   const isReused = ctx.reusedSystemIdtfIds.has(id);
   const existingAddr = ctx.liveAddrById.get(id);
@@ -139,12 +91,12 @@ export function planElementAuxSync(
   // 2. `nrel_format` for links
   if (isLinkProjection(el)) {
     const desiredFormat = resolveFormatIdtfForContent(el.content);
-    const prevFmt = ctx.ledger.getFormatRecord(id);
+    const prevFmt = isRecreated ? undefined : ctx.ledger.getFormatRecord(id);
     const prevFmtAlive = prevFmt !== undefined && !ctx.ledger.isErased(prevFmt.commonArcAddr);
     if (prevFmt !== undefined && (!prevFmtAlive || prevFmt.formatIdtf !== desiredFormat)) {
       if (prevFmtAlive) {
-        addPositive(ctx.staleAuxToDelete, prevFmt.nrelArcAddr);
-        addPositive(ctx.staleAuxToDelete, prevFmt.commonArcAddr);
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevFmt.nrelArcAddr);
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevFmt.commonArcAddr);
       }
       ctx.pending.removedFormats.push(id);
     }
@@ -176,30 +128,34 @@ export function planElementAuxSync(
   }
 
   // 3. `nrel_system_identifier`
-  planSystemIdtfSync(el, targetRef, isReused, ctx);
+  planSystemIdtfSync(el, targetRef, isReused, isRecreated, ctx);
 
   // 4. `nrel_main_idtf`
-  planMainIdtfSync(el, targetRef, isFresh, ctx);
+  planMainIdtfSync(el, targetRef, isFresh, isRecreated, ctx);
 
   // 5. Contour membership arcs (including `memberContourIds` clones & pair endpoints in contours)
   const desiredContours = ctx.desiredContoursByMember.get(id) ?? new Set<string>();
-  const prevContours = ctx.ledger.getContourMembershipsForMember(id);
+  const prevContours = isRecreated ? new Map() : ctx.ledger.getContourMembershipsForMember(id);
   for (const [prevContourId, rec] of prevContours) {
     const expectedContourAddr = ctx.liveAddrById.get(prevContourId);
+    if (ctx.recreateIds.has(prevContourId)) {
+      // Old contour will be deleted in Step D (cascade-erasing this arc); only clear the ledger entry.
+      ctx.pending.removedContourArcs.push({ contourId: prevContourId, memberId: id });
+      continue;
+    }
     if (
       !desiredContours.has(prevContourId) ||
-      ctx.recreateIds.has(prevContourId) ||
       (existingAddr !== undefined && rec.memberAddr !== existingAddr) ||
       (expectedContourAddr !== undefined && rec.contourAddr !== expectedContourAddr)
     ) {
-      addPositive(ctx.staleAuxToDelete, rec.arcAddr);
+      addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, rec.arcAddr);
       ctx.pending.removedContourArcs.push({ contourId: prevContourId, memberId: id });
     }
   }
   for (const contourId of desiredContours) {
     const contourRef = ctx.builder.resolveEndpoint(contourId, ctx.liveAddrById);
     if (contourRef === undefined) continue;
-    const prevRec = ctx.ledger.getContourMembershipArc(contourId, id);
+    const prevRec = isRecreated ? undefined : ctx.ledger.getContourMembershipArc(contourId, id);
     const alreadyValid =
       prevRec !== undefined &&
       !ctx.ledger.isErased(prevRec.arcAddr) &&
@@ -232,9 +188,9 @@ export function planElementAuxSync(
     const isWorkspaceItself =
       el.systemIdtf === ctx.workspaceIdtf || (targetRef.type === 'addr' && targetRef.value === ctx.workspaceAddr);
     const isTopLevel = el.parentId === NO_PARENT && !isWorkspaceItself;
-    const prevWs = ctx.ledger.getWorkspaceMembershipArc(ctx.workspaceIdtf, id);
+    const prevWs = isRecreated ? undefined : ctx.ledger.getWorkspaceMembershipArc(ctx.workspaceIdtf, id);
     if (!isTopLevel && prevWs !== undefined) {
-      addPositive(ctx.staleAuxToDelete, prevWs.arcAddr);
+      addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevWs.arcAddr);
       ctx.pending.removedWorkspaceArcs.push({ workspaceIdtf: ctx.workspaceIdtf, memberId: id });
     } else if (isTopLevel) {
       const alreadyValid =
@@ -246,7 +202,7 @@ export function planElementAuxSync(
         prevWs.memberAddr === targetRef.value;
       if (!alreadyValid) {
         if (prevWs !== undefined) {
-          addPositive(ctx.staleAuxToDelete, prevWs.arcAddr);
+          addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevWs.arcAddr);
           ctx.pending.removedWorkspaceArcs.push({ workspaceIdtf: ctx.workspaceIdtf, memberId: id });
         }
         const arcRef = ctx.builder.pushItem({
@@ -272,23 +228,44 @@ function planSystemIdtfSync(
   el: SemanticElementProjection,
   targetRef: ScConnectorEndpointRef,
   isReused: boolean,
+  isRecreated: boolean,
   ctx: AuxSyncContext,
 ): void {
-  const prevSys = ctx.ledger.getSystemIdtfRecord(el.id);
+  const prevSys = isRecreated ? undefined : ctx.ledger.getSystemIdtfRecord(el.id);
   const desiredIdtf = el.systemIdtf;
 
-  if (desiredIdtf.length > 0 && !isValidSystemIdtf(desiredIdtf)) {
+  if (desiredIdtf.length > 0 && !isValidWireSystemIdtf(desiredIdtf)) {
     ctx.warnings.push(`Element "${el.id}": skipped invalid systemIdtf "${desiredIdtf}"`);
     return;
   }
-  if (isReused || ctx.verifiedExistingSystemIdtfIds.has(el.id)) return;
+
+  // Never rename or append a second `nrel_system_identifier` on reused or core KB keynodes (C2, C9).
+  const reusedRec = isRecreated ? undefined : ctx.ledger.getReusedKeynode(el.id);
+  const existingAddr = ctx.liveAddrById.get(el.id);
+  const prevProjIdtf = ctx.previousProjection?.elements.get(el.id)?.systemIdtf;
+  const isProtectedByAddr = !isRecreated && ctx.ledger.isProtectedKeynodeAddr(existingAddr);
+  const protectedIdtf =
+    reusedRec?.idtf ??
+    (prevSys !== undefined && isCoreSystemKeynodeIdtf(prevSys.idtf) ? prevSys.idtf : undefined) ??
+    (prevProjIdtf !== undefined && isCoreSystemKeynodeIdtf(prevProjIdtf) ? prevProjIdtf : undefined) ??
+    (isProtectedByAddr ? (prevSys?.idtf ?? prevProjIdtf ?? desiredIdtf) : undefined);
+  if (isReused || protectedIdtf !== undefined) {
+    if (protectedIdtf !== undefined && desiredIdtf !== protectedIdtf) {
+      ctx.warnings.push(
+        `Element "${el.id}": cannot rename protected/reused KB keynode "${protectedIdtf}" to "${desiredIdtf}"`,
+      );
+    }
+    return;
+  }
+  if (ctx.verifiedExistingSystemIdtfIds.has(el.id)) return;
 
   if (prevSys !== undefined && prevSys.idtf !== desiredIdtf) {
-    addPositive(ctx.staleAuxToDelete, prevSys.nrelArcAddr);
-    addPositive(ctx.staleAuxToDelete, prevSys.commonArcAddr);
-    addPositive(ctx.staleAuxToDelete, prevSys.linkAddr);
+    addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevSys.nrelArcAddr);
+    addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevSys.commonArcAddr);
+    addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, prevSys.linkAddr);
     ctx.pending.removedSystemIdtfs.push(el.id);
-    ctx.keynodes.invalidate(prevSys.idtf);
+    // Defer `keynodes.invalidate` until after `deleteElements(staleAux)` commits (C5)!
+    ctx.pending.invalidatedSystemIdtfs.push(prevSys.idtf);
   }
 
   if (desiredIdtf.length === 0) return;
@@ -298,6 +275,14 @@ function planSystemIdtfSync(
     !ctx.ledger.isErased(prevSys.linkAddr) &&
     targetRef.type === 'addr'
   ) {
+    return;
+  }
+
+  const occupiedOwner = ctx.occupiedServerSystemIdtfs.get(desiredIdtf);
+  if (occupiedOwner !== undefined) {
+    ctx.warnings.push(
+      `Element "${el.id}": systemIdtf "${desiredIdtf}" already belongs to existing KB addr ${occupiedOwner}; skipped duplicate nrel_system_identifier`,
+    );
     return;
   }
 
@@ -344,13 +329,15 @@ function planMainIdtfSync(
   el: SemanticElementProjection,
   targetRef: ScConnectorEndpointRef,
   isFresh: boolean,
+  isRecreated: boolean,
   ctx: AuxSyncContext,
 ): void {
-  const prevRecords = ctx.ledger.getMainIdtfRecordsForElement(el.id);
+  const prevRecords = isRecreated ? new Map() : ctx.ledger.getMainIdtfRecordsForElement(el.id);
+  const prevSharedRecords = isRecreated ? new Map() : ctx.ledger.getSharedMainIdtfRecordsForElement(el.id);
   const desiredEntries = new Map<string, string>();
   for (const [lang, text] of Object.entries(el.mainIdtfs)) {
     if (text.length === 0) continue;
-    if (!isValidSystemIdtf(lang) || !isSafeRecordKey(lang)) {
+    if (!isValidWireSystemIdtf(lang) || !isSafeRecordKey(lang)) {
       ctx.warnings.push(`Element "${el.id}": skipped invalid mainIdtf language "${lang}"`);
       continue;
     }
@@ -359,21 +346,60 @@ function planMainIdtfSync(
 
   for (const [prevLang, rec] of prevRecords) {
     if (!desiredEntries.has(prevLang)) {
-      addPositive(ctx.staleAuxToDelete, rec.nrelArcAddr);
-      addPositive(ctx.staleAuxToDelete, rec.langArcAddr);
-      addPositive(ctx.staleAuxToDelete, rec.commonArcAddr);
-      addPositive(ctx.staleAuxToDelete, rec.linkAddr);
+      if (!ctx.deadMainIdtfKeys.has(mainIdtfCheckKey(el.id, prevLang))) {
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, rec.nrelArcAddr);
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, rec.langArcAddr);
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, rec.commonArcAddr);
+        addLiveAuxToDelete(ctx.staleAuxToDelete, ctx.ledger, rec.linkAddr);
+      }
       ctx.pending.removedMainIdtfs.push({ elementId: el.id, lang: prevLang });
+    }
+  }
+
+  // Detach any shared `mainIdtf` commonArc whenever ANY language on it was removed or edited,
+  // then re-emit dedicated 4-tuples for all surviving languages on that commonArc (M14).
+  const detachedSharedCommonArcs = new Set<ScAddr>();
+  for (const [prevLang, sharedRec] of prevSharedRecords) {
+    const nextText = desiredEntries.get(prevLang);
+    if (nextText === undefined || nextText !== sharedRec.text) {
+      detachedSharedCommonArcs.add(sharedRec.commonArcAddr);
+    }
+  }
+  for (const [prevLang, sharedRec] of prevSharedRecords) {
+    if (detachedSharedCommonArcs.has(sharedRec.commonArcAddr)) {
+      detachSharedMainIdtf(el.id, prevLang, sharedRec, ctx);
     }
   }
 
   for (const [lang, text] of desiredEntries) {
     const prevRec = prevRecords.get(lang);
-    if (!isFresh && prevRec !== undefined && prevRec.linkAddr > 0 && !ctx.ledger.isErased(prevRec.linkAddr)) {
+    const isLinkDead = ctx.deadMainIdtfKeys.has(mainIdtfCheckKey(el.id, lang));
+    if (
+      !isFresh &&
+      prevRec !== undefined &&
+      prevRec.linkAddr > 0 &&
+      !ctx.ledger.isErased(prevRec.linkAddr) &&
+      !isLinkDead
+    ) {
       if (prevRec.text !== text) {
         ctx.linkUpdates.push({ addr: prevRec.linkAddr, type: 'string', data: text });
         ctx.pending.updatedMainIdtfs.push({ elementId: el.id, lang, text });
       }
+      continue;
+    }
+    if (!isFresh && prevRec !== undefined && isLinkDead) {
+      ctx.pending.removedMainIdtfs.push({ elementId: el.id, lang });
+    }
+
+    // Shared `mainIdtf` links: unchanged on intact commonArc = no-op; detached = emit fresh dedicated 4-tuple (M14).
+    const sharedRec = prevSharedRecords.get(lang);
+    if (
+      !isFresh &&
+      prevRec === undefined &&
+      sharedRec !== undefined &&
+      sharedRec.text === text &&
+      !detachedSharedCommonArcs.has(sharedRec.commonArcAddr)
+    ) {
       continue;
     }
 

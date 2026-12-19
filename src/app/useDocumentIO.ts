@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ScgDocument } from '../core/model.ts';
 import type { EditorController } from '../input/controller.ts';
 import { LIGHT_THEME, type RenderTheme } from '../rendering/alphabet.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
@@ -22,17 +23,10 @@ import {
 import { exportSceneToPngBlob, exportSceneToSvgText } from './imageExport.ts';
 import { BUILTIN_SAMPLES, fetchSampleBytes } from './samples.ts';
 
-function triggerDownload(bytes: Uint8Array | string | Blob, fileName: string, mimeType: string): void {
-  const blob =
-    bytes instanceof Blob
-      ? bytes
-      : new Blob([typeof bytes === 'string' ? bytes : new Uint8Array(bytes)], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+const DOWNLOAD_REVOKE_DELAY_MS = 10_000;
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 /** Public React I/O controller interface exposed by `useDocumentIO` to `TopBar` and `App`. */
@@ -63,103 +57,210 @@ export function useDocumentIO(
   saveScsWithLayout = true,
   theme: RenderTheme = LIGHT_THEME,
   hiddenIds?: ReadonlySet<string>,
+  computeHiddenIds?: (doc: ScgDocument) => ReadonlySet<string>,
 ): DocumentIO {
-  const initialSample = BUILTIN_SAMPLES[0];
-  const [docName, setDocName] = useState(initialSample?.fileName ?? 'kr_variant_100.gwf');
+  const [docName, setDocName] = useState('untitled.scs');
   const [saveEncoding, setSaveEncoding] = useState<ByteEncodingName>('utf-8');
-  const [selectedSampleId, setSelectedSampleId] = useState(initialSample?.id ?? 'kr_variant_100_gwf');
+  const [selectedSampleId, setSelectedSampleId] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const isExportingPngRef = useRef(false);
+  const downloadCleanupsRef = useRef<Set<() => void>>(new Set());
+  const showToastRef = useRef(showToast);
+  const computeHiddenIdsRef = useRef(computeHiddenIds);
+
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
+  useEffect(() => {
+    computeHiddenIdsRef.current = computeHiddenIds;
+  }, [computeHiddenIds]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const cleanups = downloadCleanupsRef.current;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      for (const cleanup of [...cleanups]) cleanup();
+      cleanups.clear();
+    };
+  }, []);
+
+  const triggerDownload = useCallback((bytes: Uint8Array | string | Blob, fileName: string, mimeType: string): void => {
+    const blob =
+      bytes instanceof Blob
+        ? bytes
+        : new Blob([typeof bytes === 'string' ? bytes : new Uint8Array(bytes)], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    let scheduled = false;
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      anchor.style.display = 'none';
+      const host = document.body ?? document.documentElement;
+      host.appendChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = (): void => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (downloadCleanupsRef.current.delete(cleanup)) {
+          URL.revokeObjectURL(url);
+        }
+      };
+      downloadCleanupsRef.current.add(cleanup);
+      timer = setTimeout(cleanup, DOWNLOAD_REVOKE_DELAY_MS);
+      scheduled = true;
+    } finally {
+      if (!scheduled) URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  const beginLoadOperation = useCallback((): { seq: number; signal: AbortSignal } => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++loadSeqRef.current;
+    return { seq, signal: ac.signal };
+  }, []);
+
+  const cancelPendingLoads = useCallback((): void => {
+    loadSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  const isCurrentLoad = useCallback(
+    (seq: number, signal?: AbortSignal): boolean =>
+      mountedRef.current && loadSeqRef.current === seq && !(signal?.aborted ?? false),
+    [],
+  );
 
   const applyLoaded = useCallback(
     (loaded: LoadedDocumentResult, fit: boolean, notifyToast: boolean): void => {
-      controller.loadDocument(loaded.document, fit);
+      const nextHidden = computeHiddenIdsRef.current?.(loaded.document);
+      controller.loadDocument(loaded.document, fit, nextHidden);
       setDocName(loaded.fileName);
       setSaveEncoding(loaded.encoding);
-      if (notifyToast) showToast(loaded.toastMessage);
+      if (notifyToast) showToastRef.current(loaded.toastMessage);
     },
-    [controller, showToast],
+    [controller],
   );
 
   // Auto-open the default sample on startup so the canvas starts with valid OSTIS 0.10 SCg.
   useEffect(() => {
     const sample = BUILTIN_SAMPLES[0];
     if (sample === undefined) return;
-    let cancelled = false;
-    void fetchSampleBytes(sample.url)
+    const { seq, signal } = beginLoadOperation();
+    void fetchSampleBytes(sample.url, undefined, signal)
       .then((bytes) => {
-        if (cancelled) return;
+        if (!isCurrentLoad(seq, signal)) return;
         const loaded = decodeSampleDocument(sample.format, bytes, sample.fileName, true);
-        controller.loadDocument(loaded.document, true);
-        setDocName(loaded.fileName);
-        setSaveEncoding(loaded.encoding);
+        applyLoaded(loaded, true, false);
+        setSelectedSampleId(sample.id);
       })
-      .catch(() => {
-        // Keep the empty document if the sample fetch fails.
+      .catch((err) => {
+        if (!isCurrentLoad(seq, signal) || isAbortError(err)) return;
+        setDocName('untitled.scs');
+        setSelectedSampleId('');
+        showToastRef.current('Не удалось загрузить стартовый пример — открыт пустой документ');
       });
     return () => {
-      cancelled = true;
+      if (abortRef.current?.signal === signal) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
     };
-  }, [controller]);
+  }, [applyLoaded, beginLoadOperation, controller, isCurrentLoad]);
 
   const loadScsText = useCallback(
     (text: string, fileName = 'spec_example.scs'): void => {
+      cancelPendingLoads();
       try {
         applyLoaded(decodeScsDocument(text, fileName, compactScsImport), true, true);
+        setSelectedSampleId('');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Ошибка разбора SCs');
+        showToastRef.current(err instanceof Error ? err.message : 'Ошибка разбора SCs');
       }
     },
-    [applyLoaded, compactScsImport, showToast],
+    [applyLoaded, cancelPendingLoads, compactScsImport],
   );
 
   const loadSample = useCallback(
     async (sampleId: string): Promise<void> => {
-      setSelectedSampleId(sampleId);
       const sample = BUILTIN_SAMPLES.find((s) => s.id === sampleId);
       if (sample === undefined) return;
+      const { seq, signal } = beginLoadOperation();
       try {
-        const bytes = await fetchSampleBytes(sample.url);
-        applyLoaded(decodeSampleDocument(sample.format, bytes, sample.fileName, compactScsImport), true, true);
+        const bytes = await fetchSampleBytes(sample.url, undefined, signal);
+        if (!isCurrentLoad(seq, signal)) return;
+        const loaded = decodeSampleDocument(sample.format, bytes, sample.fileName, compactScsImport);
+        applyLoaded(loaded, true, true);
+        setSelectedSampleId(sample.id);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Ошибка загрузки примера');
+        if (!isCurrentLoad(seq, signal) || isAbortError(err)) return;
+        showToastRef.current(err instanceof Error ? err.message : 'Ошибка загрузки примера');
       }
     },
-    [applyLoaded, compactScsImport, showToast],
+    [applyLoaded, beginLoadOperation, compactScsImport, isCurrentLoad],
   );
 
   const openFile = useCallback(
     async (file: File): Promise<void> => {
+      const { seq, signal } = beginLoadOperation();
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!isCurrentLoad(seq, signal)) return;
         applyLoaded(decodeDocumentBytes(bytes, file.name, compactScsImport), true, true);
+        setSelectedSampleId('');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Не удалось прочитать файл');
+        if (!isCurrentLoad(seq, signal) || isAbortError(err)) return;
+        showToastRef.current(err instanceof Error ? err.message : 'Не удалось прочитать файл');
       }
     },
-    [applyLoaded, compactScsImport, showToast],
+    [applyLoaded, beginLoadOperation, compactScsImport, isCurrentLoad],
   );
 
   const newDocument = useCallback((): void => {
+    cancelPendingLoads();
     applyLoaded(createEmptyDocumentResult(), false, true);
-  }, [applyLoaded]);
+    setSelectedSampleId('');
+  }, [applyLoaded, cancelPendingLoads]);
 
   const saveGwf = useCallback((): void => {
     try {
       const encoded = encodeGwfDocument(controller.getDocument(), docName, saveEncoding);
       triggerDownload(encoded.bytes, encoded.fileName, encoded.mimeType);
-      showToast(encoded.toastMessage);
+      showToastRef.current(encoded.toastMessage);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ошибка сохранения GWF');
+      showToastRef.current(err instanceof Error ? err.message : 'Ошибка сохранения GWF');
     }
-  }, [controller, docName, saveEncoding, showToast]);
+  }, [controller, docName, saveEncoding, triggerDownload]);
 
   const downloadScs = useCallback(
     (text: string): void => {
-      const name = `${documentBaseName(docName)}.scs`;
-      triggerDownload(text, name, 'text/plain;charset=utf-8');
-      showToast(`Экспортирован ${name}`);
+      try {
+        const name = `${documentBaseName(docName)}.scs`;
+        triggerDownload(text, name, 'text/plain;charset=utf-8');
+        showToastRef.current(`Экспортирован ${name}`);
+      } catch (err) {
+        showToastRef.current(err instanceof Error ? err.message : 'Ошибка скачивания SCs');
+      }
     },
-    [docName, showToast],
+    [docName, triggerDownload],
   );
 
   const saveScsFile = useCallback((): void => {
@@ -169,11 +270,11 @@ export function useDocumentIO(
         includeLayout: saveScsWithLayout,
       });
       triggerDownload(encoded.text, encoded.fileName, encoded.mimeType);
-      showToast(encoded.toastMessage);
+      showToastRef.current(encoded.toastMessage);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
+      showToastRef.current(err instanceof Error ? err.message : 'Ошибка экспорта SCs');
     }
-  }, [controller, docName, mapStandardKeynodes, saveScsWithLayout, showToast]);
+  }, [controller, docName, mapStandardKeynodes, saveScsWithLayout, triggerDownload]);
 
   const exportSvg = useCallback((): void => {
     try {
@@ -183,26 +284,32 @@ export function useDocumentIO(
       });
       const outName = `${documentBaseName(docName)}.svg`;
       triggerDownload(svg, outName, 'image/svg+xml;charset=utf-8');
-      showToast(`Экспортирован ${outName} (${width}×${height} вектор)`);
+      showToastRef.current(`Экспортирован ${outName} (${width}×${height} вектор)`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ошибка экспорта SVG');
+      showToastRef.current(err instanceof Error ? err.message : 'Ошибка экспорта SVG');
     }
-  }, [controller, docName, hiddenIds, showToast, theme]);
+  }, [controller, docName, hiddenIds, theme, triggerDownload]);
 
   const exportPng = useCallback(async (): Promise<void> => {
+    if (isExportingPngRef.current) return;
+    isExportingPngRef.current = true;
     try {
       const { blob, width, height, scale } = await exportSceneToPngBlob(
         controller.getDocument(),
         controller.getGeometry(),
         { theme, ...(hiddenIds !== undefined ? { hiddenIds } : {}) },
       );
+      if (!mountedRef.current) return;
       const outName = `${documentBaseName(docName)}.png`;
       triggerDownload(blob, outName, 'image/png');
-      showToast(`Экспортирован ${outName} (${width}×${height} px, ${scale.toFixed(1)}×)`);
+      showToastRef.current(`Экспортирован ${outName} (${width}×${height} px, ${scale.toFixed(1)}×)`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
+      if (!mountedRef.current) return;
+      showToastRef.current(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
+    } finally {
+      isExportingPngRef.current = false;
     }
-  }, [controller, docName, hiddenIds, showToast, theme]);
+  }, [controller, docName, hiddenIds, theme, triggerDownload]);
 
   return {
     docName,

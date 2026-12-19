@@ -7,19 +7,37 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const GOLDEN_DIR = fileURLToPath(new URL('../golden/', import.meta.url));
 
-export function checkGolden(name: string, actual: string): void {
-  const path = `${GOLDEN_DIR}${name}`;
+/** Resolves a golden fixture path strictly under `tests/golden/`, rejecting path traversal. */
+export function resolveGoldenPath(name: string, goldenDir: string = GOLDEN_DIR): string {
+  const base = resolve(goldenDir);
+  const target = resolve(base, name);
+  const rel = relative(base, target);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(`Golden path escapes golden directory: "${name}"`);
+  }
+  return target;
+}
+
+export function checkGolden(name: string, actual: string, goldenDir: string = GOLDEN_DIR): void {
+  const target = resolveGoldenPath(name, goldenDir);
   if (process.env['UPDATE_GOLDEN'] === '1') {
-    mkdirSync(GOLDEN_DIR, { recursive: true });
-    writeFileSync(path, actual);
+    if (process.env['CI'] === 'true') {
+      throw new Error('UPDATE_GOLDEN=1 is forbidden when CI=true');
+    }
+    mkdirSync(resolve(goldenDir), { recursive: true });
+    writeFileSync(target, actual);
     return;
   }
-  const expected = readFileSync(path, 'utf8');
+  if (!existsSync(target)) {
+    throw new Error(`Golden file "${name}" is missing (${target}); create it intentionally with UPDATE_GOLDEN=1`);
+  }
+  const expected = readFileSync(target, 'utf8');
   assert.equal(
     actual,
     expected,

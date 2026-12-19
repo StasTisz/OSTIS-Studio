@@ -155,6 +155,8 @@ flowchart LR
 
 </details>
 
+Полная трассировка покрытия, уровней доказательства (`T1–T4`) и открытых пробелов публикуется в **[матрице верификации (`docs/verification-matrix.md`)](docs/verification-matrix.md)**.
+
 ## Быстрый старт и команды
 
 Рекомендуется использовать полноценную онлайн-версию без установки: [stastisz.github.io/OSTIS-Studio](https://stastisz.github.io/OSTIS-Studio/). Для локального запуска требуется **Node.js >= 22.18**:
@@ -181,7 +183,7 @@ npm run dev
 ```text
 ├── assets/          # Логотипы и скриншоты сравнения KBE / OSTIS Studio
 ├── docker/          # Docker Compose для ostis/sc-machine:0.10.2 (SC_MACHINE_IMAGE)
-├── docs/            # Спецификация стандарта 0.10 и SVG-глифы
+├── docs/            # Спецификация стандарта 0.10, матрица верификации и SVG-глифы
 ├── scripts/         # Контракты `check-upstream.mjs`, `check-metasystem.mjs`, `sync-upstream.mjs`
 ├── src/
 │   ├── core/        # Headless-модель SCg, ScType 0.10, история, контракт `ostisBoundary.ts`

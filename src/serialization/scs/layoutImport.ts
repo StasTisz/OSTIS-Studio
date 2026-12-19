@@ -14,6 +14,8 @@ import {
   type PartitionedPairs,
 } from './layoutImportKeys.ts';
 import {
+  MAX_LAYOUT_ALIASES_PER_NODE,
+  MAX_LAYOUT_TOTAL_ALIASES,
   buildAttrEdgeKey,
   buildEdgeSemanticKey,
   type LayoutEdgeEntry,
@@ -31,11 +33,13 @@ function restoreContourPolygons(
   layout: ScsLayoutBlockV1,
   restoredIds: Set<string>,
 ): void {
+  const contours = layout.contours;
+  if (contours === undefined) return;
   for (const el of doc.elements.values()) {
     if (el.kind !== 'contour') continue;
     const cKey = contourKeyById.get(el.id);
-    if (cKey === undefined) continue;
-    const entry = layout.contours?.[cKey];
+    if (cKey === undefined || !Object.hasOwn(contours, cKey)) continue;
+    const entry = contours[cKey];
     if (entry !== undefined && entry.points.length >= 3) {
       el.points = clonePoints(entry.points);
       restoredIds.add(el.id);
@@ -51,15 +55,20 @@ function restoreNodesAndAliases(
   restoredIds: Set<string>,
 ): Map<string, ScgNode[]> {
   const nodeVariantsByKey = new Map<string, ScgNode[]>();
+  let totalAliases = 0;
   for (const node of allNodes) {
     const key = nodeKeyById.get(node.id);
-    if (key === undefined) continue;
+    if (key === undefined || !Object.hasOwn(layout.nodes, key)) continue;
     const entry = layout.nodes[key];
     if (entry === undefined) continue;
     node.pos = { x: entry.x, y: entry.y };
     restoredIds.add(node.id);
     const variants: ScgNode[] = [node];
+    let perNodeAliases = 0;
     for (const aliasPt of entry.aliases ?? []) {
+      if (perNodeAliases >= MAX_LAYOUT_ALIASES_PER_NODE || totalAliases >= MAX_LAYOUT_TOTAL_ALIASES) break;
+      perNodeAliases++;
+      totalAliases++;
       const clone = createNode(doc, {
         scType: node.scType,
         ...copyInferredScType(node),
@@ -103,7 +112,14 @@ function restoreBuses(
   return createdBuses;
 }
 
+function busBelongsToNodeKey(bus: ScgBus, key: string, nodeVariantsByKey: ReadonlyMap<string, ScgNode[]>): boolean {
+  if (key === '') return false;
+  const variants = nodeVariantsByKey.get(key);
+  return variants !== undefined && variants.some((v) => v.id === bus.ownerId);
+}
+
 function applyEdgeLayoutEntry(
+  doc: ScgDocument,
   pair: ScgPair,
   srcKey: string,
   dstKey: string,
@@ -112,18 +128,24 @@ function applyEdgeLayoutEntry(
   createdBuses: readonly (ScgBus | undefined)[],
   restoredIds: Set<string>,
 ): void {
-  const beginBus = entry.beginBus !== undefined ? createdBuses[entry.beginBus] : undefined;
-  if (beginBus !== undefined) pair.beginId = beginBus.id;
-  else if (entry.beginAlias !== undefined) {
-    const clone = nodeVariantsByKey.get(srcKey)?.[entry.beginAlias];
-    if (clone !== undefined) pair.beginId = clone.id;
+  if (doc.elements.get(pair.beginId)?.kind === 'node') {
+    const beginBus = entry.beginBus !== undefined ? createdBuses[entry.beginBus] : undefined;
+    if (beginBus !== undefined && busBelongsToNodeKey(beginBus, srcKey, nodeVariantsByKey)) {
+      pair.beginId = beginBus.id;
+    } else if (entry.beginAlias !== undefined && srcKey !== '') {
+      const clone = nodeVariantsByKey.get(srcKey)?.[entry.beginAlias];
+      if (clone !== undefined) pair.beginId = clone.id;
+    }
   }
 
-  const endBus = entry.endBus !== undefined ? createdBuses[entry.endBus] : undefined;
-  if (endBus !== undefined) pair.endId = endBus.id;
-  else if (entry.endAlias !== undefined) {
-    const clone = nodeVariantsByKey.get(dstKey)?.[entry.endAlias];
-    if (clone !== undefined) pair.endId = clone.id;
+  if (doc.elements.get(pair.endId)?.kind === 'node') {
+    const endBus = entry.endBus !== undefined ? createdBuses[entry.endBus] : undefined;
+    if (endBus !== undefined && busBelongsToNodeKey(endBus, dstKey, nodeVariantsByKey)) {
+      pair.endId = endBus.id;
+    } else if (entry.endAlias !== undefined && dstKey !== '') {
+      const clone = nodeVariantsByKey.get(dstKey)?.[entry.endAlias];
+      if (clone !== undefined) pair.endId = clone.id;
+    }
   }
 
   if (entry.points !== undefined) pair.points = clonePoints(entry.points);
@@ -145,6 +167,7 @@ function restoreEdgesAndAttrArcs(
 ): void {
   const pairEdgeKeyById = new Map<string, string>();
   const edgeOccCounts = new Map<string, number>();
+  const layoutEdges = layout.edges;
 
   const refKeyForEnd = (id: string): string | undefined => {
     const el = doc.elements.get(id);
@@ -158,16 +181,16 @@ function restoreEdgesAndAttrArcs(
     return undefined;
   };
 
-  const remainingPairs = [...pairs.primaryPairs];
+  let remainingPairs: readonly ScgPair[] = pairs.primaryPairs;
   let pairProgress = true;
   while (remainingPairs.length > 0 && pairProgress) {
     pairProgress = false;
-    for (let i = 0; i < remainingPairs.length;) {
-      const pair = remainingPairs[i]!;
+    const nextRemaining: ScgPair[] = [];
+    for (const pair of remainingPairs) {
       const srcKey = refKeyForEnd(pair.beginId);
       const dstKey = refKeyForEnd(pair.endId);
       if (srcKey === undefined || dstKey === undefined) {
-        i++;
+        nextRemaining.push(pair);
         continue;
       }
       const scopeKey = scopeKeyOf(pair.parentId);
@@ -180,16 +203,15 @@ function restoreEdgesAndAttrArcs(
       const edgeKey = buildEdgeSemanticKey(scopeKey, srcKey, dstKey, pair.scType, attrKeys, occ);
       pairEdgeKeyById.set(pair.id, edgeKey);
 
-      const entry = layout.edges?.[edgeKey];
+      const entry = layoutEdges !== undefined && Object.hasOwn(layoutEdges, edgeKey) ? layoutEdges[edgeKey] : undefined;
       if (entry !== undefined) {
-        applyEdgeLayoutEntry(pair, srcKey, dstKey, entry, nodeVariantsByKey, createdBuses, restoredIds);
+        applyEdgeLayoutEntry(doc, pair, srcKey, dstKey, entry, nodeVariantsByKey, createdBuses, restoredIds);
       } else if (restoredIds.has(pair.beginId) && restoredIds.has(pair.endId)) {
         restoredIds.add(pair.id);
       }
-
-      remainingPairs.splice(i, 1);
       pairProgress = true;
     }
+    remainingPairs = nextRemaining;
   }
 
   const attrOccCounts = new Map<string, number>();
@@ -201,9 +223,9 @@ function restoreEdgesAndAttrArcs(
     const occ = (attrOccCounts.get(baseSig) ?? 0) + 1;
     attrOccCounts.set(baseSig, occ);
     const attrKey = buildAttrEdgeKey(targetEdgeKey, attrNodeKey, occ);
-    const entry = layout.edges?.[attrKey];
+    const entry = layoutEdges !== undefined && Object.hasOwn(layoutEdges, attrKey) ? layoutEdges[attrKey] : undefined;
     if (entry !== undefined) {
-      applyEdgeLayoutEntry(arc, attrNodeKey, '', entry, nodeVariantsByKey, createdBuses, restoredIds);
+      applyEdgeLayoutEntry(doc, arc, attrNodeKey, '', entry, nodeVariantsByKey, createdBuses, restoredIds);
     } else if (restoredIds.has(arc.beginId) && restoredIds.has(arc.endId)) {
       restoredIds.add(arc.id);
     }

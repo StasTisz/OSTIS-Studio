@@ -23,7 +23,8 @@ export interface PartitionedPairs {
   readonly attrsOfPrimaryPair: Map<string, ScgPair[]>;
 }
 
-function isImportedAttrArc(doc: ScgDocument, pair: ScgPair): boolean {
+function isImportedAttrArc(doc: ScgDocument, pair: ScgPair, referencedPairIds: ReadonlySet<string>): boolean {
+  if (referencedPairIds.has(pair.id)) return false;
   if (!isMembershipArcScType(pair.scType)) return false;
   const endEl = doc.elements.get(pair.endId);
   const beginEl = doc.elements.get(pair.beginId);
@@ -44,12 +45,16 @@ export function computeContourKeys(doc: ScgDocument): Map<string, string> {
   }
 
   const keyById = new Map<string, string>();
+  const visiting = new Set<string>();
   const resolveKey = (id: string): string => {
     const cached = keyById.get(id);
     if (cached !== undefined) return cached;
+    if (visiting.has(id)) return '';
     const c = contoursById.get(id);
     if (c === undefined) return '';
+    visiting.add(id);
     const parentKey = c.parentId !== NO_PARENT && contoursById.has(c.parentId) ? resolveKey(c.parentId) : '';
+    visiting.delete(id);
     const name = localNames.get(id) ?? '';
     const key = parentKey.length > 0 ? `${parentKey}/${name}` : name;
     keyById.set(id, key);
@@ -62,11 +67,17 @@ export function computeContourKeys(doc: ScgDocument): Map<string, string> {
 
 /** Separates primary edges from attribute membership arcs targeting other pairs. */
 export function partitionPairsAndAttrs(doc: ScgDocument): PartitionedPairs {
+  const referencedPairIds = new Set<string>();
+  for (const el of doc.elements.values()) {
+    if (el.kind !== 'pair') continue;
+    if (doc.elements.get(el.beginId)?.kind === 'pair') referencedPairIds.add(el.beginId);
+    if (doc.elements.get(el.endId)?.kind === 'pair') referencedPairIds.add(el.endId);
+  }
   const primaryPairs: ScgPair[] = [];
   const attrArcs: ScgPair[] = [];
   for (const el of doc.elements.values()) {
     if (el.kind !== 'pair') continue;
-    if (isImportedAttrArc(doc, el)) attrArcs.push(el);
+    if (isImportedAttrArc(doc, el, referencedPairIds)) attrArcs.push(el);
     else primaryPairs.push(el);
   }
   const attrsOfPrimaryPair = new Map<string, ScgPair[]>();
@@ -84,6 +95,7 @@ export function partitionPairsAndAttrs(doc: ScgDocument): PartitionedPairs {
 function assignTupleSetKeys(
   setNodes: readonly ScgNode[],
   pairs: PartitionedPairs,
+  outgoingByNode: ReadonlyMap<string, readonly ScgPair[]>,
   scopeKeyOf: (parentId: string) => string,
   keyForEndpoint: (id: string) => string | undefined,
   nodeKeyById: Map<string, string>,
@@ -98,8 +110,8 @@ function assignTupleSetKeys(
       const scopeKey = scopeKeyOf(node.parentId);
       const tokens: string[] = [];
       let ready = true;
-      for (const pair of pairs.primaryPairs) {
-        if (pair.beginId !== node.id || pair.scType !== ScType.ConstPermPosArc.value) continue;
+      for (const pair of outgoingByNode.get(node.id) ?? []) {
+        if (pair.scType !== ScType.ConstPermPosArc.value) continue;
         const tKey = keyForEndpoint(pair.endId);
         if (tKey === undefined) {
           ready = false;
@@ -130,6 +142,8 @@ function assignTupleSetKeys(
 function assignAnonymousNodeKeys(
   anonNodes: readonly ScgNode[],
   pairs: PartitionedPairs,
+  outgoingByNode: ReadonlyMap<string, readonly ScgPair[]>,
+  incomingByNode: ReadonlyMap<string, readonly ScgPair[]>,
   scopeKeyOf: (parentId: string) => string,
   keyForEndpoint: (id: string) => string | undefined,
   nodeKeyById: Map<string, string>,
@@ -139,18 +153,23 @@ function assignAnonymousNodeKeys(
   for (const node of anonNodes) {
     const scopeKey = scopeKeyOf(node.parentId);
     const tokens: string[] = [];
-    for (const pair of pairs.primaryPairs) {
+    for (const pair of outgoingByNode.get(node.id) ?? []) {
+      if (pair.endId === node.id) continue;
       const attrNames = (pairs.attrsOfPrimaryPair.get(pair.id) ?? [])
         .map((a) => nodeKeyById.get(a.beginId) ?? '')
         .sort()
         .join(',');
-      if (pair.beginId === node.id && pair.endId !== node.id) {
-        const endTok = keyForEndpoint(pair.endId) ?? (anonSet.has(pair.endId) ? 'anon' : 'ref');
-        tokens.push(`out:0x${pair.scType.toString(16)}:${attrNames}:${endTok}`);
-      } else if (pair.endId === node.id && pair.beginId !== node.id) {
-        const begTok = keyForEndpoint(pair.beginId) ?? (anonSet.has(pair.beginId) ? 'anon' : 'ref');
-        tokens.push(`in:0x${pair.scType.toString(16)}:${attrNames}:${begTok}`);
-      }
+      const endTok = anonSet.has(pair.endId) ? 'anon' : (keyForEndpoint(pair.endId) ?? 'ref');
+      tokens.push(`out:0x${pair.scType.toString(16)}:${attrNames}:${endTok}`);
+    }
+    for (const pair of incomingByNode.get(node.id) ?? []) {
+      if (pair.beginId === node.id) continue;
+      const attrNames = (pairs.attrsOfPrimaryPair.get(pair.id) ?? [])
+        .map((a) => nodeKeyById.get(a.beginId) ?? '')
+        .sort()
+        .join(',');
+      const begTok = anonSet.has(pair.beginId) ? 'anon' : (keyForEndpoint(pair.beginId) ?? 'ref');
+      tokens.push(`in:0x${pair.scType.toString(16)}:${attrNames}:${begTok}`);
     }
     tokens.sort();
     nodeKeyById.set(
@@ -178,7 +197,7 @@ export function assignNodeLayoutKeys(
     const scopeKey = scopeKeyOf(node.parentId);
     if (node.content.kind !== 'empty') {
       const sysCandidate =
-        node.systemIdtf !== '' && !node.systemIdtf.startsWith('..') && node.systemIdtf !== node.content.data
+        node.systemIdtf !== '' && node.systemIdtf !== node.content.data
           ? buildScopedKey(scopeKey, node.systemIdtf)
           : undefined;
       if (sysCandidate !== undefined && Object.hasOwn(layout.nodes, sysCandidate)) {
@@ -202,6 +221,25 @@ export function assignNodeLayoutKeys(
     nodeKeyById.set(node.id, allocUniqueKey(keyCounts, buildScopedKey(scopeKey, node.systemIdtf)));
   }
 
+  if (setNodes.length === 0 && anonNodes.length === 0) return nodeKeyById;
+
+  const outgoingByNode = new Map<string, ScgPair[]>();
+  const incomingByNode = new Map<string, ScgPair[]>();
+  for (const pair of pairs.primaryPairs) {
+    let outList = outgoingByNode.get(pair.beginId);
+    if (outList === undefined) {
+      outList = [];
+      outgoingByNode.set(pair.beginId, outList);
+    }
+    outList.push(pair);
+    let inList = incomingByNode.get(pair.endId);
+    if (inList === undefined) {
+      inList = [];
+      incomingByNode.set(pair.endId, inList);
+    }
+    inList.push(pair);
+  }
+
   const keyForEndpoint = (id: string): string | undefined => {
     const el = doc.elements.get(id);
     if (el?.kind === 'contour') return contourKeyById.get(el.id);
@@ -209,7 +247,16 @@ export function assignNodeLayoutKeys(
     return undefined;
   };
 
-  assignTupleSetKeys(setNodes, pairs, scopeKeyOf, keyForEndpoint, nodeKeyById, keyCounts, layout);
-  assignAnonymousNodeKeys(anonNodes, pairs, scopeKeyOf, keyForEndpoint, nodeKeyById, keyCounts);
+  assignTupleSetKeys(setNodes, pairs, outgoingByNode, scopeKeyOf, keyForEndpoint, nodeKeyById, keyCounts, layout);
+  assignAnonymousNodeKeys(
+    anonNodes,
+    pairs,
+    outgoingByNode,
+    incomingByNode,
+    scopeKeyOf,
+    keyForEndpoint,
+    nodeKeyById,
+    keyCounts,
+  );
   return nodeKeyById;
 }

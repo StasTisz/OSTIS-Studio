@@ -633,9 +633,6 @@ test('WsTransport handles already-closed socket, synchronous send() throw, conne
   // Already-CLOSED socket returned by factory rejects immediately instead of hanging
   const closedTransport = new WsTransport({
     scheduler,
-    handshakeMaxAttempts: Number.NaN,
-    requestTimeoutMs: Number.NaN,
-    reconnectJitterRatio: Number.NaN,
     webSocketFactory: (url) => new MockWebSocket(url, WS_READY_STATE.CLOSED),
   });
   await assert.rejects(
@@ -643,6 +640,55 @@ test('WsTransport handles already-closed socket, synchronous send() throw, conne
     (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_CLOSED',
   );
   assert.equal(closedTransport.status, 'error');
+
+  // NaN options actually fall back to defaults (3 handshake attempts, 10_000ms request timeout, 0.2 jitter)
+  {
+    const nanScheduler = new FakeScheduler();
+    nanScheduler.randomValue = 1; // with default jitter 0.2, 1000ms -> 1200ms
+    const nanSockets: MockWebSocket[] = [];
+    let probeCount = 0;
+    const nanTransport = new WsTransport({
+      scheduler: nanScheduler,
+      handshakeTimeoutMs: 100,
+      handshakeRetryDelayMs: 50,
+      handshakeMaxAttempts: Number.NaN,
+      requestTimeoutMs: Number.NaN,
+      reconnectBaseDelayMs: 1_000,
+      reconnectJitterRatio: Number.NaN,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          if (f.type === 'keynodes') {
+            probeCount++;
+            // Drop probes 1 & 2, reply on probe 3 (proving handshakeMaxAttempts fell back to 3!)
+            if (probeCount === 3) replyHandshakeProbe(sock, f);
+          }
+        };
+        nanSockets.push(ws);
+        return ws;
+      },
+    });
+    const pNan = nanTransport.connect('ws://nan-opts:8090');
+    nanSockets[0]!.simulateOpen();
+    await nanScheduler.advanceBy(300);
+    await pNan;
+    assert.equal(probeCount, 3, 'handshakeMaxAttempts: NaN must fall back to 3');
+
+    // Request with omitted timeout must use fallback 10_000ms
+    const reqP = nanTransport.sendRequest('check_elements', [1]);
+    await nanScheduler.advanceBy(9_999);
+    assert.equal(nanTransport.pendingRequestCount, 1);
+    await nanScheduler.advanceBy(1);
+    await assert.rejects(
+      () => reqP,
+      (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_TIMEOUT',
+    );
+
+    // Drop triggers reconnect with fallback jitterRatio = 0.2 (1000 * 1.2 = 1200ms)
+    nanSockets[0]!.simulateRemoteClose();
+    assert.equal(nanScheduler.recordedDelays[nanScheduler.recordedDelays.length - 1], 1_200);
+    await nanTransport.disconnect();
+  }
 
   // Synchronous ws.send() throw during handshake fails cleanly with HANDSHAKE_FAILED
   const sendThrowHandshake = new WsTransport({
@@ -849,4 +895,391 @@ test('WsTransport uses WHATWG-legal close code on handshake failure, falls back 
     (e: unknown) => e instanceof ScServerError && e.code === 'HANDSHAKE_FAILED',
   );
   assert.equal(transport3.status, 'error');
+});
+
+test('Regression C1: throwing statusListener never kills live socket (4002), never bypasses maxReconnectAttempts, never jams FSM', async () => {
+  // 1a. Throw on 'connected' during initial connect: socket must stay OPEN, status 'connected', 2nd listener notified
+  {
+    const scheduler = new FakeScheduler();
+    const protocolErrors: ScServerError[] = [];
+    let socket!: MockWebSocket;
+    const transport = new WsTransport({
+      scheduler,
+      onProtocolError: (e) => protocolErrors.push(e),
+      webSocketFactory: (url) => {
+        socket = new MockWebSocket(url);
+        socket.onSend = (_r, f, ws) => {
+          replyHandshakeProbe(ws, f);
+        };
+        return socket;
+      },
+    });
+    const seenBySecond: string[] = [];
+    transport.subscribeStatus((s) => {
+      if (s === 'connected') throw new Error('UI crash on connected');
+    });
+    transport.subscribeStatus((s) => seenBySecond.push(s));
+
+    const p = transport.connect('ws://c1-init:8090');
+    socket.simulateOpen();
+    await p;
+    assert.equal(transport.status, 'connected');
+    assert.equal(socket.readyState, WS_READY_STATE.OPEN);
+    assert.equal(socket.closeCalls.length, 0);
+    assert.deepEqual(seenBySecond, ['connecting', 'connected']);
+    assert.equal(protocolErrors.length, 1);
+    await transport.disconnect();
+  }
+
+  // 1b. Throw on 'connected' during reconnect: must NOT kill socket or bypass maxReconnectAttempts
+  {
+    const scheduler = new FakeScheduler();
+    const sockets: MockWebSocket[] = [];
+    const transport = new WsTransport({
+      scheduler,
+      reconnectBaseDelayMs: 100,
+      reconnectJitterRatio: 0,
+      maxReconnectAttempts: 2,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          replyHandshakeProbe(sock, f);
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    const p = transport.connect('ws://c1-reconn:8090');
+    sockets[0]!.simulateOpen();
+    await p;
+
+    let reconnectConnected = 0;
+    transport.subscribeStatus((s) => {
+      if (s === 'connected') {
+        reconnectConnected++;
+        throw new Error('Crash during reconnect connected');
+      }
+    });
+
+    sockets[0]!.simulateRemoteClose();
+    await scheduler.advanceBy(100);
+    assert.equal(sockets.length, 2);
+    sockets[1]!.simulateOpen();
+    await flushMicrotasks();
+    assert.equal(transport.status, 'connected');
+    assert.equal(sockets[1]!.readyState, WS_READY_STATE.OPEN);
+    assert.equal(reconnectConnected, 1);
+    assert.equal(scheduler.pendingCount, 0);
+    await transport.disconnect();
+  }
+
+  // 1c. Throw on 'connecting' must NOT jam FSM in 'connecting' with 0 sockets
+  {
+    const scheduler = new FakeScheduler();
+    const sockets: MockWebSocket[] = [];
+    const transport = new WsTransport({
+      scheduler,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          replyHandshakeProbe(sock, f);
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    transport.subscribeStatus((s) => {
+      if (s === 'connecting') throw new Error('Crash on connecting');
+    });
+    const p = transport.connect('ws://c1-connecting:8090');
+    assert.equal(sockets.length, 1);
+    sockets[0]!.simulateOpen();
+    await p;
+    assert.equal(transport.status, 'connected');
+    await transport.disconnect();
+  }
+
+  // 1d. Throw on 'reconnecting' must still schedule reconnectTimer
+  {
+    const scheduler = new FakeScheduler();
+    const sockets: MockWebSocket[] = [];
+    const transport = new WsTransport({
+      scheduler,
+      reconnectBaseDelayMs: 100,
+      reconnectJitterRatio: 0,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          replyHandshakeProbe(sock, f);
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    const p = transport.connect('ws://c1-reconnecting:8090');
+    sockets[0]!.simulateOpen();
+    await p;
+
+    transport.subscribeStatus((s) => {
+      if (s === 'reconnecting') throw new Error('Crash on reconnecting');
+    });
+    sockets[0]!.simulateRemoteClose();
+    assert.equal(transport.status, 'reconnecting');
+    assert.equal(scheduler.pendingCount, 1);
+    await scheduler.advanceBy(100);
+    assert.equal(sockets.length, 2);
+    await transport.disconnect();
+  }
+});
+
+test('Regression C2: throwing eventListener does not crash onmessage and delivers to remaining subscribers', async () => {
+  const scheduler = new FakeScheduler();
+  const protocolErrors: ScServerError[] = [];
+  let socket!: MockWebSocket;
+  const transport = new WsTransport({
+    scheduler,
+    onProtocolError: (e) => protocolErrors.push(e),
+    webSocketFactory: (url) => {
+      socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+      socket.onSend = (_r, f, ws) => {
+        replyHandshakeProbe(ws, f);
+      };
+      return socket;
+    },
+  });
+  await transport.connect('ws://c2-event:8090');
+
+  let secondCalled = false;
+  transport.subscribeEvent(() => {
+    throw new Error('BOOM_EVENT_LISTENER');
+  });
+  transport.subscribeEvent((frame) => {
+    if (frame.eventId === 0) secondCalled = true;
+  });
+
+  assert.doesNotThrow(() => {
+    socket.simulateJsonMessage({ id: 0, status: 1, event: 1, payload: [10, 20, 30], errors: [] });
+  });
+  assert.equal(secondCalled, true);
+  assert.equal(protocolErrors.length, 1);
+  await transport.disconnect();
+});
+
+test('Regression C3 & M5: throwing onProtocolError never aborts disconnect(), and >123B UTF-8 reasons truncate cleanly without splitting surrogates', async () => {
+  const scheduler = new FakeScheduler();
+  let socket!: MockWebSocket;
+  const transport = new WsTransport({
+    scheduler,
+    onProtocolError: () => {
+      throw new Error('Logger crashed');
+    },
+    webSocketFactory: (url) => {
+      socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+      socket.onSend = (_r, f, ws) => {
+        replyHandshakeProbe(ws, f);
+      };
+      return socket;
+    },
+  });
+
+  // C3: invalid close code + throwing onProtocolError must still finish teardown, reject pending RPCs, close socket, and reach 'disconnected'
+  await transport.connect('ws://c3:8090');
+  socket.onSend = undefined;
+  const inflight = transport.sendRequest('check_elements', [1]);
+  await transport.disconnect(1002, 'bad code');
+  await assert.rejects(
+    () => inflight,
+    (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_CLOSED',
+  );
+  assert.equal(transport.status, 'disconnected');
+  assert.equal(transport.pendingRequestCount, 0);
+  assert.equal(scheduler.pendingCount, 0);
+  assert.equal(socket.readyState, WS_READY_STATE.CLOSED);
+
+  // M5: Cyrillic (> 123 UTF-8 bytes) and 4-byte emoji surrogate pairs truncate cleanly <= 123 bytes with 0 protocol errors
+  const protoErrors: ScServerError[] = [];
+  const transportM5 = new WsTransport({
+    scheduler,
+    onProtocolError: (e) => protoErrors.push(e),
+    webSocketFactory: (url) => {
+      socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+      socket.onSend = (_r, f, ws) => {
+        replyHandshakeProbe(ws, f);
+      };
+      return socket;
+    },
+  });
+  await transportM5.connect('ws://m5-cyr:8090');
+  await transportM5.disconnect(1000, 'Ж'.repeat(70));
+  assert.equal(protoErrors.length, 0);
+  assert.equal(socket.closeCalls.length, 1);
+  assert.equal(socket.closeCalls[0]!.code, 1000);
+  assert.ok(Buffer.byteLength(socket.closeCalls[0]!.reason!, 'utf8') <= 123);
+
+  await transportM5.connect('ws://m5-emoji:8090');
+  await transportM5.disconnect(1000, '🚀'.repeat(40));
+  assert.equal(protoErrors.length, 0);
+  const emojiReason = socket.closeCalls[0]!.reason!;
+  assert.ok(Buffer.byteLength(emojiReason, 'utf8') <= 123);
+  assert.equal(emojiReason, '🚀'.repeat(30), 'Truncated close reason must preserve whole UTF-16 surrogate pairs');
+});
+
+test('Regression C10, C12 & M8: clamps 32-bit timer delays, coalesces parallel connect(sameUrl), and validates handshakeIdtf', async () => {
+  const MAX_INT32 = 2_147_483_647;
+
+  // C10: delays > 2^31 - 1 clamp to MAX_INT32 instead of overflowing setTimeout to 1ms
+  {
+    const scheduler = new FakeScheduler();
+    let socket!: MockWebSocket;
+    const transport = new WsTransport({
+      scheduler,
+      connectTimeoutMs: 5_000_000_000,
+      requestTimeoutMs: 4_000_000_000,
+      webSocketFactory: (url) => {
+        socket = new MockWebSocket(url);
+        socket.onSend = (_r, f, ws) => {
+          replyHandshakeProbe(ws, f);
+        };
+        return socket;
+      },
+    });
+    const p = transport.connect('ws://c10:8090');
+    assert.equal(scheduler.recordedDelays[0], MAX_INT32);
+    socket.simulateOpen();
+    await p;
+
+    socket.onSend = undefined;
+    const rpc = transport.sendRequest('check_elements', [1], { timeoutMs: 3_000_000_000 });
+    assert.equal(scheduler.recordedDelays[scheduler.recordedDelays.length - 1], MAX_INT32);
+    await transport.disconnect();
+    await assert.rejects(
+      () => rpc,
+      (err: unknown) =>
+        err instanceof ScServerError && err.code === 'TRANSPORT_CLOSED' && /Client disconnect/.test(err.message),
+    );
+  }
+
+  // C12: parallel connect(sameUrl) while 'connecting' opens only 1 socket and resolves both promises
+  {
+    const scheduler = new FakeScheduler();
+    const sockets: MockWebSocket[] = [];
+    const transport = new WsTransport({
+      scheduler,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          replyHandshakeProbe(sock, f);
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    const p1 = transport.connect('ws://same:8090');
+    const p2 = transport.connect('ws://same:8090');
+    assert.equal(sockets.length, 1);
+    sockets[0]!.simulateOpen();
+    await Promise.all([p1, p2]);
+    assert.equal(sockets.length, 1);
+    assert.equal(transport.status, 'connected');
+    await transport.disconnect();
+  }
+
+  // C12 + C1 re-entrant: switching to url2 (or disconnecting) inside 'connecting' listener must NOT reject url2's promise
+  {
+    const scheduler = new FakeScheduler();
+    const sockets: MockWebSocket[] = [];
+    const transport = new WsTransport({
+      scheduler,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        ws.onSend = (_r, f, sock) => {
+          replyHandshakeProbe(sock, f);
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    let p2!: Promise<void>;
+    let switched = false;
+    transport.subscribeStatus((s) => {
+      if (s === 'connecting' && !switched) {
+        switched = true;
+        p2 = transport.connect('ws://url2:8090');
+      }
+    });
+    const p1 = transport.connect('ws://url1:8090');
+    await assert.rejects(
+      () => p1,
+      (e: unknown) => e instanceof ScServerError && e.code === 'TRANSPORT_CLOSED',
+    );
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0]!.url, 'ws://url2:8090');
+    sockets[0]!.simulateOpen();
+    await p2;
+    assert.equal(transport.status, 'connected');
+    assert.equal(transport.endpointUrl, 'ws://url2:8090');
+    await transport.disconnect();
+  }
+
+  // M8: empty / whitespace / Cyrillic handshakeIdtf falls back to canonical 'nrel_main_idtf'
+  for (const badIdtf of ['', '   ', 'привет']) {
+    const scheduler = new FakeScheduler();
+    let socket!: MockWebSocket;
+    const transport = new WsTransport({
+      scheduler,
+      handshakeIdtf: badIdtf,
+      webSocketFactory: (url) => {
+        socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+        socket.onSend = (_r, f, ws) => {
+          replyHandshakeProbe(ws, f);
+        };
+        return socket;
+      },
+    });
+    await transport.connect('ws://m8:8090');
+    const probePayload = socket.sentFrames[0]!.payload as Array<{ idtf: string }>;
+    assert.equal(probePayload[0]!.idtf, 'nrel_main_idtf');
+    await transport.disconnect();
+  }
+});
+
+test('Regression M12: WsTransport rejects malformed handshake payloads while accepting ScAddr::Empty [0]', async () => {
+  for (const badPayload of ['not-an-array', [], [1, 2], ['101'], [-1], undefined]) {
+    const scheduler = new FakeScheduler();
+    const transport = new WsTransport({
+      scheduler,
+      handshakeTimeoutMs: 200,
+      handshakeMaxAttempts: 1,
+      webSocketFactory: (url) => {
+        const socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+        socket.onSend = (_r, f, ws) => {
+          ws.simulateJsonMessage({ id: f.id, status: 1, event: 0, payload: badPayload, errors: [] });
+        };
+        return socket;
+      },
+    });
+
+    await assert.rejects(
+      () => transport.connect('ws://non-sc-server:8090'),
+      (e: unknown) =>
+        e instanceof ScServerError && e.code === 'HANDSHAKE_FAILED' && /invalid keynodes payload/.test(e.message),
+    );
+    assert.notEqual(transport.status, 'connected');
+    await transport.disconnect();
+  }
+
+  // Empty KB returns `[0]` (ScAddr::Empty), which must succeed
+  const okTransport = new WsTransport({
+    scheduler: new FakeScheduler(),
+    webSocketFactory: (url) => {
+      const socket = new MockWebSocket(url, WS_READY_STATE.OPEN);
+      socket.onSend = (_r, f, ws) => {
+        replyHandshakeProbe(ws, f, 0);
+      };
+      return socket;
+    },
+  });
+  await okTransport.connect('ws://empty-kb:8090');
+  assert.equal(okTransport.status, 'connected');
+  await okTransport.disconnect();
 });

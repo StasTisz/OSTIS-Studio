@@ -88,6 +88,7 @@ export interface GestureHost {
   isAutoCreateNodesForPair(): boolean;
 
   getSelectedIds(): ReadonlySet<string>;
+  getHiddenIds(): ReadonlySet<string>;
   select(ids: readonly string[]): void;
   addToSelection(id: string): void;
   removeFromSelection(id: string): void;

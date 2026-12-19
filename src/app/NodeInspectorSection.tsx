@@ -12,8 +12,10 @@ import { getNodeTypeLabel } from './labels.ts';
 import { MediaContentEditor } from './MediaContentEditor.tsx';
 
 const LINK_TYPE_OPTIONS: readonly number[] = [
+  ScType.NodeLink.value,
   ScType.ConstNodeLink.value,
   ScType.VarNodeLink.value,
+  ScType.NodeLinkClass.value,
   ScType.ConstNodeLinkClass.value,
   ScType.VarNodeLinkClass.value,
 ];
@@ -27,15 +29,22 @@ export interface NodeInspectorBannersProps {
 /** Banners displayed above identifier fields for visual aliases and prefix-inferred types. */
 export function NodeInspectorBanners({ controller, node }: NodeInspectorBannersProps) {
   const inferredType = getInferredScType(node);
+  const aliasTargetExists =
+    node.visualAliasOfId !== undefined && controller.getDocument().elements.has(node.visualAliasOfId);
 
   return (
     <>
       {node.visualAliasOfId !== undefined && (
         <div className="info-banner">
-          <span>Визуальный клон узла #{node.visualAliasOfId}</span>
-          <button type="button" className="link-btn" onClick={() => controller.select([node.visualAliasOfId!])}>
-            К оригиналу
-          </button>
+          <span>
+            Визуальный клон узла #{node.visualAliasOfId}
+            {!aliasTargetExists && ' (оригинал отсутствует)'}
+          </span>
+          {aliasTargetExists && (
+            <button type="button" className="link-btn" onClick={() => controller.select([node.visualAliasOfId!])}>
+              К оригиналу
+            </button>
+          )}
         </div>
       )}
 
@@ -65,10 +74,8 @@ export interface NodeInspectorSectionProps {
 /** Renders the OSTIS 0.10 node/link type selector and embedded `MediaContentEditor` for a selected node. */
 export function NodeInspectorSection({ controller, node, onToast }: NodeInspectorSectionProps) {
   const nodeTypeOptions = useMemo(() => {
-    const base =
-      node.content.kind !== 'empty'
-        ? [...LINK_TYPE_OPTIONS, ...CANONICAL_NODE_TYPES_010]
-        : [...CANONICAL_NODE_TYPES_010];
+    const showLinkTypes = node.content.kind !== 'empty' || ScType.from(node.scType).isLink();
+    const base = showLinkTypes ? [...LINK_TYPE_OPTIONS, ...CANONICAL_NODE_TYPES_010] : [...CANONICAL_NODE_TYPES_010];
     return base.includes(node.scType) ? base : [node.scType, ...base];
   }, [node.content.kind, node.scType]);
 

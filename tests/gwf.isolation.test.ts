@@ -103,20 +103,90 @@ test('writeGwfWithWarnings reports downgrade warnings for OSTIS 0.10 actual/inac
   assert.match(warnings[2] ?? '', /Partial 0\.10 arc/);
 });
 
-test('architectural boundary: nothing in src/ outside src/serialization/gwf/ imports gwf/types.ts', () => {
-  const srcRoot = path.resolve(import.meta.dirname, '../src');
-  const gwfDir = path.join(srcRoot, 'serialization', 'gwf') + path.sep;
-  const importPattern = /\b(?:import|export)\b[^;]*['"][^'"]*gwf\/types(?:\.ts)?['"]/;
+function stripJsComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
 
-  const offenders: string[] = [];
-  for (const file of collectSourceFiles(srcRoot)) {
-    if (file.startsWith(gwfDir)) continue;
-    const text = fs.readFileSync(file, 'utf8');
-    if (importPattern.test(text)) {
-      offenders.push(path.relative(srcRoot, file));
+/** Extracts static `import ... from`, `export ... from`, side-effect `import '...'`, and dynamic `import('...')` specifiers. */
+function extractModuleSpecifiers(source: string): string[] {
+  const clean = stripJsComments(source);
+  const specifiers: string[] = [];
+  const staticRe = /\b(?:import|export)\b[\s\S]*?\bfrom\s*['"]([^'"]+)['"]/g;
+  const sideEffectRe = /\bimport\s*['"]([^'"]+)['"]/g;
+  const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const re of [staticRe, sideEffectRe, dynamicRe]) {
+    for (const match of clean.matchAll(re)) {
+      if (match[1] !== undefined) specifiers.push(match[1]);
     }
   }
-  assert.deepEqual(offenders, []);
+  return specifiers;
+}
+
+function resolveRelativeToSrc(srcRoot: string, fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null;
+  const cleanSpec = specifier.split('?')[0] ?? specifier;
+  const abs = path.resolve(path.dirname(fromFile), cleanSpec);
+  const rel = path.relative(srcRoot, abs).replaceAll('\\', '/');
+  return rel.startsWith('..') ? null : rel;
+}
+
+const ALLOWED_GWF_IMPORTERS = new Set(['app/documentIoService.ts']);
+const ALLOWED_TEXT_IMPORTERS = new Set(['app/documentIoService.ts', 'app/TopBarFileMenu.tsx', 'app/useDocumentIO.ts']);
+
+function checkLegacyImportViolations(srcRoot: string, fromRel: string, specifiers: readonly string[]): string[] {
+  const fromAbs = path.join(srcRoot, fromRel);
+  const violations: string[] = [];
+  for (const spec of specifiers) {
+    const target = resolveRelativeToSrc(srcRoot, fromAbs, spec);
+    if (target === null) continue;
+    const isGwfTypes = /^serialization\/gwf\/types(?:\.ts)?$/.test(target);
+    const isGwf = target.startsWith('serialization/gwf/');
+    const isText = target.startsWith('serialization/text/');
+    const isXml = target.startsWith('serialization/xml/');
+
+    if (isGwfTypes && !fromRel.startsWith('serialization/gwf/')) {
+      violations.push(`${fromRel} -> ${target} (gwf/types.ts is isolated to serialization/gwf/)`);
+    } else if (isGwf && !fromRel.startsWith('serialization/gwf/') && !ALLOWED_GWF_IMPORTERS.has(fromRel)) {
+      violations.push(`${fromRel} -> ${target} (GWF boundary violation)`);
+    } else if (
+      isText &&
+      !fromRel.startsWith('serialization/gwf/') &&
+      !fromRel.startsWith('serialization/text/') &&
+      !ALLOWED_TEXT_IMPORTERS.has(fromRel)
+    ) {
+      violations.push(`${fromRel} -> ${target} (CP1251/encoding boundary violation)`);
+    } else if (isXml && !fromRel.startsWith('serialization/gwf/') && !fromRel.startsWith('serialization/xml/')) {
+      violations.push(`${fromRel} -> ${target} (XML boundary violation)`);
+    }
+  }
+  return violations;
+}
+
+test('architectural boundary: full src/ scanner enforces GWF, CP1251, and XML isolation across import/export/import()', () => {
+  const srcRoot = path.resolve(import.meta.dirname, '../src');
+  const violations: string[] = [];
+  const files = collectSourceFiles(srcRoot);
+  assert.ok(files.length >= 100, `Expected full src/ scan (>= 100 files), got ${files.length}`);
+
+  for (const file of files) {
+    const rel = path.relative(srcRoot, file).replaceAll('\\', '/');
+    const specifiers = extractModuleSpecifiers(fs.readFileSync(file, 'utf8'));
+    violations.push(...checkLegacyImportViolations(srcRoot, rel, specifiers));
+  }
+  assert.deepEqual(violations, []);
+
+  // Self-test: prove the scanner actually catches static import, re-export, and dynamic import() violations
+  const syntheticSpecs = extractModuleSpecifiers(`
+    // import { x } from '../serialization/gwf/types.ts'; (comment ignored)
+    import { readGwf } from '../serialization/gwf/read.ts';
+    export { UTF_8 } from '../serialization/text/encoding.ts';
+    const xml = await import('../serialization/xml/xml.ts');
+  `);
+  const caught = checkLegacyImportViolations(srcRoot, 'core/fake.ts', syntheticSpecs);
+  assert.equal(caught.length, 3);
+  assert.ok(caught.some((v) => v.includes('GWF boundary violation')));
+  assert.ok(caught.some((v) => v.includes('CP1251/encoding boundary violation')));
+  assert.ok(caught.some((v) => v.includes('XML boundary violation')));
 });
 
 test('architectural boundary: encoding.ts has zero core imports and src/core/ has zero GWF_LEGACY_TYPE_KEY references', () => {

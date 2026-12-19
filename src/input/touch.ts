@@ -19,6 +19,7 @@ interface TouchBurst {
   maxCount: number;
   startTime: number;
   maxMovePx: number;
+  cancelled: boolean;
 }
 
 /** What the touch tracker needs from the controller. */
@@ -59,11 +60,13 @@ export class TouchTracker {
   }
 
   down(sample: PointerSample): void {
+    // Ignore duplicate pointerdown for an already-tracked touch pointerId (IN-M7).
+    if (this.activeTouches.has(sample.pointerId)) return;
     const pt = { x: sample.x, y: sample.y };
     this.activeTouches.set(sample.pointerId, { start: pt, current: pt, startTime: sample.timeStamp });
 
     if (this.touchBurst === null) {
-      this.touchBurst = { maxCount: 1, startTime: sample.timeStamp, maxMovePx: 0 };
+      this.touchBurst = { maxCount: 1, startTime: sample.timeStamp, maxMovePx: 0, cancelled: false };
     } else if (this.activeTouches.size > this.touchBurst.maxCount) {
       this.touchBurst.maxCount = this.activeTouches.size;
     }
@@ -122,6 +125,9 @@ export class TouchTracker {
   }
 
   upOrCancel(sample: PointerSample, cancelled: boolean): void {
+    if (cancelled && this.touchBurst !== null) {
+      this.touchBurst.cancelled = true;
+    }
     this.activeTouches.delete(sample.pointerId);
     if (this.host.getGesture() !== null && this.host.getGesture()?.pointerId === sample.pointerId) {
       if (cancelled) {
@@ -137,8 +143,9 @@ export class TouchTracker {
       this.touchBurst = null;
       if (
         !cancelled &&
-        this.host.isMultiTouchUndo() &&
         burst !== null &&
+        !burst.cancelled &&
+        this.host.isMultiTouchUndo() &&
         sample.timeStamp - burst.startTime < MULTI_TAP_MAX_DURATION_MS &&
         burst.maxMovePx < MULTI_TAP_MAX_MOVE_PX
       ) {

@@ -17,8 +17,23 @@ export interface PairInspectorSectionProps {
 
 /** Renders the OSTIS 0.10 connector type selector and direction reversal button for a selected pair. */
 export function PairInspectorSection({ controller, pair }: PairInspectorSectionProps) {
+  const isLegacy = hasLegacyTypeHint(pair);
   return (
     <>
+      {isLegacy && (
+        <div className="info-banner muted-banner">
+          <span>
+            Устаревший тип GWF ({getPairTypeLabel(pair.scType, true)}) сопоставлен с каноническим типом OSTIS 0.10.
+          </span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => controller.executeCommand(new SetPairTypeCommand(pair.id, pair.scType))}
+          >
+            Закрепить тип 0.10
+          </button>
+        </div>
+      )}
       <label className="field">
         <span>Тип sc-коннектора (OSTIS 0.10)</span>
         <select
@@ -26,7 +41,7 @@ export function PairInspectorSection({ controller, pair }: PairInspectorSectionP
           onChange={(e) => controller.executeCommand(new SetPairTypeCommand(pair.id, Number(e.target.value)))}
         >
           {!CANONICAL_PAIR_TYPES_010.includes(pair.scType) && (
-            <option value={pair.scType}>{getPairTypeLabel(pair.scType, hasLegacyTypeHint(pair))}</option>
+            <option value={pair.scType}>{getPairTypeLabel(pair.scType, isLegacy)}</option>
           )}
           {CANONICAL_PAIR_TYPES_010.map((scType) => (
             <option key={scType} value={scType}>

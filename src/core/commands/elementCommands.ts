@@ -1,29 +1,27 @@
 /*
- * Structural, positional, geometry, hierarchy, and batch-layout editing commands.
+ * Structural, positional, geometry, and hierarchy editing commands.
  */
 
 import { NO_PARENT, addElement } from '../document.ts';
 import { cloneElement, type ScgCommand } from '../history.ts';
 import type { Point, ScgDocument, ScgElement } from '../model.ts';
-import { requireElement, shiftElement } from './shared.ts';
-
-function collectElementRefs(element: ScgElement): string[] {
-  const ids = [element.id];
-  if (element.parentId !== NO_PARENT) ids.push(element.parentId);
-  if (element.kind === 'node' && element.visualAliasOfId !== undefined) {
-    ids.push(element.visualAliasOfId);
-  } else if (element.kind === 'pair') {
-    ids.push(element.beginId, element.endId);
-  } else if (element.kind === 'bus') {
-    ids.push(element.ownerId);
-  }
-  return ids;
-}
+import {
+  applyGeometry,
+  assertFinitePoint,
+  captureGeometry,
+  cloneGeometry,
+  collectElementRefs,
+  computeShiftedGeometry,
+  insertElementBefore,
+  requireElement,
+  type GeometrySnapshot,
+} from './shared.ts';
 
 /** Inserts a deep-cloned `ScgElement` into the document and removes it on undo. */
 export class AddElementCommand implements ScgCommand {
   readonly label: string;
   private readonly snapshot: ScgElement;
+  private executed = false;
 
   constructor(element: ScgElement, label = `Add ${element.kind}`) {
     this.label = label;
@@ -32,12 +30,17 @@ export class AddElementCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     addElement(doc, cloneElement(this.snapshot));
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
+    if (!this.executed) {
+      throw new Error(`AddElementCommand for "${this.snapshot.id}" cannot undo before execute`);
+    }
     if (!doc.elements.delete(this.snapshot.id)) {
       throw new Error(`Element "${this.snapshot.id}" does not exist`);
     }
+    this.executed = false;
   }
 
   getAffectedElementIds(): Iterable<string> {
@@ -49,11 +52,13 @@ export class AddElementCommand implements ScgCommand {
   }
 }
 
-/** Removes an element by id and restores its pre-deletion snapshot on undo. */
+/** Removes an element by id and restores its pre-deletion snapshot and exact Map order on undo. */
 export class RemoveElementCommand implements ScgCommand {
   readonly label: string;
   private readonly id: string;
   private removed: ScgElement | undefined;
+  private nextKey: string | undefined;
+  private executed = false;
 
   constructor(id: string, label = 'Delete element') {
     this.label = label;
@@ -62,15 +67,27 @@ export class RemoveElementCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     const element = requireElement(doc, this.id);
+    let nextKey: string | undefined;
+    let found = false;
+    for (const key of doc.elements.keys()) {
+      if (found) {
+        nextKey = key;
+        break;
+      }
+      if (key === this.id) found = true;
+    }
     this.removed = cloneElement(element);
+    this.nextKey = nextKey;
     doc.elements.delete(this.id);
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
-    if (this.removed === undefined) {
+    if (!this.executed || this.removed === undefined) {
       throw new Error(`RemoveElementCommand for "${this.id}" cannot undo before execute`);
     }
-    addElement(doc, cloneElement(this.removed));
+    insertElementBefore(doc, cloneElement(this.removed), this.nextKey);
+    this.executed = false;
   }
 
   getAffectedElementIds(): Iterable<string> {
@@ -82,13 +99,16 @@ export class RemoveElementCommand implements ScgCommand {
   }
 }
 
-/** Translates a single element by `(dx, dy)` in scene pixels; coalesces by `mergeKey`. */
+/** Translates a single element by `(dx, dy)` in scene pixels; coalesces by `mergeKey` without float drift. */
 export class MoveElementCommand implements ScgCommand {
   readonly label = 'Move element';
   readonly id: string;
   readonly dx: number;
   readonly dy: number;
   readonly mergeKey?: string;
+  private beforeSnapshot: GeometrySnapshot | undefined;
+  private afterSnapshot: GeometrySnapshot | undefined;
+  private executed = false;
 
   constructor(id: string, dx: number, dy: number, mergeKey?: string) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
@@ -101,11 +121,25 @@ export class MoveElementCommand implements ScgCommand {
   }
 
   execute(doc: ScgDocument): void {
-    shiftElement(requireElement(doc, this.id), this.dx, this.dy);
+    const element = requireElement(doc, this.id);
+    if (this.afterSnapshot !== undefined) {
+      applyGeometry(element, this.afterSnapshot);
+      this.executed = true;
+      return;
+    }
+    const next = computeShiftedGeometry(element, this.dx, this.dy);
+    this.beforeSnapshot = captureGeometry(element);
+    this.afterSnapshot = next;
+    applyGeometry(element, next);
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
-    shiftElement(requireElement(doc, this.id), -this.dx, -this.dy);
+    if (!this.executed || this.beforeSnapshot === undefined) {
+      throw new Error(`MoveElementCommand for "${this.id}" cannot undo before execute`);
+    }
+    applyGeometry(requireElement(doc, this.id), this.beforeSnapshot);
+    this.executed = false;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
@@ -115,7 +149,14 @@ export class MoveElementCommand implements ScgCommand {
       this.mergeKey !== undefined &&
       next.mergeKey === this.mergeKey
     ) {
-      return new MoveElementCommand(this.id, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
+      const sumDx = this.dx + next.dx;
+      const sumDy = this.dy + next.dy;
+      if (!Number.isFinite(sumDx) || !Number.isFinite(sumDy)) return null;
+      const merged = new MoveElementCommand(this.id, sumDx, sumDy, this.mergeKey);
+      if (this.beforeSnapshot !== undefined) merged.beforeSnapshot = cloneGeometry(this.beforeSnapshot);
+      if (next.afterSnapshot !== undefined) merged.afterSnapshot = cloneGeometry(next.afterSnapshot);
+      merged.executed = this.executed && next.executed;
+      return merged;
     }
     return null;
   }
@@ -125,13 +166,16 @@ export class MoveElementCommand implements ScgCommand {
   }
 }
 
-/** Translates a deduplicated set of elements together by `(dx, dy)` in scene pixels. */
+/** Translates a deduplicated set of elements together by `(dx, dy)` in scene pixels without float drift. */
 export class MoveElementsCommand implements ScgCommand {
   readonly label = 'Move elements';
   readonly ids: readonly string[];
   readonly dx: number;
   readonly dy: number;
   readonly mergeKey?: string;
+  private beforeSnapshots: Map<string, GeometrySnapshot> | undefined;
+  private afterSnapshots: Map<string, GeometrySnapshot> | undefined;
+  private executed = false;
 
   constructor(ids: readonly string[], dx: number, dy: number, mergeKey?: string) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
@@ -145,12 +189,39 @@ export class MoveElementsCommand implements ScgCommand {
 
   execute(doc: ScgDocument): void {
     const targets = this.ids.map((id) => requireElement(doc, id));
-    for (const el of targets) shiftElement(el, this.dx, this.dy);
+    if (this.afterSnapshots !== undefined) {
+      for (const el of targets) {
+        const snap = this.afterSnapshots.get(el.id);
+        if (snap !== undefined) applyGeometry(el, snap);
+      }
+      this.executed = true;
+      return;
+    }
+    // Validate every shifted target before mutating any element so overflow stays atomic.
+    const nextMap = new Map<string, GeometrySnapshot>();
+    const prevMap = new Map<string, GeometrySnapshot>();
+    for (const el of targets) {
+      nextMap.set(el.id, computeShiftedGeometry(el, this.dx, this.dy));
+      prevMap.set(el.id, captureGeometry(el));
+    }
+    this.beforeSnapshots = prevMap;
+    this.afterSnapshots = nextMap;
+    for (const el of targets) {
+      applyGeometry(el, nextMap.get(el.id)!);
+    }
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
+    if (!this.executed || this.beforeSnapshots === undefined) {
+      throw new Error('MoveElementsCommand cannot undo before execute');
+    }
     const targets = this.ids.map((id) => requireElement(doc, id));
-    for (const el of targets) shiftElement(el, -this.dx, -this.dy);
+    for (const el of targets) {
+      const snap = this.beforeSnapshots.get(el.id);
+      if (snap !== undefined) applyGeometry(el, snap);
+    }
+    this.executed = false;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
@@ -161,7 +232,18 @@ export class MoveElementsCommand implements ScgCommand {
       next.ids.length === this.ids.length &&
       next.ids.every((id, i) => id === this.ids[i])
     ) {
-      return new MoveElementsCommand(this.ids, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
+      const sumDx = this.dx + next.dx;
+      const sumDy = this.dy + next.dy;
+      if (!Number.isFinite(sumDx) || !Number.isFinite(sumDy)) return null;
+      const merged = new MoveElementsCommand(this.ids, sumDx, sumDy, this.mergeKey);
+      if (this.beforeSnapshots !== undefined) {
+        merged.beforeSnapshots = new Map([...this.beforeSnapshots.entries()].map(([k, v]) => [k, cloneGeometry(v)]));
+      }
+      if (next.afterSnapshots !== undefined) {
+        merged.afterSnapshots = new Map([...next.afterSnapshots.entries()].map(([k, v]) => [k, cloneGeometry(v)]));
+      }
+      merged.executed = this.executed && next.executed;
+      return merged;
     }
     return null;
   }
@@ -171,7 +253,7 @@ export class MoveElementsCommand implements ScgCommand {
   }
 }
 
-/** Moves one vertex at `pointIndex` on a pair, bus, or contour by `(dx, dy)` scene pixels. */
+/** Moves one vertex at `pointIndex` on a pair, bus, or contour by `(dx, dy)` scene pixels without float drift. */
 export class MoveVertexCommand implements ScgCommand {
   readonly label = 'Move vertex';
   readonly id: string;
@@ -179,6 +261,9 @@ export class MoveVertexCommand implements ScgCommand {
   readonly dx: number;
   readonly dy: number;
   readonly mergeKey?: string;
+  private beforePoint: Point | undefined;
+  private afterPoint: Point | undefined;
+  private executed = false;
 
   constructor(id: string, pointIndex: number, dx: number, dy: number, mergeKey?: string) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
@@ -191,7 +276,7 @@ export class MoveVertexCommand implements ScgCommand {
     if (mergeKey !== undefined) this.mergeKey = mergeKey;
   }
 
-  private shiftVertex(doc: ScgDocument, dx: number, dy: number): void {
+  private requireVertex(doc: ScgDocument): Point {
     const element = requireElement(doc, this.id);
     if (element.kind === 'node') {
       throw new Error(`Element "${this.id}" is a node and has no vertices`);
@@ -200,16 +285,34 @@ export class MoveVertexCommand implements ScgCommand {
     if (point === undefined) {
       throw new Error(`Element "${this.id}" has no point at index ${this.pointIndex}`);
     }
-    point.x += dx;
-    point.y += dy;
+    return point;
   }
 
   execute(doc: ScgDocument): void {
-    this.shiftVertex(doc, this.dx, this.dy);
+    const point = this.requireVertex(doc);
+    if (this.afterPoint !== undefined) {
+      point.x = this.afterPoint.x;
+      point.y = this.afterPoint.y;
+      this.executed = true;
+      return;
+    }
+    const next = { x: point.x + this.dx, y: point.y + this.dy };
+    assertFinitePoint(next, `Moved vertex ${this.pointIndex} of "${this.id}"`);
+    this.beforePoint = { x: point.x, y: point.y };
+    this.afterPoint = next;
+    point.x = next.x;
+    point.y = next.y;
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
-    this.shiftVertex(doc, -this.dx, -this.dy);
+    if (!this.executed || this.beforePoint === undefined) {
+      throw new Error(`MoveVertexCommand for "${this.id}" cannot undo before execute`);
+    }
+    const point = this.requireVertex(doc);
+    point.x = this.beforePoint.x;
+    point.y = this.beforePoint.y;
+    this.executed = false;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
@@ -220,7 +323,14 @@ export class MoveVertexCommand implements ScgCommand {
       this.mergeKey !== undefined &&
       next.mergeKey === this.mergeKey
     ) {
-      return new MoveVertexCommand(this.id, this.pointIndex, this.dx + next.dx, this.dy + next.dy, this.mergeKey);
+      const sumDx = this.dx + next.dx;
+      const sumDy = this.dy + next.dy;
+      if (!Number.isFinite(sumDx) || !Number.isFinite(sumDy)) return null;
+      const merged = new MoveVertexCommand(this.id, this.pointIndex, sumDx, sumDy, this.mergeKey);
+      if (this.beforePoint !== undefined) merged.beforePoint = { ...this.beforePoint };
+      if (next.afterPoint !== undefined) merged.afterPoint = { ...next.afterPoint };
+      merged.executed = this.executed && next.executed;
+      return merged;
     }
     return null;
   }
@@ -235,12 +345,16 @@ export class SetPointsCommand implements ScgCommand {
   readonly label = 'Edit shape points';
   private readonly id: string;
   private readonly newPoints: Point[];
-  private readonly mergeKey?: string;
+  readonly mergeKey?: string;
   private prevPoints: Point[] | undefined;
+  private executed = false;
 
   constructor(id: string, newPoints: readonly Point[], mergeKey?: string) {
     this.id = id;
-    this.newPoints = newPoints.map((p) => ({ x: p.x, y: p.y }));
+    this.newPoints = newPoints.map((p, i) => {
+      assertFinitePoint(p, `SetPointsCommand point[${i}]`);
+      return { x: p.x, y: p.y };
+    });
     if (mergeKey !== undefined) this.mergeKey = mergeKey;
   }
 
@@ -259,10 +373,11 @@ export class SetPointsCommand implements ScgCommand {
       this.prevPoints = element.points.map((p) => ({ x: p.x, y: p.y }));
     }
     element.points = this.newPoints.map((p) => ({ x: p.x, y: p.y }));
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
-    if (this.prevPoints === undefined) {
+    if (!this.executed || this.prevPoints === undefined) {
       throw new Error(`SetPointsCommand for "${this.id}" cannot undo before execute`);
     }
     const element = requireElement(doc, this.id);
@@ -270,6 +385,7 @@ export class SetPointsCommand implements ScgCommand {
       throw new Error(`Element "${this.id}" is a node and has no points array`);
     }
     element.points = this.prevPoints.map((p) => ({ x: p.x, y: p.y }));
+    this.executed = false;
   }
 
   mergeWith(next: ScgCommand): ScgCommand | null {
@@ -283,6 +399,7 @@ export class SetPointsCommand implements ScgCommand {
       if (this.prevPoints !== undefined) {
         merged.prevPoints = this.prevPoints.map((p) => ({ x: p.x, y: p.y }));
       }
+      merged.executed = this.executed && next.executed;
       return merged;
     }
     return null;
@@ -299,6 +416,7 @@ export class SetParentCommand implements ScgCommand {
   private readonly id: string;
   private readonly newParentId: string;
   private prevParentId: string | undefined;
+  private executed = false;
 
   constructor(id: string, newParentId: string) {
     this.id = id;
@@ -329,123 +447,21 @@ export class SetParentCommand implements ScgCommand {
     }
     this.prevParentId = element.parentId;
     element.parentId = this.newParentId;
+    this.executed = true;
   }
 
   undo(doc: ScgDocument): void {
-    if (this.prevParentId === undefined) {
+    if (!this.executed || this.prevParentId === undefined) {
       throw new Error(`SetParentCommand for "${this.id}" cannot undo before execute`);
     }
     requireElement(doc, this.id).parentId = this.prevParentId;
+    this.executed = false;
   }
 
   getAffectedElementIds(): Iterable<string> {
     const ids = [this.id];
     if (this.newParentId !== NO_PARENT) ids.push(this.newParentId);
     if (this.prevParentId !== undefined && this.prevParentId !== NO_PARENT) ids.push(this.prevParentId);
-    return ids;
-  }
-}
-
-/* ----------------------------------------------------- layout command */
-
-/** Immutable snapshot of scene positions and vertex shapes across an entire `ScgDocument`. */
-export interface LayoutState {
-  readonly nodePositions: ReadonlyMap<string, Point>;
-  readonly pairShapes: ReadonlyMap<
-    string,
-    { readonly points: readonly Point[]; readonly beginDot: number; readonly endDot: number }
-  >;
-  readonly busPoints: ReadonlyMap<string, readonly Point[]>;
-  readonly contourPoints: ReadonlyMap<string, readonly Point[]>;
-}
-
-/** Captures a deep snapshot of all node positions, pair shapes, buses, and contours. */
-export function captureLayoutState(doc: ScgDocument): LayoutState {
-  const nodePositions = new Map<string, Point>();
-  const pairShapes = new Map<string, { points: Point[]; beginDot: number; endDot: number }>();
-  const busPoints = new Map<string, Point[]>();
-  const contourPoints = new Map<string, Point[]>();
-
-  for (const el of doc.elements.values()) {
-    if (el.kind === 'node') {
-      nodePositions.set(el.id, { x: el.pos.x, y: el.pos.y });
-    } else if (el.kind === 'pair') {
-      pairShapes.set(el.id, {
-        points: el.points.map((p) => ({ x: p.x, y: p.y })),
-        beginDot: el.beginDot,
-        endDot: el.endDot,
-      });
-    } else if (el.kind === 'bus') {
-      busPoints.set(
-        el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
-      );
-    } else {
-      contourPoints.set(
-        el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
-      );
-    }
-  }
-  return { nodePositions, pairShapes, busPoints, contourPoints };
-}
-
-function applyLayoutState(doc: ScgDocument, state: LayoutState): void {
-  for (const [id, pos] of state.nodePositions) {
-    const el = doc.elements.get(id);
-    if (el?.kind === 'node') el.pos = { x: pos.x, y: pos.y };
-  }
-  for (const [id, shape] of state.pairShapes) {
-    const el = doc.elements.get(id);
-    if (el?.kind === 'pair') {
-      el.points = shape.points.map((p) => ({ x: p.x, y: p.y }));
-      el.beginDot = shape.beginDot;
-      el.endDot = shape.endDot;
-    }
-  }
-  for (const [id, pts] of state.busPoints) {
-    const el = doc.elements.get(id);
-    if (el?.kind === 'bus') el.points = pts.map((p) => ({ x: p.x, y: p.y }));
-  }
-  for (const [id, pts] of state.contourPoints) {
-    const el = doc.elements.get(id);
-    if (el?.kind === 'contour') el.points = pts.map((p) => ({ x: p.x, y: p.y }));
-  }
-}
-
-/** Applies a batch `LayoutState` (e.g. from auto-layout) as a single undoable step. */
-export class ApplyLayoutCommand implements ScgCommand {
-  readonly label = 'Auto-layout';
-  private readonly after: LayoutState;
-  private before: LayoutState | undefined;
-
-  constructor(after: LayoutState, before?: LayoutState) {
-    this.after = after;
-    this.before = before;
-  }
-
-  execute(doc: ScgDocument): void {
-    this.before ??= captureLayoutState(doc);
-    applyLayoutState(doc, this.after);
-  }
-
-  undo(doc: ScgDocument): void {
-    if (this.before === undefined) {
-      throw new Error('ApplyLayoutCommand cannot undo before execute');
-    }
-    applyLayoutState(doc, this.before);
-  }
-
-  getAffectedElementIds(): Iterable<string> {
-    const ids = new Set<string>();
-    const addState = (state: LayoutState): void => {
-      for (const id of state.nodePositions.keys()) ids.add(id);
-      for (const id of state.pairShapes.keys()) ids.add(id);
-      for (const id of state.busPoints.keys()) ids.add(id);
-      for (const id of state.contourPoints.keys()) ids.add(id);
-    };
-    addState(this.after);
-    if (this.before !== undefined) addState(this.before);
     return ids;
   }
 }

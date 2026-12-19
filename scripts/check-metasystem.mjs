@@ -462,7 +462,12 @@ function runSingleBuilderCheck(runner, relPathUnderTmp, tag) {
 
 function classifyStandaloneFailure(runner, item, verifyOriginal, tag) {
   if (!verifyOriginal) return 'studio-regression';
-  const origRel = `orig/${item.corpusName}/${item.relPath}`;
+  const origBase = basename(item.relPath);
+  const origExt = item.ext ?? (origBase.toLowerCase().endsWith('.gwf') ? 'gwf' : 'scs');
+  const origStem = origBase.replace(/\.(scs|gwf)$/i, '').replaceAll('.', '_');
+  const origDir = dirname(item.relPath);
+  const safeOrigRel = origDir === '.' ? `${origStem}.${origExt}` : toPosix(`${origDir}/${origStem}.${origExt}`);
+  const origRel = `orig/${item.corpusName}/${safeOrigRel}`;
   const origAbs = resolve(tmpRoot, origRel);
   mkdirSync(dirname(origAbs), { recursive: true });
   copyFileSync(item.absPath, origAbs);
@@ -646,16 +651,17 @@ function writeStepSummary(corpusStats, evaluated, scMachineImage, builderSkipped
  * rejecting double extensions like `foo.gwf.scs`).
  */
 export function toStagedRelName(relPath, ext, usedRelNames = new Set()) {
+  const dir = dirname(relPath);
+  const rawName = basename(relPath);
   let candidate;
   if (ext === 'gwf') {
-    const dir = dirname(relPath);
-    const stem = basename(relPath)
-      .replace(/\.gwf$/i, '')
-      .replaceAll('.', '_');
+    const stem = rawName.replace(/\.gwf$/i, '').replaceAll('.', '_');
     const fileName = `${stem}__gwf.scs`;
     candidate = dir === '.' ? fileName : toPosix(`${dir}/${fileName}`);
   } else {
-    candidate = toPosix(relPath);
+    const stem = rawName.replace(/\.scs$/i, '').replaceAll('.', '_');
+    const fileName = `${stem}.scs`;
+    candidate = dir === '.' ? fileName : toPosix(`${dir}/${fileName}`);
   }
 
   if (!usedRelNames.has(candidate)) {
@@ -663,12 +669,12 @@ export function toStagedRelName(relPath, ext, usedRelNames = new Set()) {
     return candidate;
   }
 
-  const dir = dirname(candidate);
+  const candDir = dirname(candidate);
   const stem = basename(candidate).replace(/\.scs$/i, '');
   let idx = 2;
   for (;;) {
     const fileName = `${stem}_${idx}.scs`;
-    const next = dir === '.' ? fileName : toPosix(`${dir}/${fileName}`);
+    const next = candDir === '.' ? fileName : toPosix(`${candDir}/${fileName}`);
     if (!usedRelNames.has(next)) {
       usedRelNames.add(next);
       return next;
@@ -785,6 +791,7 @@ function main() {
         key,
         corpusName: corpus.name,
         relPath: file.relPath,
+        ext: file.ext,
         absPath: file.absPath,
         stagedRelToTmp,
       });

@@ -83,19 +83,29 @@ function computeRelationalDepths(
     dagOut.set(id, []);
     dagIn.set(id, 0);
   }
-  const dfs = (u: string): void => {
-    state.set(u, 'active');
-    for (const v of outAdj.get(u) ?? []) {
+  const stack: { readonly u: string; idx: number }[] = [];
+  for (const startId of nodeIds) {
+    if (state.get(startId) !== 'unvisited') continue;
+    state.set(startId, 'active');
+    stack.push({ u: startId, idx: 0 });
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      const neighbors = outAdj.get(frame.u) ?? [];
+      if (frame.idx >= neighbors.length) {
+        state.set(frame.u, 'done');
+        stack.pop();
+        continue;
+      }
+      const v = neighbors[frame.idx++]!;
       const st = state.get(v);
       if (st === 'active') continue;
-      dagOut.get(u)?.push(v);
+      dagOut.get(frame.u)?.push(v);
       dagIn.set(v, (dagIn.get(v) ?? 0) + 1);
-      if (st === 'unvisited') dfs(v);
+      if (st === 'unvisited') {
+        state.set(v, 'active');
+        stack.push({ u: v, idx: 0 });
+      }
     }
-    state.set(u, 'done');
-  };
-  for (const id of nodeIds) {
-    if (state.get(id) === 'unvisited') dfs(id);
   }
 
   const depth = new Map<string, number>();

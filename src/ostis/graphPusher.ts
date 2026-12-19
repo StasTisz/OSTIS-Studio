@@ -1,12 +1,11 @@
 /*
  * Semantic graph pusher (`SemanticDocumentProjection` / `ScMemoryDelta` -> `sc-server@0.10.2`).
+ * - Enforces single-flight push mutual exclusion (rejecting reentrant concurrent pushes, C12).
  * - Pushes pure OSTIS 0.10 semantics in topological `create_elements` batches (`topoSort`).
- * - Attaches top-level elements to `workspaceIdtf` (`ostis_studio_workspace` by default).
- * - Preserves `memberContourIds` for visual clones inside contours and pair endpoints in contours.
- * - Reuses existing `system_idtf` keynodes via read-only `find` before creating new ones.
- * - Handles `erase + recreate + reattach` on incompatible `scType` or pair endpoint changes.
- * - Honors `AuxAddrLedger` Undo tombstones (`erasedAddrs`) and performs best-effort rollback
- *   of `createdThisTx` on partial errors without ever deleting pre-existing KB elements.
+ * - Protects `reusedKeynodes` and `CORE_SYSTEM_KEYNODE_IDTFS` from deletion/recreation (C2).
+ * - Preserves `memberContourIds`, handles `kind` flips (`node` <-> `contour`, C10),
+ *   undirected `CommonEdge` orientation (M6), externally vanished `mainIdtf` links (C6),
+ *   and `sc-machine` 100% `ScAddr` recycling (C1, C11) with pre-validated rollback (C5).
  * Pure ES2023 without DOM, Node, or external dependencies.
  */
 
@@ -18,20 +17,13 @@ import {
   type SemanticDocumentProjection,
   type SemanticElementProjection,
 } from '../core/ostisBoundary.ts';
-import type { ScType } from '../core/scType.ts';
 import type { AuxAddrLedger, ReusedKeynodeRecord } from './auxAddrLedger.ts';
-import { encodeScgContentForWire } from './contentCodec.ts';
-import { makeAfaTemplate, mapWithConcurrency } from './graphPullHydration.ts';
-import { collectRequiredPushKeynodes, planElementAuxSync } from './graphPushAuxPlanner.ts';
+import { planElementAuxSync } from './graphPushAuxPlanner.ts';
 import {
   collectContourMembershipDiffIds,
   collectRecreateClosure,
-  commitRemovedAuxFromLedger,
-  commitStagedPushLedger,
   computeDesiredContourMemberships,
-  isLinkProjection,
   normalizePushScType,
-  orderCreationsTopologically,
   ScCreateBatchBuilder,
   type GraphPushOptions,
   type PendingLedgerState,
@@ -40,11 +32,22 @@ import {
 } from './graphPushHelpers.ts';
 import {
   buildClaimedSystemIdtfSet,
+  collectRequiredPushKeynodes,
+  findOccupiedServerSystemIdtfs,
   reuseExistingSystemKeynodes,
   verifyExistingSystemIdtfs,
 } from './graphPushKeynodes.ts';
+import {
+  appendCanonicalCreationsToBatch,
+  checkPairEndpointsViaAfa,
+  executePushMutationTx,
+  isProtectedKeynodeElement,
+  planRemovedAndRecreatedDeletions,
+  verifyLiveElementsAndMainLinks,
+} from './graphPushTx.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import { ScServerError, type ScSetLinkContentItem } from './types.ts';
+import { isValidWireSystemIdtf } from './wireValidation.ts';
 
 export type { GraphPushOptions, PushMutationCallback, ScGraphPushPort };
 
@@ -56,6 +59,7 @@ export class GraphPusher {
   private readonly client: ScGraphPushPort;
   private readonly keynodes: KeynodeCache;
   private readonly ledger: AuxAddrLedger;
+  private pushInFlight = false;
 
   constructor(client: ScGraphPushPort, keynodes: KeynodeCache, ledger: AuxAddrLedger) {
     this.client = client;
@@ -69,7 +73,7 @@ export class GraphPusher {
     options?: GraphPushOptions,
   ): Promise<ScMemorySyncReport> {
     const delta: ScMemoryDelta = { created: [], updated: [...projection.elements.values()], deletedIds: [] };
-    return this.executePush(delta, projection, options, true);
+    return this.runGuardedPush(delta, projection, options, true);
   }
 
   /** Pushes an incremental `ScMemoryDelta` against the current `projection`. */
@@ -78,7 +82,24 @@ export class GraphPusher {
     projection: SemanticDocumentProjection,
     options?: GraphPushOptions,
   ): Promise<ScMemorySyncReport> {
-    return this.executePush(delta, projection, options, false);
+    return this.runGuardedPush(delta, projection, options, false);
+  }
+
+  private async runGuardedPush(
+    delta: ScMemoryDelta,
+    projection: SemanticDocumentProjection,
+    options: GraphPushOptions | undefined,
+    isFullProjection: boolean,
+  ): Promise<ScMemorySyncReport> {
+    if (this.pushInFlight) {
+      throw new ScServerError('VALIDATION_ERROR', 'Push already in progress');
+    }
+    this.pushInFlight = true;
+    try {
+      return await this.executePush(delta, projection, options, isFullProjection);
+    } finally {
+      this.pushInFlight = false;
+    }
   }
 
   private async executePush(
@@ -89,45 +110,38 @@ export class GraphPusher {
   ): Promise<ScMemorySyncReport> {
     const warnings: string[] = [];
     const workspaceIdtf = options?.workspaceIdtf !== undefined ? options.workspaceIdtf.trim() : DEFAULT_WORKSPACE_IDTF;
-    const deletedIdSet = new Set<string>(delta.deletedIds);
-    const createdThisTx: ScAddr[] = [];
+    if (workspaceIdtf.length > 0 && !isValidWireSystemIdtf(workspaceIdtf)) {
+      throw new ScServerError(
+        'VALIDATION_ERROR',
+        `Invalid workspaceIdtf "${workspaceIdtf}": must be a valid ASCII system identifier`,
+      );
+    }
+
+    // C10: separate kind-flipped elements (`deletedIds` ∩ `created` ∩ `projection`) from pure deletes!
+    const rawDeletedIdSet = new Set<string>(delta.deletedIds);
+    const replacedIds = new Set<string>();
+    for (const el of delta.created) {
+      if (rawDeletedIdSet.has(el.id) && projection.elements.has(el.id)) replacedIds.add(el.id);
+    }
+    const deletedIdSet = new Set<string>();
+    for (const id of rawDeletedIdSet) {
+      if (!replacedIds.has(id)) deletedIdSet.add(id);
+    }
+
     const assignedAddrs = new Map<string, ScAddr>();
 
-    // 1. Collect candidate live `ScAddr`s (excluding Undo tombstones in `ledger.isErased`).
-    const liveAddrById = new Map<string, ScAddr>();
-    const toCheckLive: Array<{ readonly id: string; readonly addr: ScAddr }> = [];
-    for (const [id, el] of projection.elements) {
-      if (deletedIdSet.has(id)) continue;
-      const addr = el.scAddr ?? options?.knownAddrsById?.get(id);
-      if (addr !== undefined && addr > 0 && !this.ledger.isErased(addr)) {
-        liveAddrById.set(id, addr);
-        toCheckLive.push({ id, addr });
-      }
-    }
+    // 1. Collect candidate live `ScAddr`s + tracked `mainIdtf` links & commonArcs in ONE `checkElements` batch (C1, C6).
+    const { liveAddrById, liveTypeById, vanishedIds, deadMainIdtfKeys } = await verifyLiveElementsAndMainLinks(
+      this.client,
+      this.ledger,
+      projection.elements,
+      deletedIdSet,
+      replacedIds,
+      warnings,
+      options,
+    );
 
-    const liveTypeById = new Map<string, ScType>();
-    const vanishedIds = new Set<string>();
-    if (toCheckLive.length > 0) {
-      const checked = await this.client.checkElements(
-        toCheckLive.map((item) => item.addr),
-        options,
-      );
-      for (let i = 0; i < toCheckLive.length; i++) {
-        const item = toCheckLive[i]!;
-        const liveType = checked[i]!;
-        if (liveType.value === 0) {
-          liveAddrById.delete(item.id);
-          vanishedIds.add(item.id);
-          this.ledger.markErased([item.addr]);
-          this.ledger.removeElement(item.id);
-          warnings.push(`Element "${item.id}": previously bound addr ${item.addr} no longer exists; recreating`);
-        } else {
-          liveTypeById.set(item.id, liveType);
-        }
-      }
-    }
-
-    const touchedIds = new Set<string>(vanishedIds);
+    const touchedIds = new Set<string>([...vanishedIds, ...replacedIds]);
     if (isFullProjection) {
       for (const id of projection.elements.keys()) {
         if (!deletedIdSet.has(id)) touchedIds.add(id);
@@ -164,17 +178,27 @@ export class GraphPusher {
         continue;
       }
 
+      const prevEl = options?.previousProjection?.elements.get(id);
+      const isProtected = isProtectedKeynodeElement(id, el.systemIdtf, prevEl, this.ledger, existingAddr);
+
+      if (replacedIds.has(id)) {
+        if (isProtected) {
+          warnings.push(
+            `Protected keynode "${el.systemIdtf || prevEl?.systemIdtf || id}" (addr ${existingAddr}) cannot change kind; skipped recreation`,
+          );
+        } else {
+          seedRecreateIds.add(id);
+        }
+        continue;
+      }
+
       const liveType = liveTypeById.get(id)!;
       if (liveType.value !== desiredType) {
-        const reusedRec = this.ledger.getReusedKeynode(id);
-        if (
-          reusedRec !== undefined &&
-          reusedRec.addr === existingAddr &&
-          reusedRec.desiredType === desiredType &&
-          reusedRec.liveType === liveType.value
-        ) {
+        if (isProtected) {
+          // C2: NEVER delete or recreate reused or core system keynodes on `scType` change!
+          const label = this.ledger.getReusedKeynode(id)?.idtf ?? (el.systemIdtf || prevEl?.systemIdtf || id);
           warnings.push(
-            `Reused existing keynode "${reusedRec.idtf}" (addr ${existingAddr}) with live ScType 0x${liveType.value.toString(16)} instead of 0x${desiredType.toString(16)}`,
+            `Reused existing keynode "${label}" (addr ${existingAddr}) with live ScType 0x${liveType.value.toString(16)} instead of 0x${desiredType.toString(16)}`,
           );
         } else {
           seedRecreateIds.add(id);
@@ -183,7 +207,6 @@ export class GraphPusher {
       }
 
       if (el.kind === 'pair') {
-        const prevEl = options?.previousProjection?.elements.get(id);
         const endpointsAlive =
           el.beginId !== undefined &&
           el.endId !== undefined &&
@@ -192,7 +215,12 @@ export class GraphPusher {
         if (!endpointsAlive) {
           seedRecreateIds.add(id);
         } else if (prevEl !== undefined && prevEl.kind === 'pair') {
-          if (prevEl.beginId !== el.beginId || prevEl.endId !== el.endId) seedRecreateIds.add(id);
+          // M6: accept swapped `(B, A)` orientation for undirected `CommonEdge` (`<=>`)!
+          const isUndirected = liveType.isCommonEdge();
+          const sameEndpoints =
+            (prevEl.beginId === el.beginId && prevEl.endId === el.endId) ||
+            (isUndirected && prevEl.beginId === el.endId && prevEl.endId === el.beginId);
+          if (!sameEndpoints) seedRecreateIds.add(id);
         } else {
           pairsNeedingAfaCheck.push({ el, addr: existingAddr });
         }
@@ -210,39 +238,34 @@ export class GraphPusher {
       }
     }
 
-    if (pairsNeedingAfaCheck.length > 0) {
-      await mapWithConcurrency(pairsNeedingAfaCheck, 16, async ({ el, addr }) => {
-        const desiredBeginAddr = el.beginId !== undefined ? liveAddrById.get(el.beginId) : undefined;
-        const desiredEndAddr = el.endId !== undefined ? liveAddrById.get(el.endId) : undefined;
-        if (desiredBeginAddr === undefined || desiredEndAddr === undefined) {
-          seedRecreateIds.add(el.id);
-          return;
-        }
-        const matches = await this.client.searchByTemplate(makeAfaTemplate(addr), undefined, options);
-        const match = matches[0];
-        const srcIdx = match?.aliases['_src'] ?? 0;
-        const trgIdx = match?.aliases['_trg'] ?? 2;
-        if (match === undefined || match.addrs[srcIdx] !== desiredBeginAddr || match.addrs[trgIdx] !== desiredEndAddr) {
-          seedRecreateIds.add(el.id);
-        }
-      });
-    }
+    await checkPairEndpointsViaAfa(
+      this.client,
+      pairsNeedingAfaCheck,
+      liveAddrById,
+      liveTypeById,
+      seedRecreateIds,
+      options,
+    );
 
     const recreateIds = collectRecreateClosure(seedRecreateIds, projection.elements, deletedIdSet);
 
-    // 3. Delete explicitly deleted elements + old instances of recreated elements BEFORE keynode reuse!
-    // (Prevents reusing an `ScAddr` that is about to be deleted when deleting & recreating the same `systemIdtf`.)
+    // 3. Plan deletions read-only FIRST (ZERO destructive RPCs before validation/creation succeed, C5!).
     const brandNewElementIds = new Set<string>(newElementIds);
-    await this.deleteRemovedAndRecreated(
+    const deletePlan = planRemovedAndRecreatedDeletions(
+      this.ledger,
       deletedIdSet,
       recreateIds,
-      newElementIds,
       projection.elements,
       liveAddrById,
       options,
     );
+    const effectiveLiveAddrById = new Map<string, ScAddr>(liveAddrById);
+    for (const recId of recreateIds) {
+      effectiveLiveAddrById.delete(recId);
+      newElementIds.add(recId);
+    }
 
-    // 4. Reuse existing KB keynodes for brand-new (non-recreated) nodes/contours with `systemIdtf` (read-only `find`).
+    // 4. Reuse existing KB keynodes for brand-new (non-recreated) nodes/contours, excluding planned deletes.
     const stagedReusedKeynodes: Array<{ readonly elementId: string; readonly record: ReusedKeynodeRecord }> = [];
     const reusedSystemIdtfIds = await reuseExistingSystemKeynodes(
       this.client,
@@ -251,16 +274,18 @@ export class GraphPusher {
       brandNewElementIds,
       newElementIds,
       projection.elements,
-      liveAddrById,
+      effectiveLiveAddrById,
       liveTypeById,
       normalizedTypeById,
       assignedAddrs,
       stagedReusedKeynodes,
+      deletePlan.addrsToDelete,
+      deletePlan.invalidatedIdtfs,
       warnings,
       options,
     );
 
-    // 5. Resolve all required auxiliary keynodes in one batch.
+    // 5. Compute elements to reconcile, verify existing & server-occupied `systemIdtf`s (C9), and resolve keynodes.
     const desiredMemberships = computeDesiredContourMemberships(projection.elements);
     const elementsToProcess = new Set<string>([...touchedIds, ...newElementIds, ...recreateIds]);
     for (const [contourId, members] of desiredMemberships.membersByContour) {
@@ -278,7 +303,6 @@ export class GraphPusher {
       elementsToProcess.add(diffId);
     }
 
-    // Verify existing elements lacking a ledger `systemIdtf` record (e.g. empty ledger) to avoid duplicate idtf triples.
     const verifiedExistingSystemIdtfIds = await verifyExistingSystemIdtfs(
       this.keynodes,
       this.ledger,
@@ -286,7 +310,22 @@ export class GraphPusher {
       newElementIds,
       reusedSystemIdtfIds,
       projection.elements,
-      liveAddrById,
+      effectiveLiveAddrById,
+      options,
+    );
+
+    const occupiedServerSystemIdtfs = await findOccupiedServerSystemIdtfs(
+      this.keynodes,
+      this.ledger,
+      elementsToProcess,
+      newElementIds,
+      recreateIds,
+      reusedSystemIdtfIds,
+      verifiedExistingSystemIdtfIds,
+      projection.elements,
+      effectiveLiveAddrById,
+      deletePlan.addrsToDelete,
+      deletePlan.invalidatedIdtfs,
       options,
     );
 
@@ -295,12 +334,16 @@ export class GraphPusher {
       workspaceIdtf,
       elementsToProcess,
       newElementIds,
+      recreateIds,
       reusedSystemIdtfIds,
       verifiedExistingSystemIdtfIds,
+      occupiedServerSystemIdtfs,
+      deadMainIdtfKeys,
       projection.elements,
     );
     const resolvedKeynodes =
       keynodeSpecs.length > 0 ? await this.keynodes.resolveKeynodes(keynodeSpecs, options) : new Map<string, ScAddr>();
+    if (resolvedKeynodes.size > 0) this.ledger.unmarkErasedMany(resolvedKeynodes.values());
     const workspaceAddr = workspaceIdtf.length > 0 ? (resolvedKeynodes.get(workspaceIdtf) ?? 0) : 0;
 
     // 6. Build topological `create_elements` batch + link updates + stale aux deletions.
@@ -314,46 +357,26 @@ export class GraphPusher {
       removedContourArcs: [],
       removedWorkspaceArcs: [],
       removedMainIdtfs: [],
+      removedSharedMainIdtfs: [],
       removedSystemIdtfs: [],
       removedFormats: [],
+      invalidatedSystemIdtfs: [],
     };
 
-    const toCreateModels: SemanticElementProjection[] = [];
-    for (const id of newElementIds) {
-      const el = projection.elements.get(id);
-      if (el !== undefined && normalizedTypeById.has(id)) toCreateModels.push(el);
-    }
-
-    for (const el of orderCreationsTopologically(toCreateModels, warnings)) {
-      const normType = normalizedTypeById.get(el.id)!;
-      if (el.kind === 'contour') {
-        builder.pushElement(el.id, { el: 'node', type: normType });
-      } else if (isLinkProjection(el)) {
-        const encoded = encodeScgContentForWire(el.content, el.id);
-        if (encoded.warning !== undefined) warnings.push(encoded.warning);
-        builder.pushElement(el.id, {
-          el: 'link',
-          type: normType,
-          content: encoded.wireValue,
-          contentType: encoded.wireType,
-        });
-      } else if (el.kind === 'node') {
-        builder.pushElement(el.id, { el: 'node', type: normType });
-      } else {
-        const src = el.beginId !== undefined ? builder.resolveEndpoint(el.beginId, liveAddrById) : undefined;
-        const trg = el.endId !== undefined ? builder.resolveEndpoint(el.endId, liveAddrById) : undefined;
-        if (src === undefined || trg === undefined) {
-          warnings.push(`Skipped pair "${el.id}" with unresolved endpoint ("${el.beginId}" -> "${el.endId}")`);
-          continue;
-        }
-        builder.pushElement(el.id, { el: 'edge', type: normType, src, trg });
-      }
-    }
+    appendCanonicalCreationsToBatch(
+      builder,
+      newElementIds,
+      projection.elements,
+      normalizedTypeById,
+      effectiveLiveAddrById,
+      warnings,
+    );
 
     const claimedSystemIdtfsInTx = buildClaimedSystemIdtfSet(
       projection.elements,
       deletedIdSet,
       newElementIds,
+      recreateIds,
       reusedSystemIdtfIds,
       verifiedExistingSystemIdtfIds,
       this.ledger,
@@ -361,15 +384,16 @@ export class GraphPusher {
 
     const auxCtx = {
       ledger: this.ledger,
-      keynodes: this.keynodes,
       workspaceIdtf,
       workspaceAddr,
       resolvedKeynodes,
-      liveAddrById,
+      liveAddrById: effectiveLiveAddrById,
       previousProjection: options?.previousProjection,
       newElementIds,
       reusedSystemIdtfIds,
       verifiedExistingSystemIdtfIds,
+      occupiedServerSystemIdtfs,
+      deadMainIdtfKeys,
       recreateIds,
       desiredContoursByMember: desiredMemberships.contoursByMember,
       builder,
@@ -383,51 +407,24 @@ export class GraphPusher {
     for (const id of elementsToProcess) {
       const el = projection.elements.get(id);
       if (el === undefined || deletedIdSet.has(id)) continue;
-      const targetRef = builder.resolveEndpoint(id, liveAddrById);
+      const targetRef = builder.resolveEndpoint(id, effectiveLiveAddrById);
       if (targetRef !== undefined) planElementAuxSync(el, targetRef, auxCtx);
     }
 
-    // 7. Execute mutations with best-effort rollback of `createdThisTx` on partial failure.
-    try {
-      if (staleAuxToDelete.size > 0) {
-        const staleList = [...staleAuxToDelete];
-        await this.client.deleteElements(staleList, options);
-        this.ledger.markErased(staleList);
-        commitRemovedAuxFromLedger(this.ledger, pending);
-        options?.mutationHook?.onDeletedAddrs?.(staleList);
-      }
-
-      let createdAddrs: ScAddr[] = [];
-      if (builder.items.length > 0) {
-        createdAddrs = await this.client.createElements(builder.items, options);
-        createdThisTx.push(...createdAddrs);
-        options?.mutationHook?.onCreatedAddrs?.(createdAddrs);
-      }
-
-      if (linkUpdates.length > 0) {
-        await this.client.setLinkContents(linkUpdates, options);
-        options?.mutationHook?.onUpdatedLinkAddrs?.(linkUpdates.map((item) => item.addr));
-      }
-
-      commitStagedPushLedger(this.ledger, pending, createdAddrs, assignedAddrs);
-    } catch (err) {
-      if (createdThisTx.length > 0) {
-        try {
-          await this.client.deleteElements(createdThisTx, options);
-          this.ledger.markErased(createdThisTx);
-          options?.mutationHook?.onDeletedAddrs?.(createdThisTx);
-        } catch (rollbackErr) {
-          const origMsg = err instanceof Error ? err.message : String(err);
-          const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
-          throw new ScServerError(
-            err instanceof ScServerError ? err.code : 'RPC_ERROR',
-            `Push failed (${origMsg}); best-effort rollback of ${createdThisTx.length} element(s) also failed (${rbMsg})`,
-            { cause: err },
-          );
-        }
-      }
-      throw err;
-    }
+    // 7. Validate & execute transaction with best-effort rollback of `createdThisTx` on partial failure.
+    await executePushMutationTx(
+      this.client,
+      this.keynodes,
+      this.ledger,
+      staleAuxToDelete,
+      deletePlan,
+      builder,
+      linkUpdates,
+      pending,
+      assignedAddrs,
+      warnings,
+      options,
+    );
 
     return {
       syncedCount: elementsToProcess.size + deletedIdSet.size,
@@ -435,57 +432,5 @@ export class GraphPusher {
       warnings,
       ...(workspaceIdtf.length > 0 ? { workspaceIdtf } : {}),
     };
-  }
-
-  private async deleteRemovedAndRecreated(
-    deletedIdSet: ReadonlySet<string>,
-    recreateIds: ReadonlySet<string>,
-    newElementIds: Set<string>,
-    elements: ReadonlyMap<string, SemanticElementProjection>,
-    liveAddrById: Map<string, ScAddr>,
-    options: GraphPushOptions | undefined,
-  ): Promise<void> {
-    const addrsToDelete = new Set<ScAddr>();
-    const invalidatedIdtfs = new Set<string>();
-
-    // Collect addresses read-only FIRST so a failed `deleteElements` RPC never wipes `ledger`!
-    for (const delId of deletedIdSet) {
-      const prevEl = options?.previousProjection?.elements.get(delId);
-      const addr = prevEl?.scAddr ?? options?.knownAddrsById?.get(delId);
-      if (addr !== undefined && addr > 0 && !this.ledger.isErased(addr)) addrsToDelete.add(addr);
-      if (prevEl !== undefined && prevEl.systemIdtf.length > 0) invalidatedIdtfs.add(prevEl.systemIdtf);
-      const sysRec = this.ledger.getSystemIdtfRecord(delId);
-      if (sysRec !== undefined) invalidatedIdtfs.add(sysRec.idtf);
-      for (const auxAddr of this.ledger.collectElementAuxAddrs(delId)) {
-        if (!this.ledger.isErased(auxAddr)) addrsToDelete.add(auxAddr);
-      }
-    }
-
-    for (const recId of recreateIds) {
-      const oldAddr = liveAddrById.get(recId);
-      if (oldAddr !== undefined && oldAddr > 0 && !this.ledger.isErased(oldAddr)) addrsToDelete.add(oldAddr);
-      const prevEl = options?.previousProjection?.elements.get(recId) ?? elements.get(recId);
-      if (prevEl !== undefined && prevEl.systemIdtf.length > 0) invalidatedIdtfs.add(prevEl.systemIdtf);
-      const sysRec = this.ledger.getSystemIdtfRecord(recId);
-      if (sysRec !== undefined) invalidatedIdtfs.add(sysRec.idtf);
-      for (const auxAddr of this.ledger.collectElementAuxAddrs(recId)) {
-        if (!this.ledger.isErased(auxAddr)) addrsToDelete.add(auxAddr);
-      }
-    }
-
-    if (addrsToDelete.size > 0) {
-      const delList = [...addrsToDelete];
-      await this.client.deleteElements(delList, options);
-      this.ledger.markErased(delList);
-      options?.mutationHook?.onDeletedAddrs?.(delList);
-      for (const idtf of invalidatedIdtfs) this.keynodes.invalidate(idtf);
-    }
-
-    for (const delId of deletedIdSet) this.ledger.removeElement(delId);
-    for (const recId of recreateIds) {
-      liveAddrById.delete(recId);
-      this.ledger.removeElement(recId);
-      newElementIds.add(recId);
-    }
   }
 }

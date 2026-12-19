@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NO_PARENT, createBus, createContour, createDocument, createNode, createPair } from '../src/core/document.ts';
-import {
-  DEFAULT_WORKSPACE_IDTF,
-  computeSemanticDelta,
-  projectDocumentSemantics,
-  type ScMemorySyncPort,
-  type ScMemorySyncReport,
-} from '../src/core/ostisBoundary.ts';
+import { DEFAULT_WORKSPACE_IDTF, computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { CONTOUR_SC_TYPE, ScType } from '../src/core/types.ts';
 
 test('projectDocumentSemantics collapses visual aliases, omits buses, enforces strict scType, and preserves metadata', () => {
@@ -136,16 +130,49 @@ test('projectDocumentSemantics collapses visual aliases, omits buses, enforces s
   assert.equal(projPairAlias.endId, danglingTarget.id);
 });
 
-test('projectDocumentSemantics safely handles cyclic visualAliasOfId references', () => {
+test('projectDocumentSemantics deterministically collapses cyclic visualAliasOfId references to min id and remaps pairs', () => {
   const doc = createDocument();
   const a = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'node_a' });
   const b = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'node_b', visualAliasOfId: a.id });
-  a.visualAliasOfId = b.id;
+  const c = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'node_c', visualAliasOfId: b.id });
+  a.visualAliasOfId = c.id;
+  const target = createNode(doc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'concept_target' });
+  const pairFromB = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: b.id,
+    endId: target.id,
+  });
 
   const projection = projectDocumentSemantics(doc);
-  assert.ok(projection.canonicalIdByElementId.has(a.id));
-  assert.ok(projection.canonicalIdByElementId.has(b.id));
-  assert.ok(projection.elements.size >= 1);
+  assert.equal(projection.canonicalIdByElementId.get(a.id), a.id);
+  assert.equal(projection.canonicalIdByElementId.get(b.id), a.id);
+  assert.equal(projection.canonicalIdByElementId.get(c.id), a.id);
+  assert.equal(projection.elements.size, 3); // canonical `a`, `target`, and `pairFromB`
+  assert.equal(projection.elements.has(a.id), true);
+  assert.equal(projection.elements.has(b.id), false);
+  assert.equal(projection.elements.has(c.id), false);
+  assert.deepEqual(projection.elements.get(a.id)?.visualAliasIds, [b.id, c.id]);
+  assert.equal(projection.elements.get(pairFromB.id)?.beginId, a.id);
+  assert.equal(projection.elements.get(pairFromB.id)?.endId, target.id);
+});
+
+test('B2: projectDocumentSemantics strips self-parent contour cycles to NO_PARENT', () => {
+  const doc = createDocument();
+  const contour = createContour(doc, {
+    systemIdtf: 'self_parent_contour',
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+  });
+  contour.parentId = contour.id;
+
+  const projection = projectDocumentSemantics(doc);
+  const projContour = projection.elements.get(contour.id);
+  assert.ok(projContour !== undefined);
+  assert.equal(projContour.parentId, NO_PARENT);
+  assert.equal(projContour.memberContourIds, undefined);
 });
 
 test('computeSemanticDelta detects semantic creates, updates, and deletes while ignoring visual-only edits', () => {
@@ -338,36 +365,317 @@ test('projectDocumentSemantics collects deduplicated valid memberContourIds acro
   assert.equal(computeSemanticDelta(afterDupProj, afterC2Proj).updated.length, 1);
 });
 
-test('ScMemorySyncPort contract supports workspaceIdtf, reconnecting status, and history conflict metadata', async () => {
+test('DEFAULT_WORKSPACE_IDTF is valid and empty document projection produces empty reflexive delta', () => {
   assert.equal(DEFAULT_WORKSPACE_IDTF, 'ostis_studio_workspace');
-  const stubPort: ScMemorySyncPort = {
-    status: 'reconnecting',
-    workspaceIdtf: DEFAULT_WORKSPACE_IDTF,
-    async connect() {},
-    async disconnect() {},
-    async pushProjection(_projection, options): Promise<ScMemorySyncReport> {
-      return {
-        syncedCount: 0,
-        assignedAddrs: new Map(),
-        warnings: [],
-        workspaceIdtf: options?.workspaceIdtf ?? DEFAULT_WORKSPACE_IDTF,
-      };
-    },
-    async applyDelta(): Promise<ScMemorySyncReport> {
-      return {
-        syncedCount: 0,
-        assignedAddrs: new Map(),
-        warnings: [],
-        historyReset: true,
-        historyConflictIds: ['n1'],
-      };
-    },
-  };
-  const pushReport = await stubPort.pushProjection(projectDocumentSemantics(createDocument()), {
-    workspaceIdtf: 'custom_workspace',
+  const emptyProj = projectDocumentSemantics(createDocument());
+  assert.equal(emptyProj.elements.size, 0);
+  assert.equal(emptyProj.canonicalIdByElementId.size, 0);
+  assert.equal(emptyProj.busOwnerByBusId.size, 0);
+  assert.deepEqual(computeSemanticDelta(emptyProj, emptyProj), {
+    created: [],
+    updated: [],
+    deletedIds: [],
   });
-  assert.equal(pushReport.workspaceIdtf, 'custom_workspace');
-  const deltaReport = await stubPort.applyDelta({ created: [], updated: [], deletedIds: [] });
-  assert.equal(deltaReport.historyReset, true);
-  assert.deepEqual(deltaReport.historyConflictIds, ['n1']);
+});
+
+test('projectDocumentSemantics merges contour + node with same systemIdtf, honors scAddr priority, and refines scType safely', () => {
+  const doc = createDocument();
+  const outer = createContour(doc, {
+    systemIdtf: 'outer_domain',
+    points: [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 200 },
+    ],
+  });
+  const sharedContour = createContour(doc, {
+    systemIdtf: 'shared_struct',
+    mainIdtfs: { lang_ru: 'Структура' },
+    points: [
+      { x: 10, y: 10 },
+      { x: 90, y: 10 },
+      { x: 90, y: 90 },
+    ],
+  });
+  // Node sharing the contour's systemIdtf collapses onto the contour, contributing scAddr, mainIdtfs, and memberContourIds.
+  const proxyNode = createNode(doc, {
+    scType: ScType.ConstNodeStructure.value,
+    systemIdtf: 'shared_struct',
+    mainIdtfs: { lang_en: 'Shared Struct' },
+    parentId: outer.id,
+  });
+  proxyNode.scAddr = 5050;
+  // Another node referencing the contour inside the contour itself must NOT add self-membership.
+  const selfInnerProxy = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'shared_struct',
+    parentId: sharedContour.id,
+  });
+  const pairToProxy = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: outer.id,
+    endId: proxyNode.id,
+  });
+
+  // Unbound node appears before bound node with identical systemIdtf -> bound node wins as canonical.
+  const unboundFirst = createNode(doc, {
+    scType: ScType.Node.value,
+    systemIdtf: 'concept_priority',
+    parentId: outer.id,
+  });
+  const boundSecond = createNode(doc, {
+    scType: ScType.VarNode.value,
+    systemIdtf: 'concept_priority',
+    parentId: NO_PARENT,
+  });
+  boundSecond.scAddr = 7070;
+  const moreSpecificVar = createNode(doc, {
+    scType: ScType.VarNodeRole.value,
+    systemIdtf: 'concept_priority',
+    parentId: outer.id,
+  });
+
+  // Unspecified Node refines to ConstNodeClass when merged with ConstNodeClass.
+  const bareNode = createNode(doc, {
+    scType: ScType.Node.value,
+    systemIdtf: 'concept_refine',
+    parentId: outer.id,
+  });
+  const rootSpecific = createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_refine',
+    parentId: NO_PARENT,
+  });
+
+  const proj = projectDocumentSemantics(doc);
+
+  // Contour precedence over node with same systemIdtf
+  assert.equal(proj.canonicalIdByElementId.get(proxyNode.id), sharedContour.id);
+  assert.equal(proj.canonicalIdByElementId.get(selfInnerProxy.id), sharedContour.id);
+  assert.equal(proj.elements.has(proxyNode.id), false);
+  const projShared = proj.elements.get(sharedContour.id)!;
+  assert.equal(projShared.kind, 'contour');
+  assert.equal(projShared.scType, CONTOUR_SC_TYPE);
+  assert.equal(projShared.scAddr, 5050);
+  assert.deepEqual(projShared.mainIdtfs, { lang_ru: 'Структура', lang_en: 'Shared Struct' });
+  assert.deepEqual(projShared.memberContourIds, [outer.id]);
+  assert.deepEqual(projShared.visualAliasIds, [proxyNode.id, selfInnerProxy.id]);
+  assert.equal(proj.elements.get(pairToProxy.id)?.endId, sharedContour.id);
+
+  // Bound node wins over unbound node and refines VarNode -> VarNodeRole
+  assert.equal(proj.canonicalIdByElementId.get(unboundFirst.id), boundSecond.id);
+  assert.equal(proj.canonicalIdByElementId.get(moreSpecificVar.id), boundSecond.id);
+  assert.equal(proj.elements.has(unboundFirst.id), false);
+  const projBound = proj.elements.get(boundSecond.id)!;
+  assert.equal(projBound.scAddr, 7070);
+  assert.equal(projBound.scType, ScType.VarNodeRole.value);
+  assert.equal(projBound.parentId, NO_PARENT);
+  assert.deepEqual(projBound.memberContourIds, [outer.id]);
+
+  // Bare Node refines to ConstNodeClass and root duplicate resets resolved parentId to NO_PARENT while keeping outer in memberContourIds
+  const projRefine = proj.elements.get(bareNode.id)!;
+  assert.equal(projRefine.scType, ScType.ConstNodeClass.value);
+  assert.equal(projRefine.parentId, NO_PARENT);
+  assert.deepEqual(projRefine.memberContourIds, [outer.id]);
+  assert.equal(proj.canonicalIdByElementId.get(rootSpecific.id), bareNode.id);
+});
+
+test('computeSemanticDelta is independent of memberContourIds order and detects content and pair field diffs', () => {
+  const buildOrderDoc = (firstContourFirst: boolean) => {
+    const doc = createDocument();
+    const c1 = createContour(doc, {
+      systemIdtf: 'c1',
+      points: [
+        { x: 0, y: 0 },
+        { x: 50, y: 0 },
+        { x: 50, y: 50 },
+      ],
+    });
+    const c2 = createContour(doc, {
+      systemIdtf: 'c2',
+      points: [
+        { x: 100, y: 0 },
+        { x: 150, y: 0 },
+        { x: 150, y: 50 },
+      ],
+    });
+    const canonical = createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: 'shared_node',
+      parentId: NO_PARENT,
+    });
+    createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: 'shared_node',
+      visualAliasOfId: canonical.id,
+      parentId: firstContourFirst ? c1.id : c2.id,
+    });
+    createNode(doc, {
+      scType: ScType.ConstNode.value,
+      systemIdtf: 'shared_node',
+      visualAliasOfId: canonical.id,
+      parentId: firstContourFirst ? c2.id : c1.id,
+    });
+    return { doc, canonical, c1, c2 };
+  };
+
+  const projAB = projectDocumentSemantics(buildOrderDoc(true).doc);
+  const projBA = projectDocumentSemantics(buildOrderDoc(false).doc);
+  assert.deepEqual(projAB.elements.get('3')?.memberContourIds, ['1', '2']);
+  assert.deepEqual(projBA.elements.get('3')?.memberContourIds, ['2', '1']);
+  assert.deepEqual(computeSemanticDelta(projAB, projBA), {
+    created: [],
+    updated: [],
+    deletedIds: [],
+  });
+
+  // Content field diffs (`mimeType`, `fileName`, `data`) and pair field diffs (`beginId`, `endId`, `scType`)
+  const doc = createDocument();
+  const link = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'file_link',
+    content: {
+      kind: 'string',
+      mimeType: 'text/plain',
+      fileName: 'a.txt',
+      visible: true,
+      data: 'hello',
+    },
+  });
+  const n1 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n1' });
+  const n2 = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'n2' });
+  const pair = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: link.id, endId: n1.id });
+
+  let prev = projectDocumentSemantics(doc);
+
+  link.content.mimeType = 'text/markdown';
+  let next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [link.id],
+  );
+  prev = next;
+
+  link.content.fileName = 'b.md';
+  next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [link.id],
+  );
+  prev = next;
+
+  link.content.data = 'world';
+  next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [link.id],
+  );
+  prev = next;
+
+  pair.endId = n2.id;
+  next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [pair.id],
+  );
+  prev = next;
+
+  pair.beginId = n1.id;
+  next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [pair.id],
+  );
+  prev = next;
+
+  pair.scType = ScType.ConstCommonArc.value;
+  next = projectDocumentSemantics(doc);
+  assert.deepEqual(
+    computeSemanticDelta(prev, next).updated.map((el) => el.id),
+    [pair.id],
+  );
+});
+
+test('C8: projectDocumentSemantics collapses non-link nodes with identical valid systemIdtf across contours', () => {
+  const doc = createDocument();
+  const c1 = createContour(doc, {
+    systemIdtf: 'contour_a',
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ],
+  });
+  const c2 = createContour(doc, {
+    systemIdtf: 'contour_b',
+    points: [
+      { x: 200, y: 0 },
+      { x: 300, y: 0 },
+      { x: 300, y: 100 },
+    ],
+  });
+
+  // Same valid `systemIdtf` in two contours (no explicit `visualAliasOfId`) + a third occurrence at root
+  const nInC1 = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_threat',
+    mainIdtfs: { lang_ru: 'Угроза' },
+    parentId: c1.id,
+  });
+  const nInC2 = createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_threat',
+    mainIdtfs: { lang_en: 'Threat' },
+    parentId: c2.id,
+  });
+  const nOther = createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_asset',
+    parentId: c2.id,
+  });
+  const busOnDup = createBus(doc, {
+    ownerId: nInC2.id,
+    parentId: c2.id,
+    points: [
+      { x: 210, y: 10 },
+      { x: 210, y: 60 },
+    ],
+  });
+  const pairFromDup = createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: busOnDup.id,
+    endId: nOther.id,
+    parentId: c2.id,
+  });
+
+  // Links with identical `systemIdtf` must NOT be collapsed!
+  const link1 = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'dup_link_idtf',
+    content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'A' },
+    parentId: c1.id,
+  });
+  const link2 = createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'dup_link_idtf',
+    content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'B' },
+    parentId: c2.id,
+  });
+
+  const proj = projectDocumentSemantics(doc);
+  assert.equal(proj.elements.has(nInC1.id), true);
+  assert.equal(proj.elements.has(nInC2.id), false);
+  assert.equal(proj.canonicalIdByElementId.get(nInC2.id), nInC1.id);
+  assert.equal(proj.busOwnerByBusId.get(busOnDup.id), nInC1.id);
+  assert.equal(proj.elements.get(pairFromDup.id)?.beginId, nInC1.id);
+
+  const merged = proj.elements.get(nInC1.id)!;
+  assert.equal(merged.scType, ScType.ConstNodeClass.value);
+  assert.deepEqual(merged.mainIdtfs, { lang_ru: 'Угроза', lang_en: 'Threat' });
+  assert.deepEqual(merged.memberContourIds, [c1.id, c2.id]);
+  assert.deepEqual(merged.visualAliasIds, [nInC2.id]);
+
+  // Links remain distinct
+  assert.equal(proj.elements.has(link1.id), true);
+  assert.equal(proj.elements.has(link2.id), true);
 });

@@ -26,19 +26,22 @@
 ..node_20
   <- sc_node_superclass;
   => nrel_main_idtf: [Венера] (* <- lang_ru;; *);
-  => ..node_7: ...
-  (*
-    -> ..node_5: ...
-    (*
-      <= ..node_3: {
-        ..node_2: [243.0185]
-      };;
-    *);;
-  *);
   <= ..node_3: {
     ..node_15;
     ..node_17
   };
+  => ..node_19: ...
+  (*
+    -> ..node_24: ..node_39;;
+  *);
+  => ..node_22: ...
+  (*
+    -> ..node_24: ..node_26;;
+  *);
+  => ..node_23: ...
+  (*
+    -> ..node_24: ..node_29;;
+  *);
   => ..node_31: ...
   (*
     -> ..node_24: ..node_36;;
@@ -52,42 +55,39 @@
       };;
     *);;
   *);
-  => ..node_22: ...
+  => ..node_7: ...
   (*
-    -> ..node_24: ..node_26;;
-  *);
-  => ..node_23: ...
-  (*
-    -> ..node_24: ..node_29;;
-  *);
-  => ..node_19: ...
-  (*
-    -> ..node_24: ..node_39;;
+    -> ..node_5: ...
+    (*
+      <= ..node_3: {
+        ..node_2: [243.0185]
+      };;
+    *);;
   *);;
-..node_36 <= ..node_3: {
-  ..node_2: [108208930]
-};;
-..node_24
-  <- sc_node_role_relation;
-  => nrel_main_idtf: [км_] (* <- lang_ru;; *);;
-..node_31
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [большая полуось\*] (* <- lang_ru;; *);;
-..node_37
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [сидерический период\*] (* <- lang_ru;; *);;
-..node_26 <= ..node_3: {
-  ..node_2: [107476259]
-};;
 ..node_22
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [перигелий\*] (* <- lang_ru;; *);;
-..node_29 <= ..node_3: {
-  ..node_2: [108942109]
-};;
 ..node_23
   <- sc_node_non_role_relation;
   => nrel_main_idtf: [афелий\*] (* <- lang_ru;; *);;
+..node_24
+  <- sc_node_role_relation;
+  => nrel_main_idtf: [км_] (* <- lang_ru;; *);;
+..node_26 <= ..node_3: {
+  ..node_2: [107476259]
+};;
+..node_29 <= ..node_3: {
+  ..node_2: [108942109]
+};;
+..node_31
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [большая полуось\*] (* <- lang_ru;; *);;
+..node_36 <= ..node_3: {
+  ..node_2: [108208930]
+};;
+..node_37
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [сидерический период\*] (* <- lang_ru;; *);;
 ..node_39 <= ..node_3: {
   ..node_2: [6051.8]
 };;

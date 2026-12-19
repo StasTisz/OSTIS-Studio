@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { BUILTIN_SAMPLE_CATALOG, attachSampleUrls, fetchSampleBytes } from '../src/app/sampleCatalog.ts';
 import { byKind, validateDocument } from '../src/core/document.ts';
 import { getDisplayIdtf } from '../src/core/model.ts';
 import { buildSceneGeometry } from '../src/rendering/geometry.ts';
@@ -14,20 +15,18 @@ import { assertValidScs } from './helpers/scsCheck.ts';
 
 const APP_SAMPLES_DIR = fileURLToPath(new URL('../src/app/samples/', import.meta.url));
 
-const EXPECTED_FILES = [
-  'infosec_kb.scs',
-  'infosec_set_theoretic_ontology.gwf',
-  'infosec_structural_specification.gwf',
-  'infosec_templates.scs',
-  'kr_variant_100.gwf',
-  'kr_variant_100.scs',
-  'kr_variant_100_en.scs',
-  'kr_variant_100_syntax_error.scs',
-];
-
-test('all built-in app samples load cleanly, validate, lay out, and export to OSTIS 0.10 SCs with zero warnings', () => {
+test('BUILTIN_SAMPLE_CATALOG matches src/app/samples/* 1:1 and all valid samples are non-empty and SCs-idempotent', () => {
   const actualFiles = readdirSync(APP_SAMPLES_DIR).sort();
-  assert.deepEqual(actualFiles, EXPECTED_FILES);
+  const catalogFiles = BUILTIN_SAMPLE_CATALOG.map((s) => s.fileName).sort();
+  assert.deepEqual(catalogFiles, actualFiles);
+
+  // Unique IDs, non-empty labels, and format matching file extension
+  const ids = new Set(BUILTIN_SAMPLE_CATALOG.map((s) => s.id));
+  assert.equal(ids.size, BUILTIN_SAMPLE_CATALOG.length);
+  for (const entry of BUILTIN_SAMPLE_CATALOG) {
+    assert.ok(entry.label.trim().length > 0, `${entry.id}: label must be non-empty`);
+    assert.ok(entry.fileName.endsWith(`.${entry.format}`), `${entry.id}: extension must match format ${entry.format}`);
+  }
 
   for (const name of actualFiles) {
     if (name === 'kr_variant_100_syntax_error.scs') continue;
@@ -36,15 +35,73 @@ test('all built-in app samples load cleanly, validate, lay out, and export to OS
 
     assert.deepEqual(loaded.warnings, [], `${name}: import warnings`);
     assert.deepEqual(validateDocument(loaded.document), [], `${name}: validation errors`);
+    assert.ok(byKind(loaded.document, 'node').length > 0, `${name}: must contain nodes`);
+    assert.ok(byKind(loaded.document, 'pair').length > 0, `${name}: must contain pairs`);
 
     if (name.endsWith('.scs')) {
       layoutScgDocument(loaded.document);
     }
 
-    const exported = writeScs(loaded.document);
-    assert.deepEqual(exported.warnings, [], `${name}: SCs export warnings`);
-    assertValidScs(exported.text);
+    const exported1 = writeScs(loaded.document);
+    assert.deepEqual(exported1.warnings, [], `${name}: SCs export warnings`);
+    assertValidScs(exported1.text);
+
+    // Strict SCs idempotency: readScs(s1) -> writeScs === s1
+    const reread = readScs(exported1.text);
+    assert.deepEqual(reread.warnings, [], `${name}: reread warnings`);
+    const exported2 = writeScs(reread.document);
+    assert.deepEqual(exported2.warnings, [], `${name}: second SCs export warnings`);
+    assert.equal(exported2.text, exported1.text, `${name}: SCs round-trip must be strictly idempotent`);
   }
+});
+
+test('attachSampleUrls and fetchSampleBytes handle 200 OK, 404 HTTP error, network failure, and missing asset URLs', async () => {
+  const urlMap = Object.fromEntries(BUILTIN_SAMPLE_CATALOG.map((s) => [s.fileName, `/assets/${s.fileName}`]));
+  const bound = attachSampleUrls(BUILTIN_SAMPLE_CATALOG, urlMap);
+  assert.equal(bound.length, BUILTIN_SAMPLE_CATALOG.length);
+  assert.equal(bound[0]?.url, `/assets/${BUILTIN_SAMPLE_CATALOG[0]!.fileName}`);
+
+  assert.throws(
+    () => attachSampleUrls(BUILTIN_SAMPLE_CATALOG, {}),
+    (err: unknown) => err instanceof Error && /Missing bundled asset URL for sample/.test(err.message),
+  );
+  assert.throws(
+    () => attachSampleUrls([BUILTIN_SAMPLE_CATALOG[0]!], { [BUILTIN_SAMPLE_CATALOG[0]!.fileName]: '   ' }),
+    (err: unknown) => err instanceof Error && /Missing bundled asset URL/.test(err.message),
+  );
+
+  // HTTP 200 OK
+  const payload = Uint8Array.of(0x73, 0x63, 0x73);
+  const fetched = await fetchSampleBytes('/assets/test.scs', async () => ({
+    ok: true,
+    status: 200,
+    async arrayBuffer() {
+      return payload.buffer;
+    },
+  }));
+  assert.deepEqual(fetched, payload);
+
+  // HTTP 404 error
+  await assert.rejects(
+    () =>
+      fetchSampleBytes('/assets/missing.scs', async () => ({
+        ok: false,
+        status: 404,
+        async arrayBuffer() {
+          return new ArrayBuffer(0);
+        },
+      })),
+    (err: unknown) => err instanceof Error && /Не удалось загрузить пример \(404\)/.test(err.message),
+  );
+
+  // Network failure
+  await assert.rejects(
+    () =>
+      fetchSampleBytes('/assets/offline.scs', async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    (err: unknown) => err instanceof TypeError && /Failed to fetch/.test(err.message),
+  );
 });
 
 test('kr_variant_100.gwf reproduces the reference КР (two buses, reversed inclusion arcs, dual passenger roles)', () => {
@@ -223,5 +280,8 @@ test('kr_variant_100_syntax_error.scs triggers ScsParseError and fails validatio
     () => readScs(src),
     (err: unknown) => err instanceof ScsParseError && /Expected ";;"/.test(err.message),
   );
-  assert.throws(() => assertValidScs(src));
+  assert.throws(
+    () => assertValidScs(src),
+    (err: unknown) => err instanceof assert.AssertionError && /unexpected identifier "minsk_city"/.test(err.message),
+  );
 });

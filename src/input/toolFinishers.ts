@@ -13,7 +13,7 @@ import {
   buildPair,
   createDeleteCommand,
 } from '../core/commands.ts';
-import { NO_PARENT, nextId } from '../core/document.ts';
+import { NO_PARENT, busOfNode, nextId } from '../core/document.ts';
 import { CompositeCommand, type ScgCommand } from '../core/history.ts';
 import type { Point } from '../core/model.ts';
 import type { PointerKind } from '../core/pointer.ts';
@@ -57,35 +57,48 @@ export function scenePointOf(host: GestureHost, sample: PointerSample): Point {
 /** Pair creation: snap-to-snap when both ends hit, otherwise auto-create the missing nodes. */
 export function finishPairGesture(host: GestureHost, sample: PointerSample, g: PairGesture): void {
   const doc = host.getDocument();
+  const hiddenIds = host.getHiddenIds();
   const zoom = host.getViewport().zoom;
   const last = scenePointOf(host, sample);
   const tol = toleranceFor(host, g.pointerKind);
-  const endSnap = findSnapTarget(doc, host.getGeometry(), last, tol) ?? g.endSnap;
-  const startPt = g.beginSnap ? g.beginSnap.point : g.beginRawScene;
+  const beginSnap =
+    g.beginSnap !== null && doc.elements.has(g.beginSnap.elementId) && !hiddenIds.has(g.beginSnap.elementId)
+      ? g.beginSnap
+      : null;
+  if (g.beginSnap !== null && beginSnap === null) {
+    host.notify();
+    return;
+  }
+  const rawEndSnap = findSnapTarget(doc, host.getGeometry(), last, tol, hiddenIds) ?? g.endSnap;
+  const endSnap =
+    rawEndSnap !== null && doc.elements.has(rawEndSnap.elementId) && !hiddenIds.has(rawEndSnap.elementId)
+      ? rawEndSnap
+      : null;
+  const startPt = beginSnap ? beginSnap.point : g.beginRawScene;
   const endPt = endSnap ? endSnap.point : last;
   const bendEps = PAIR_BEND_EPSILON_PX / zoom;
 
-  if (g.beginSnap !== null && endSnap !== null) {
+  if (beginSnap !== null && endSnap !== null) {
     // Ignore a micro-stroke on a single element (an accidental tap, not a self-loop).
-    if (
-      g.beginSnap.elementId === endSnap.elementId &&
-      polylineLength(g.strokeScene) <= SELF_LOOP_MIN_STROKE_PX / zoom
-    ) {
+    if (beginSnap.elementId === endSnap.elementId && polylineLength(g.strokeScene) <= SELF_LOOP_MIN_STROKE_PX / zoom) {
       host.notify();
       return;
     }
-    const beginEl = doc.elements.get(g.beginSnap.elementId);
+    const beginEl = doc.elements.get(beginSnap.elementId);
     const endEl = doc.elements.get(endSnap.elementId);
+    if (beginEl === undefined || endEl === undefined) {
+      host.notify();
+      return;
+    }
+    const rawParentId = beginEl.parentId === endEl.parentId ? beginEl.parentId : NO_PARENT;
     const parentId =
-      beginEl !== undefined && endEl !== undefined && beginEl.parentId === endEl.parentId
-        ? beginEl.parentId
-        : NO_PARENT;
+      rawParentId !== NO_PARENT && doc.elements.get(rawParentId)?.kind === 'contour' ? rawParentId : NO_PARENT;
     const bends = extractPairBendPoints(g.strokeScene, startPt, endPt, bendEps);
     const pair = buildPair(doc, {
       scType: host.getActivePairType(),
-      beginId: g.beginSnap.elementId,
+      beginId: beginSnap.elementId,
       endId: endSnap.elementId,
-      beginDot: g.beginSnap.dot,
+      beginDot: beginSnap.dot,
       endDot: endSnap.dot,
       points: bends,
       parentId,
@@ -106,13 +119,13 @@ export function finishPairGesture(host: GestureHost, sample: PointerSample, g: P
 
     let beginId: string;
     let beginDot = 0;
-    if (g.beginSnap !== null) {
-      beginId = g.beginSnap.elementId;
-      beginDot = g.beginSnap.dot;
+    if (beginSnap !== null) {
+      beginId = beginSnap.elementId;
+      beginDot = beginSnap.dot;
     } else {
       const newBegin = buildNode(
         doc,
-        { scType: host.getActiveNodeType(), pos: startPt, parentId: innermostContourAt(doc, startPt) },
+        { scType: host.getActiveNodeType(), pos: startPt, parentId: innermostContourAt(doc, startPt, hiddenIds) },
         String(nextNumericId++),
       );
       beginId = newBegin.id;
@@ -127,7 +140,7 @@ export function finishPairGesture(host: GestureHost, sample: PointerSample, g: P
     } else {
       const newEnd = buildNode(
         doc,
-        { scType: host.getActiveNodeType(), pos: endPt, parentId: innermostContourAt(doc, endPt) },
+        { scType: host.getActiveNodeType(), pos: endPt, parentId: innermostContourAt(doc, endPt, hiddenIds) },
         String(nextNumericId++),
       );
       endId = newEnd.id;
@@ -159,10 +172,18 @@ export function finishPairGesture(host: GestureHost, sample: PointerSample, g: P
 
 /** Simplifies a completed bus stroke via RDP and commits an `AddElementCommand` if long enough. */
 export function finishBusGesture(host: GestureHost, g: BusGesture): void {
+  const doc = host.getDocument();
+  const owner = doc.elements.get(g.ownerId);
+  if (owner?.kind !== 'node' || busOfNode(doc, owner.id) !== undefined) {
+    host.notify();
+    return;
+  }
   const zoom = host.getViewport().zoom;
   const simplified = simplifyPolyline(g.strokeScene, BUS_SIMPLIFY_EPSILON_PX / zoom);
   if (simplified.length >= 2 && polylineLength(simplified) >= BUS_MIN_STROKE_PX / zoom) {
-    const bus = buildBus(host.getDocument(), { ownerId: g.ownerId, points: simplified, parentId: g.parentId });
+    const parentId =
+      owner.parentId !== NO_PARENT && doc.elements.get(owner.parentId)?.kind === 'contour' ? owner.parentId : NO_PARENT;
+    const bus = buildBus(doc, { ownerId: owner.id, points: simplified, parentId });
     host.executeCommand(new AddElementCommand(bus, 'Add bus'));
     host.select([bus.id]);
   }
@@ -173,16 +194,17 @@ export function finishBusGesture(host: GestureHost, g: BusGesture): void {
 export function finishContourGesture(host: GestureHost, g: ContourGesture): void {
   const zoom = host.getViewport().zoom;
   const doc = host.getDocument();
+  const hiddenIds = host.getHiddenIds();
   const poly = simplifyClosedPolygon(g.strokeScene, CONTOUR_SIMPLIFY_EPSILON_PX / zoom);
   if (poly.length >= 3 && polygonArea(poly) >= CONTOUR_MIN_AREA_PX) {
-    const parentContourId = innermostContourAt(doc, polygonBboxCenter(poly));
+    const parentContourId = innermostContourAt(doc, polygonBboxCenter(poly), hiddenIds);
     const contour = buildContour(doc, { points: poly, parentId: parentContourId });
     const commands: ScgCommand[] = [new AddElementCommand(contour)];
     const geom = host.getGeometry();
 
-    // Everything lying inside the stroke joins the new contour.
+    // Everything visible lying inside the stroke joins the new contour.
     for (const el of doc.elements.values()) {
-      if (el.parentId !== parentContourId) continue;
+      if (el.parentId !== parentContourId || hiddenIds.has(el.id)) continue;
       const anchor = elementAnchorPoint(el, geom);
       if (anchor !== null && pointInPolygon(poly, anchor)) {
         commands.push(new SetParentCommand(el.id, contour.id));
@@ -198,16 +220,28 @@ export function finishContourGesture(host: GestureHost, g: ContourGesture): void
 /** Commits an eraser gesture by deleting either the targeted bend vertex or all swept elements. */
 export function finishEraserGesture(host: GestureHost, g: EraserGesture): void {
   const doc = host.getDocument();
+  const hiddenIds = host.getHiddenIds();
   if (g.vertexTarget !== undefined) {
+    if (hiddenIds.has(g.vertexTarget.elementId)) {
+      host.notify();
+      return;
+    }
     const el = doc.elements.get(g.vertexTarget.elementId);
-    if (el !== undefined && el.kind !== 'node' && g.vertexTarget.pointIndex < el.points.length) {
+    const minPoints = el?.kind === 'contour' ? 3 : el?.kind === 'bus' ? 2 : 0;
+    if (
+      el !== undefined &&
+      el.kind !== 'node' &&
+      g.vertexTarget.pointIndex >= 0 &&
+      g.vertexTarget.pointIndex < el.points.length &&
+      el.points.length > minPoints
+    ) {
       const nextPoints = el.points.filter((_, idx) => idx !== g.vertexTarget!.pointIndex);
       host.executeCommand(new SetPointsCommand(el.id, nextPoints));
     }
     host.notify();
     return;
   }
-  const validIds = [...g.hitIds].filter((id) => doc.elements.has(id));
+  const validIds = [...g.hitIds].filter((id) => doc.elements.has(id) && !hiddenIds.has(id));
   if (validIds.length > 0) {
     host.executeCommand(createDeleteCommand(doc, validIds));
   }

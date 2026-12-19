@@ -7,10 +7,10 @@
 import { useEffect, useRef } from 'react';
 import { SetMainIdtfCommand, SetSystemIdtfCommand } from '../core/commands.ts';
 import { CompositeCommand, type ScgCommand } from '../core/history.ts';
-import { classifyLegacyIdtf, getDisplayIdtf, type ScgElement } from '../core/model.ts';
+import { classifyLegacyIdtf, getDisplayIdtf, isValidSystemIdtf, type ScgElement } from '../core/model.ts';
 import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
-import { isScsIdtfConst } from '../serialization/scs/mapping.ts';
+import { isScsIdtfConst, SCS_RESERVED_KEYNODES } from '../serialization/scs/mapping.ts';
 
 /** Anchored state of the inline quick-identifier popover opened on element tap. */
 export interface QuickIdtfState {
@@ -25,6 +25,10 @@ interface QuickIdtfProps {
   readonly state: QuickIdtfState;
   readonly onValueChange: (value: string) => void;
   readonly onClose: () => void;
+}
+
+function isEditableLangKey(lang: string): boolean {
+  return isValidSystemIdtf(lang) && lang !== '__proto__';
 }
 
 function displayedLangKey(el: Pick<ScgElement, 'mainIdtfs'>): string | undefined {
@@ -46,18 +50,25 @@ function describeQuickClassification(
   value: string,
   el: ScgElement | undefined,
 ): { readonly label: string; readonly warn: boolean } {
-  if (value === '') return { label: 'Очистить отображаемое имя', warn: false };
-  const classified = classifyLegacyIdtf(value);
+  const trimmed = value.trim();
+  if (trimmed === '') return { label: 'Очистить отображаемое имя', warn: false };
+  const classified = classifyLegacyIdtf(trimmed);
   if (classified.systemIdtf !== '') {
+    if (SCS_RESERVED_KEYNODES.has(classified.systemIdtf)) {
+      return { label: 'Зарезервированный ключевой узел SCs', warn: true };
+    }
     if (el !== undefined) {
       const idConst = isScsIdtfConst(classified.systemIdtf);
       if (el.kind === 'contour' && !idConst) {
         return { label: 'system_idtf: уберите префикс «_» для контура', warn: true };
       }
-      if (el.kind === 'node') {
+      if (el.kind === 'node' || el.kind === 'pair') {
         const t = ScType.from(el.scType);
         if (t.isVar() && idConst) return { label: 'system_idtf: нужен префикс «_» (var)', warn: true };
         if (t.isConst() && !idConst) return { label: 'system_idtf: уберите «_» (const)', warn: true };
+      }
+      if (displayedLangKey(el) !== undefined) {
+        return { label: '→ системный ID (system_idtf) · на холсте отображается nrel_main_idtf', warn: false };
       }
     }
     return { label: '→ системный ID (system_idtf)', warn: false };
@@ -84,38 +95,56 @@ export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickId
 
   const current = controller.getDocument().elements.get(state.elementId);
   const preview = describeQuickClassification(state.value, current);
+  const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+  const maxTop = Math.max(12, viewportHeight - 96);
 
   return (
     <form
       className="quick-idtf-wrap"
       style={{
         left: `${Math.min(Math.max(52, state.x - 135), Math.max(52, window.innerWidth - 296))}px`,
-        top: `${Math.min(Math.max(12, state.y + 18), Math.max(24, (window.innerHeight - 40) * 0.44))}px`,
+        top: `${Math.min(Math.max(12, state.y + 18), maxTop)}px`,
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
       }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (current !== undefined && getDisplayIdtf(current) !== state.value) {
+        const trimmed = state.value.trim();
+        if (current !== undefined) {
           const activeLang = displayedLangKey(current);
           const cmds: ScgCommand[] = [];
-          if (state.value === '') {
-            cmds.push(
-              activeLang !== undefined
-                ? new SetMainIdtfCommand(current.id, activeLang, '')
-                : new SetSystemIdtfCommand(current.id, ''),
-            );
-          } else {
-            const classified = classifyLegacyIdtf(state.value);
+          if (trimmed === '') {
+            if (activeLang !== undefined) {
+              if (isEditableLangKey(activeLang)) {
+                cmds.push(new SetMainIdtfCommand(current.id, activeLang, ''));
+              }
+            } else if (current.systemIdtf !== '') {
+              cmds.push(new SetSystemIdtfCommand(current.id, ''));
+            }
+          } else if (trimmed !== getDisplayIdtf(current)) {
+            const classified = classifyLegacyIdtf(trimmed);
             if (classified.systemIdtf !== '') {
-              if (activeLang !== undefined) cmds.push(new SetMainIdtfCommand(current.id, activeLang, ''));
-              cmds.push(new SetSystemIdtfCommand(current.id, classified.systemIdtf));
+              if (SCS_RESERVED_KEYNODES.has(classified.systemIdtf)) {
+                return;
+              }
+              if (current.systemIdtf !== classified.systemIdtf) {
+                cmds.push(new SetSystemIdtfCommand(current.id, classified.systemIdtf));
+              }
             } else {
               const entry = Object.entries(classified.mainIdtfs)[0];
               if (entry !== undefined) {
                 const [targetLang, targetText] = entry;
-                if (activeLang !== undefined && activeLang !== targetLang) {
+                if (activeLang !== undefined && activeLang !== targetLang && isEditableLangKey(activeLang)) {
                   cmds.push(new SetMainIdtfCommand(current.id, activeLang, ''));
                 }
-                cmds.push(new SetMainIdtfCommand(current.id, targetLang, targetText));
+                if (isEditableLangKey(targetLang)) {
+                  cmds.push(new SetMainIdtfCommand(current.id, targetLang, targetText));
+                }
               }
             }
           }
@@ -132,12 +161,6 @@ export function QuickIdtf({ controller, state, onValueChange, onClose }: QuickId
           value={state.value}
           placeholder="Имя или system_idtf..."
           onChange={(e) => onValueChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              onClose();
-            }
-          }}
         />
         <button type="submit" className="quick-ok" title="Сохранить" aria-label="Сохранить">
           ✓

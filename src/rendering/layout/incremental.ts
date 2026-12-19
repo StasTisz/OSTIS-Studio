@@ -20,8 +20,14 @@ import {
 } from '../../core/model.ts';
 import { isMembershipArcScType } from '../../core/types.ts';
 import { estimateLinkBox, isVisibleLink } from '../geometry.ts';
-import { nodeExtent } from './context.ts';
+import { nodeExtent, resolveLayoutOptions } from './context.ts';
 import { computeFullScgLayout } from './full.ts';
+import {
+  expandSinglePinnedContour,
+  finalizeContoursBottomUp,
+  findUnpinnedContoursWithPinnedDescendants,
+  fitUnpinnedAnchoredContour,
+} from './incrementalContours.ts';
 import {
   boxAt,
   buildEffectiveParents,
@@ -29,6 +35,7 @@ import {
   captureInitialSnapshot,
   computePinnedBounds,
   emptyMutableBox,
+  expandPinnedIdsForBuses,
   initUnpinnedPairDots,
   mergeBox,
   obstaclesForScope,
@@ -40,20 +47,13 @@ import {
 import {
   chooseAnchoredTranslation,
   commitSubgraph,
-  expandAffectedPinnedContours,
-  expandSinglePinnedContour,
   findPinnedAnchors,
   layoutSubgraphGroup,
+  positionUnpinnedBusesOnPinnedOwners,
   splitFreeComponents,
   type IncrementalState,
 } from './incrementalSubgraph.ts';
-import {
-  DEFAULT_COMPONENT_GAP,
-  DEFAULT_CONTOUR_PADDING,
-  type Box,
-  type LayoutOptions,
-  type LayoutSnapshot,
-} from './types.ts';
+import type { Box, LayoutOptions, LayoutSnapshot } from './types.ts';
 
 function stripPinnedOption(options: LayoutOptions): LayoutOptions {
   return {
@@ -248,20 +248,31 @@ function enclosingPinnedContourOf(
  */
 export function computeIncrementalLayout(
   doc: ScgDocument,
-  pinnedIds: ReadonlySet<string>,
+  rawPinnedIds: ReadonlySet<string>,
   options: LayoutOptions = {},
 ): LayoutSnapshot {
-  if (pinnedIds.size === 0) return computeFullScgLayout(doc, options);
+  if (rawPinnedIds.size === 0) return computeFullScgLayout(doc, options);
 
-  const snapshot = captureInitialSnapshot(doc);
+  // LA-C4: automatically include the owner of every pinned bus so bus + attached pairs stay anchored.
+  const pinnedIds = expandPinnedIdsForBuses(doc, rawPinnedIds);
+  const snapshot = captureInitialSnapshot(doc, pinnedIds);
   const unpinnedNodes: ScgNode[] = [];
   const unpinnedContours: ScgContour[] = [];
+  let hasUnpinnedBusOnPinnedOwner = false;
+  let hasUnpinnedBentPair = false;
   for (const el of doc.elements.values()) {
     if (pinnedIds.has(el.id)) continue;
     if (el.kind === 'node') unpinnedNodes.push(el);
     else if (el.kind === 'contour') unpinnedContours.push(el);
+    else if (el.kind === 'bus' && pinnedIds.has(el.ownerId)) hasUnpinnedBusOnPinnedOwner = true;
+    else if (el.kind === 'pair' && (snapshot.pairShapes.get(el.id)?.points.length ?? 0) > 0) hasUnpinnedBentPair = true;
   }
-  if (unpinnedNodes.length === 0 && unpinnedContours.length === 0) {
+  if (
+    unpinnedNodes.length === 0 &&
+    unpinnedContours.length === 0 &&
+    !hasUnpinnedBusOnPinnedOwner &&
+    !hasUnpinnedBentPair
+  ) {
     initUnpinnedPairDots(doc, pinnedIds, snapshot);
     return snapshot;
   }
@@ -275,6 +286,9 @@ export function computeIncrementalLayout(
       hasBus.add(el.ownerId);
     }
   }
+  const anchoredUnpinnedContours = findUnpinnedContoursWithPinnedDescendants(doc, pinnedIds, effectiveParent, busOwner);
+  const fixedScopeIds = new Set<string>(pinnedIds);
+  for (const cid of anchoredUnpinnedContours) fixedScopeIds.add(cid);
   const incidentPairs = buildIncidentPairsMap(doc, busOwner);
   const resolveLabel = buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true });
   const placedNodeBoxes: Box[] = [];
@@ -302,77 +316,100 @@ export function computeIncrementalLayout(
     placedContourBoxes,
   };
 
+  // Position unpinned buses owned by pinned nodes BEFORE satellite placement and contour expansion
+  // so edge-attribute satellites targeting pairs on those buses see accurate bus coordinates.
+  positionUnpinnedBusesOnPinnedOwners(doc, pinnedIds, snapshot);
+
   const perPairCount = new Map<string, number>();
   const { handledIds, deferredEdgeSats } = placeUnpinnedSatellites(state, unpinnedNodes, perPairCount);
   const deferredSatIds = new Set<string>(deferredEdgeSats.map((s) => s.node.id));
   const freeNodes = unpinnedNodes.filter((n) => !handledIds.has(n.id));
-  const cleanOptions = stripPinnedOption(options);
-  const contourPadding = options.contourPadding ?? DEFAULT_CONTOUR_PADDING;
-  const componentGap = options.componentGap ?? DEFAULT_COMPONENT_GAP;
+  const resolvedOpts = resolveLayoutOptions(options);
+  const cleanOptions = stripPinnedOption(resolvedOpts);
+  const contourPadding = resolvedOpts.contourPadding;
+  const componentGap = resolvedOpts.componentGap;
 
-  const byPinnedContour = new Map<string, Set<string>>();
+  const byFixedContour = new Map<string, Set<string>>();
   const addFree = (id: string): void => {
-    const hostContour = enclosingPinnedContourOf(id, effectiveParent, pinnedIds);
-    let set = byPinnedContour.get(hostContour);
+    const hostContour = enclosingPinnedContourOf(id, effectiveParent, fixedScopeIds);
+    let set = byFixedContour.get(hostContour);
     if (set === undefined) {
       set = new Set<string>();
-      byPinnedContour.set(hostContour, set);
+      byFixedContour.set(hostContour, set);
     }
     set.add(id);
   };
-  for (const c of unpinnedContours) addFree(c.id);
+  for (const c of unpinnedContours) {
+    if (!anchoredUnpinnedContours.has(c.id)) addFree(c.id);
+  }
   for (const n of freeNodes) addFree(n.id);
 
   const pinnedBox = computePinnedBounds(doc, pinnedIds, snapshot, resolveLabel);
   const runningGlobalBox = emptyMutableBox();
   mergeBox(runningGlobalBox, pinnedBox);
+  const expandedContourIds = new Set<string>();
 
-  // 1. Lay out free items inside pinned contours bottom-up (deepest first), expanding each inner
-  //    contour immediately so enclosing parent contours lay out around the expanded inner bounds.
-  const pinnedContourScopes = [...byPinnedContour.keys()]
-    .filter((id) => id !== NO_PARENT)
-    .sort((a, b) => scopeDepth(b, effectiveParent) - scopeDepth(a, effectiveParent));
+  // 1. Lay out free items inside pinned or anchored-unpinned contours bottom-up (deepest first),
+  //    sizing/expanding each inner contour immediately so parent contours see updated inner bounds.
+  const scopeSet = new Set<string>(anchoredUnpinnedContours);
+  for (const id of byFixedContour.keys()) {
+    if (id !== NO_PARENT) scopeSet.add(id);
+  }
+  const fixedContourScopes = [...scopeSet].sort(
+    (a, b) => scopeDepth(b, effectiveParent) - scopeDepth(a, effectiveParent),
+  );
 
-  for (const hostContourId of pinnedContourScopes) {
-    const scopeItems = byPinnedContour.get(hostContourId)!;
-    const contour = doc.elements.get(hostContourId);
-    const contourBox = pointsBox(
-      snapshot.contourPoints.get(hostContourId) ?? (contour?.kind === 'contour' ? contour.points : []),
-    );
-    const existingInside = emptyMutableBox();
-    for (const el of doc.elements.values()) {
-      if ((effectiveParent.get(el.id) ?? NO_PARENT) !== hostContourId) continue;
-      if (!pinnedIds.has(el.id) && (!handledIds.has(el.id) || deferredSatIds.has(el.id))) continue;
-      if (el.kind === 'node') {
-        mergeBox(existingInside, boxAt(snapshot.nodePositions.get(el.id) ?? el.pos, nodeExtent(el, resolveLabel)));
-      } else if (el.kind === 'contour') {
-        mergeBox(existingInside, pointsBox(snapshot.contourPoints.get(el.id) ?? el.points));
+  for (const hostContourId of fixedContourScopes) {
+    const scopeItems = byFixedContour.get(hostContourId);
+    if (scopeItems !== undefined && scopeItems.size > 0) {
+      const contour = doc.elements.get(hostContourId);
+      const contourBox = pointsBox(
+        snapshot.contourPoints.get(hostContourId) ?? (contour?.kind === 'contour' ? contour.points : []),
+      );
+      const existingInside = emptyMutableBox();
+      for (const el of doc.elements.values()) {
+        if ((effectiveParent.get(el.id) ?? NO_PARENT) !== hostContourId) continue;
+        if (
+          !pinnedIds.has(el.id) &&
+          !expandedContourIds.has(el.id) &&
+          (!handledIds.has(el.id) || deferredSatIds.has(el.id))
+        ) {
+          continue;
+        }
+        if (el.kind === 'node') {
+          mergeBox(existingInside, boxAt(snapshot.nodePositions.get(el.id) ?? el.pos, nodeExtent(el, resolveLabel)));
+        } else if (el.kind === 'contour') {
+          mergeBox(existingInside, pointsBox(snapshot.contourPoints.get(el.id) ?? el.points));
+        }
+      }
+
+      const components = splitFreeComponents(state, scopeItems);
+      let cursorX = Number.isFinite(existingInside.maxX) ? existingInside.maxX + 64 : contourBox.minX + contourPadding;
+      const baseY = Number.isFinite(existingInside.minY) ? existingInside.minY : contourBox.minY + contourPadding + 16;
+
+      for (const comp of components) {
+        const laid = layoutSubgraphGroup(doc, pinnedIds, comp, effectiveParent, cleanOptions);
+        const { anchors, outFromPinned, inToPinned } = findPinnedAnchors(state, comp, hostContourId);
+        const obstacles = obstaclesForScope(placedNodeBoxes, placedContourBoxes, effectiveParent, hostContourId);
+        const offset =
+          anchors.length > 0
+            ? chooseAnchoredTranslation(laid.bbox, anchors, outFromPinned >= inToPinned, obstacles, cursorX)
+            : { x: cursorX - laid.bbox.minX, y: baseY - laid.bbox.minY };
+        const placed = commitSubgraph(state, laid, offset.x, offset.y);
+        cursorX = Math.max(cursorX, placed.maxX + componentGap);
+        mergeBox(runningGlobalBox, placed);
       }
     }
 
-    const components = splitFreeComponents(state, scopeItems);
-    let cursorX = Number.isFinite(existingInside.maxX) ? existingInside.maxX + 64 : contourBox.minX + contourPadding;
-    const baseY = Number.isFinite(existingInside.minY) ? existingInside.minY : contourBox.minY + contourPadding + 16;
-
-    for (const comp of components) {
-      const laid = layoutSubgraphGroup(doc, pinnedIds, comp, effectiveParent, cleanOptions);
-      const { anchors, outFromPinned, inToPinned } = findPinnedAnchors(state, comp, hostContourId);
-      const obstacles = obstaclesForScope(placedNodeBoxes, placedContourBoxes, effectiveParent, hostContourId);
-      const offset =
-        anchors.length > 0
-          ? chooseAnchoredTranslation(laid.bbox, anchors, outFromPinned >= inToPinned, obstacles, cursorX)
-          : { x: cursorX - laid.bbox.minX, y: baseY - laid.bbox.minY };
-      const placed = commitSubgraph(state, laid, offset.x, offset.y);
-      cursorX = Math.max(cursorX, placed.maxX + componentGap);
-      mergeBox(runningGlobalBox, placed);
-    }
-    const expandedBox = expandSinglePinnedContour(state, hostContourId, contourPadding);
-    if (expandedBox !== null) mergeBox(runningGlobalBox, expandedBox);
+    const updatedBox = anchoredUnpinnedContours.has(hostContourId)
+      ? fitUnpinnedAnchoredContour(state, hostContourId, contourPadding, expandedContourIds)
+      : expandSinglePinnedContour(state, hostContourId, contourPadding, expandedContourIds);
+    if (updatedBox !== null) mergeBox(runningGlobalBox, updatedBox);
   }
 
   // 2. Lay out root-level free components, anchoring connected components near their pinned neighbors
   //    while treating all pinned/placed contours as obstacles.
-  const rootItems = byPinnedContour.get(NO_PARENT);
+  const rootItems = byFixedContour.get(NO_PARENT);
   if (rootItems !== undefined && rootItems.size > 0) {
     const components = splitFreeComponents(state, rootItems);
     for (const comp of components) {
@@ -394,8 +431,8 @@ export function computeIncrementalLayout(
     placeEdgeAttributeSatellite(state, sat.node, sat.arc, sat.hostPairId, perPairCount);
   }
 
-  // 4. Final bottom-up auto-expansion for any pinned contour that received satellites or deferred descendants.
-  expandAffectedPinnedContours(state, contourPadding);
+  // 4. Final bottom-up wrap/auto-expansion for anchored unpinned contours and affected pinned contours.
+  finalizeContoursBottomUp(state, anchoredUnpinnedContours, handledIds, contourPadding, expandedContourIds);
   initUnpinnedPairDots(doc, pinnedIds, snapshot);
 
   return snapshot;

@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import {
   NO_PARENT,
   addElement,
+  buildBus,
+  buildContour,
+  buildNode,
+  buildPair,
   busOfNode,
   byKind,
   childrenOf,
@@ -15,6 +19,21 @@ import {
   nextId,
   validateDocument,
 } from '../src/core/document.ts';
+import {
+  buildDisplayLabelResolver,
+  classifyLegacyIdtf,
+  clearInferredScType,
+  clearLegacyFormatHints,
+  findRedundantDictionaryNodeIds,
+  getDisplayIdtf,
+  getEffectiveScType,
+  getInferredScType,
+  hasInferredScType,
+  hasLegacyTypeHint,
+  isSystemIdtfConst,
+  restoreLegacyFormatHints,
+  setInferredScType,
+} from '../src/core/model.ts';
 import { ScType } from '../src/core/types.ts';
 
 const SQUARE = [
@@ -216,4 +235,393 @@ test('validation names every broken reference and malformed shape', () => {
     { elementId: '12', message: 'has fewer than three points' },
     { elementId: '13', message: 'contains itself' },
   ]);
+});
+
+test('C3: validateDocument detects all 7+ structural corruption classes and bus length < 2', () => {
+  // 1. Parent cycles of length >= 2 (2-cycle and 3-cycle) without duplicating self-loop issue.
+  {
+    const doc = createDocument();
+    const c1 = createContour(doc, { points: SQUARE });
+    const c2 = createContour(doc, { points: SQUARE, parentId: c1.id });
+    c1.parentId = c2.id;
+    const t1 = createContour(doc, { points: SQUARE });
+    const t2 = createContour(doc, { points: SQUARE, parentId: t1.id });
+    const t3 = createContour(doc, { points: SQUARE, parentId: t2.id });
+    t1.parentId = t3.id;
+    const selfLoop = createContour(doc, { points: SQUARE });
+    selfLoop.parentId = selfLoop.id;
+    const issues = validateDocument(doc);
+    const cycleIds = issues.filter((i) => /parent.*cycle/i.test(i.message)).map((i) => i.elementId);
+    assert.deepEqual(cycleIds, [c1.id, c2.id, t1.id, t2.id, t3.id]);
+    assert.equal(issues.filter((i) => i.elementId === selfLoop.id).length, 1);
+  }
+
+  // 2. Pair self-loops and pair-on-pair cycles.
+  {
+    const doc = createDocument();
+    const a = createNode(doc, { scType: ScType.ConstNode.value });
+    const pSelf = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: a.id });
+    pSelf.beginId = pSelf.id;
+    const p1 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: a.id });
+    const p2 = createPair(doc, { scType: ScType.ConstCommonArc.value, beginId: p1.id, endId: a.id });
+    p1.endId = p2.id;
+
+    const issues = validateDocument(doc);
+    assert.ok(issues.some((i) => i.elementId === pSelf.id && /references itself/.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === p1.id && /pair.*cycle/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === p2.id && /pair.*cycle/i.test(i.message)));
+    // Self-loop must not be double-reported as a pair cycle.
+    assert.equal(issues.filter((i) => i.elementId === pSelf.id).length, 1);
+  }
+
+  // 3. Broken visualAliasOfId: missing target, non-node target, self-alias, 2-cycle.
+  {
+    const doc = createDocument();
+    const contour = createContour(doc, { points: SQUARE });
+    const missing = createNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: '999' });
+    const nonNode = createNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: contour.id });
+    const selfAlias = createNode(doc, { scType: ScType.ConstNode.value });
+    selfAlias.visualAliasOfId = selfAlias.id;
+    const cyc1 = createNode(doc, { scType: ScType.ConstNode.value });
+    const cyc2 = createNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: cyc1.id });
+    cyc1.visualAliasOfId = cyc2.id;
+
+    const issues = validateDocument(doc);
+    assert.ok(issues.some((i) => i.elementId === missing.id && /visualAliasOfId.*does not exist/.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === nonNode.id && /visualAliasOfId.*not a node/.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === selfAlias.id && /visualAliasOfId.*itself/.test(i.message)));
+    assert.equal(issues.filter((i) => i.elementId === selfAlias.id).length, 1);
+    assert.ok(issues.some((i) => i.elementId === cyc1.id && /visualAliasOfId.*cycle/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === cyc2.id && /visualAliasOfId.*cycle/i.test(i.message)));
+  }
+
+  // 4. Invalid scAddr (0, -1, 2^32, 1.5, NaN, Infinity), scAddr on ScgBus, and duplicate scAddr
+  //    across distinct canonical elements (while allowing alias + canonical sharing the same scAddr).
+  {
+    const doc = createDocument();
+    const badValues = [0, -1, 0x1_0000_0000, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+    const badNodes = badValues.map((addr) => {
+      const n = createNode(doc, { scType: ScType.ConstNode.value });
+      n.scAddr = addr;
+      return n;
+    });
+    const canon = createNode(doc, { scType: ScType.ConstNode.value });
+    canon.scAddr = 0xffffffff;
+    const aliasSameAddr = createNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: canon.id });
+    aliasSameAddr.scAddr = 0xffffffff; // Same canonical node -> allowed!
+    const dupNode = createNode(doc, { scType: ScType.ConstNode.value });
+    dupNode.scAddr = 0xffffffff; // Different canonical node -> must be reported!
+    const dupContour = createContour(doc, { points: SQUARE });
+    dupContour.scAddr = 0xffffffff; // Distinct contour sharing node's scAddr -> must be reported!
+    const bus = createBus(doc, {
+      ownerId: canon.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+    });
+    bus.scAddr = 77;
+
+    // Rho-shaped alias cycle `0_tail -> cycA -> cycB -> cycA` sharing scAddr must NOT emit a spurious duplicate scAddr.
+    const cycA = addElement(doc, buildNode(doc, { scType: ScType.ConstNode.value }, 'cycA'));
+    const cycB = addElement(doc, buildNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: 'cycA' }, 'cycB'));
+    cycA.visualAliasOfId = cycB.id;
+    const tail = addElement(doc, buildNode(doc, { scType: ScType.ConstNode.value, visualAliasOfId: 'cycA' }, '0_tail'));
+    cycA.scAddr = 8888;
+    tail.scAddr = 8888;
+
+    const issues = validateDocument(doc);
+    for (const n of badNodes) {
+      assert.ok(
+        issues.some((i) => i.elementId === n.id && /invalid scAddr/i.test(i.message)),
+        `expected invalid scAddr issue for ${n.scAddr}`,
+      );
+    }
+    assert.ok(issues.some((i) => i.elementId === bus.id && /bus.*scAddr/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === dupNode.id && /duplicate scAddr/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === dupContour.id && /duplicate scAddr/i.test(i.message)));
+    assert.equal(
+      issues.some((i) => i.elementId === aliasSameAddr.id),
+      false,
+      'visual alias sharing its canonical node scAddr must not be flagged as duplicate',
+    );
+    assert.equal(
+      issues.some((i) => i.elementId === tail.id && /duplicate scAddr/i.test(i.message)),
+      false,
+      'rho-shaped alias cycle tail must resolve to the same cycle representative as cycle members',
+    );
+  }
+
+  // 5. Non-finite coordinates, negative/non-finite beginDot/endDot, and bus.points.length < 2.
+  {
+    const doc = createDocument();
+    const nNan = createNode(doc, { scType: ScType.ConstNode.value });
+    nNan.pos.x = Number.NaN;
+    const nInf = createNode(doc, { scType: ScType.ConstNode.value });
+    nInf.pos.y = Number.NEGATIVE_INFINITY;
+    const pBad = createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: nNan.id, endId: nInf.id });
+    pBad.beginDot = -0.1;
+    pBad.endDot = Number.POSITIVE_INFINITY;
+    pBad.points.push({ x: 1, y: Number.NaN });
+    const bBad = createBus(doc, {
+      ownerId: nNan.id,
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+    });
+    bBad.points = [{ x: Number.POSITIVE_INFINITY, y: 0 }];
+    const cBad = createContour(doc, { points: SQUARE });
+    cBad.points[1]!.y = Number.NaN;
+
+    const issues = validateDocument(doc);
+    assert.ok(issues.some((i) => i.elementId === nNan.id && /non-finite position/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === nInf.id && /non-finite position/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === pBad.id && /beginDot/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === pBad.id && /endDot/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === pBad.id && /non-finite point/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === bBad.id && /fewer than two points/.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === bBad.id && /non-finite point/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === cBad.id && /non-finite point/i.test(i.message)));
+  }
+
+  // 6. Invalid scType / inferredScType bitmasks.
+  {
+    const doc = createDocument();
+    const nBadType = createNode(doc, { scType: ScType.ConstNode.value });
+    nBadType.scType = ScType.ConstPermPosArc.value;
+    nBadType.inferredScType = 0xffff;
+    const pBadType = createPair(doc, {
+      scType: ScType.ConstPermPosArc.value,
+      beginId: nBadType.id,
+      endId: nBadType.id,
+    });
+    pBadType.scType = ScType.ConstNode.value;
+
+    const issues = validateDocument(doc);
+    assert.ok(issues.some((i) => i.elementId === nBadType.id && /invalid node scType/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === nBadType.id && /invalid node inferredScType/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === pBadType.id && /invalid pair scType/i.test(i.message)));
+  }
+
+  // 7. Invalid id (empty, NO_PARENT) and Map key mismatch.
+  {
+    const doc = createDocument();
+    const emptyId = buildNode(doc, { scType: ScType.ConstNode.value }, '');
+    const zeroId = buildNode(doc, { scType: ScType.ConstNode.value }, NO_PARENT);
+    const mismatch = buildNode(doc, { scType: ScType.ConstNode.value }, 'actual_id');
+    doc.elements.set('', emptyId);
+    doc.elements.set(NO_PARENT, zeroId);
+    doc.elements.set('wrong_key', mismatch);
+
+    const issues = validateDocument(doc);
+    assert.ok(issues.some((i) => i.elementId === '' && /empty/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === NO_PARENT && /reserved/i.test(i.message)));
+    assert.ok(issues.some((i) => i.elementId === 'wrong_key' && /does not match element id/i.test(i.message)));
+  }
+});
+
+test('M7, M8, M11: build* factories reject invalid scType/inferredScType, non-finite coords/dots, __proto__, and isolate copies', () => {
+  const doc = createDocument();
+
+  // M11: invalid raw scType must fail even when content.kind !== 'empty', and inferredScType is validated.
+  assert.throws(
+    () =>
+      buildNode(doc, {
+        scType: 0,
+        content: { kind: 'string', data: 'hi' },
+      }),
+    /Invalid node scType/,
+  );
+  assert.throws(
+    () =>
+      buildNode(doc, {
+        scType: ScType.Const.value,
+        content: { kind: 'string', data: 'hi' },
+      }),
+    /Invalid node scType/,
+  );
+  assert.throws(
+    () =>
+      buildNode(doc, {
+        scType: ScType.ConstNode.value,
+        inferredScType: ScType.ConstPermPosArc.value,
+      }),
+    /Invalid node inferredScType/,
+  );
+  assert.throws(
+    () => buildPair(doc, { scType: ScType.ConstNode.value, beginId: '1', endId: '2' }),
+    /Invalid pair scType/,
+  );
+
+  // M8: non-finite coordinates and invalid beginDot/endDot rejected by all build* factories.
+  assert.throws(() => buildNode(doc, { pos: { x: Number.NaN, y: 0 } }), /finite/);
+  assert.throws(() => buildNode(doc, { pos: { x: 0, y: Number.POSITIVE_INFINITY } }), /finite/);
+  assert.throws(() => buildPair(doc, { beginId: '1', endId: '2', beginDot: Number.NaN }), /beginDot/i);
+  assert.throws(() => buildPair(doc, { beginId: '1', endId: '2', endDot: -0.5 }), /endDot/i);
+  assert.throws(
+    () => buildPair(doc, { beginId: '1', endId: '2', points: [{ x: Number.NEGATIVE_INFINITY, y: 1 }] }),
+    /finite/,
+  );
+  assert.throws(
+    () =>
+      buildBus(doc, {
+        ownerId: '1',
+        points: [
+          { x: 0, y: 0 },
+          { x: Number.NaN, y: 1 },
+        ],
+      }),
+    /finite/,
+  );
+  assert.throws(
+    () =>
+      buildContour(doc, {
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+          { x: 10, y: Number.POSITIVE_INFINITY },
+        ],
+      }),
+    /finite/,
+  );
+
+  // M7: copyMainIdtfs ignores `__proto__` own keys and empty values.
+  const protoPayload = Object.defineProperty({ lang_ru: 'Тест', lang_en: '' } as Record<string, string>, '__proto__', {
+    value: 'polluted',
+    enumerable: true,
+  });
+  const posInput = { x: 12, y: 34 };
+  const builtNode = buildNode(doc, { pos: posInput, mainIdtfs: protoPayload });
+  posInput.x = 999;
+  assert.equal(builtNode.pos.x, 12);
+  assert.deepEqual(builtNode.mainIdtfs, { lang_ru: 'Тест' });
+  assert.equal(Object.hasOwn(builtNode.mainIdtfs, '__proto__'), false);
+
+  // Input copy isolation for buildPair and buildContour.
+  const pairPt = { x: 5, y: 6 };
+  const extraInput: Record<string, string> = { k: 'v' };
+  const builtPair = buildPair(doc, { beginId: '1', endId: '2', points: [pairPt], extra: extraInput });
+  pairPt.x = 777;
+  extraInput['k'] = 'mutated';
+  assert.equal(builtPair.points[0]?.x, 5);
+  assert.equal(builtPair.extra?.['k'], 'v');
+
+  const contourPts = SQUARE.map((p) => ({ ...p }));
+  const builtContour = buildContour(doc, { points: contourPts });
+  contourPts[0]!.x = 888;
+  assert.equal(builtContour.points[0]?.x, -10);
+});
+
+test('m2, m3 & model.ts helpers: effective/inferred types, legacy hints, display label resolver, and redundant dictionary nodes', () => {
+  const doc = createDocument();
+  const contour = createContour(doc, { points: SQUARE });
+
+  // m3: alias with empty systemIdtf resolves canonical node's systemIdtf (and inherited mainIdtf) and respects hideSyntheticSets.
+  const canonSysOnly = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_star',
+  });
+  const aliasEmptySys = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    visualAliasOfId: canonSysOnly.id,
+    parentId: contour.id,
+  });
+  const synthCanon = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: '..set_1',
+  });
+  const synthAlias = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    visualAliasOfId: synthCanon.id,
+  });
+  // Alias with empty systemIdtf pointing to canonical node whose mainIdtf is declared on a separate top-level node.
+  const dictPlanet = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_planet',
+    mainIdtfs: { lang_ru: 'Планета' },
+  });
+  const contourPlanetCanon = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_planet',
+    parentId: contour.id,
+  });
+  const aliasPlanet = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    visualAliasOfId: contourPlanetCanon.id,
+    parentId: contour.id,
+  });
+  assert.ok(dictPlanet.id);
+
+  // Top-level dictionary node referenced ONLY via visualAliasOfId (m2) vs truly unreferenced duplicate.
+  const redundantRoot = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_dup',
+    mainIdtfs: { lang_ru: 'Дубль' },
+  });
+  const contourDup = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_dup',
+    parentId: contour.id,
+  });
+  const contourSameSysAsCanon = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'concept_star',
+    parentId: contour.id,
+  });
+
+  const resolver = buildDisplayLabelResolver(doc, 'lang_ru');
+  assert.equal(resolver(aliasEmptySys), 'concept_star');
+  assert.equal(resolver(aliasPlanet), 'Планета');
+  assert.equal(resolver(contourDup), 'Дубль');
+  assert.equal(resolver(synthAlias), '..set_1');
+
+  const hiddenResolver = buildDisplayLabelResolver(doc, 'lang_ru', { hideSyntheticSets: true });
+  assert.equal(hiddenResolver(synthAlias), '');
+  assert.equal(hiddenResolver(aliasEmptySys), 'concept_star');
+
+  // m2: canonSysOnly is referenced by aliasEmptySys.visualAliasOfId, so it MUST NOT be flagged redundant,
+  // even though `concept_star` also appears inside `contour`. `redundantRoot` IS truly unreferenced.
+  const redundantIds = findRedundantDictionaryNodeIds(doc);
+  assert.equal(redundantIds.has(canonSysOnly.id), false, 'canonical node with live visual alias is not redundant');
+  assert.equal(redundantIds.has(redundantRoot.id), true, 'isolated dictionary node duplicated in contour is redundant');
+  assert.equal(redundantIds.has(contourSameSysAsCanon.id), false);
+
+  // Inferred type & legacy hint helpers.
+  assert.equal(hasInferredScType(canonSysOnly), false);
+  assert.equal(getInferredScType(canonSysOnly), undefined);
+  assert.equal(getEffectiveScType(canonSysOnly), ScType.ConstNode.value);
+
+  setInferredScType(canonSysOnly, ScType.ConstNodeClass.value);
+  assert.equal(hasInferredScType(canonSysOnly), true);
+  assert.equal(getInferredScType(canonSysOnly), ScType.ConstNodeClass.value);
+  assert.equal(getEffectiveScType(canonSysOnly), ScType.ConstNodeClass.value);
+  assert.equal(clearInferredScType(canonSysOnly), ScType.ConstNodeClass.value);
+  assert.equal(hasInferredScType(canonSysOnly), false);
+
+  canonSysOnly.extra = { 'gwf:legacyType': 'arc/const/fuz/temp', other: 'keep' };
+  assert.equal(hasLegacyTypeHint(canonSysOnly), true);
+  const removed = clearLegacyFormatHints(canonSysOnly);
+  assert.deepEqual(removed, { 'gwf:legacyType': 'arc/const/fuz/temp' });
+  assert.equal(hasLegacyTypeHint(canonSysOnly), false);
+  assert.deepEqual({ ...canonSysOnly.extra }, { other: 'keep' });
+  restoreLegacyFormatHints(canonSysOnly, removed);
+  assert.equal(hasLegacyTypeHint(canonSysOnly), true);
+  assert.equal(canonSysOnly.extra['gwf:legacyType'], 'arc/const/fuz/temp');
+
+  // Identifier classification & fallback order.
+  assert.deepEqual(classifyLegacyIdtf(''), { systemIdtf: '', mainIdtfs: {} });
+  assert.deepEqual(classifyLegacyIdtf('concept_sun'), { systemIdtf: 'concept_sun', mainIdtfs: {} });
+  assert.deepEqual(classifyLegacyIdtf('Солнце'), { systemIdtf: '', mainIdtfs: { lang_ru: 'Солнце' } });
+  assert.deepEqual(classifyLegacyIdtf('Solar System'), { systemIdtf: '', mainIdtfs: { lang_en: 'Solar System' } });
+  assert.equal(isSystemIdtfConst('concept_a'), true);
+  assert.equal(isSystemIdtfConst('.._var'), false);
+  assert.equal(
+    getDisplayIdtf({ systemIdtf: 'sys', mainIdtfs: { lang_de: 'Sonne', lang_en: 'Sun' } }, 'lang_fr'),
+    'Sun',
+  );
+  assert.equal(
+    getDisplayIdtf({ systemIdtf: 'sys', mainIdtfs: { lang_fr: 'Soleil', lang_de: 'Sonne' } }, 'lang_ru'),
+    'Sonne',
+  );
 });

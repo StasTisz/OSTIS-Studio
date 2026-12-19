@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDocument } from '../core/document.ts';
-import { findRedundantDictionaryNodeIds, getDisplayIdtf } from '../core/model.ts';
+import { findRedundantDictionaryNodeIds, getDisplayIdtf, type ScgDocument } from '../core/model.ts';
 import { EditorController } from '../input/controller.ts';
 import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
@@ -19,12 +19,30 @@ import { TopBar, type ElementCounts } from './TopBar.tsx';
 import { TOOL_META } from './labels.ts';
 import { useDocumentIO } from './useDocumentIO.ts';
 
-function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const item of a) {
-    if (!b.has(item)) return false;
+const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
+const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
+
+function isTextEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
   }
-  return true;
+  return false;
+}
+
+function isNativeSpaceControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return true;
+  if (tag === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
 }
 
 /** Root OSTIS Studio web shell wiring `EditorController`, canvas, menus, dock, and side panels. */
@@ -37,21 +55,42 @@ export function App() {
   const [panelTab, setPanelTab] = useState<RightPanelTab>('inspector');
   const [panelWidth, setPanelWidth] = useState<number>(340);
   const [toast, setToast] = useState<string | null>(null);
-  const [quickIdtf, setQuickIdtf] = useState<QuickIdtfState | null>(null);
+  const [quickIdtf, setQuickIdtf] = useState<(QuickIdtfState & { readonly doc: ScgDocument }) | null>(null);
   const [mapStandardKeynodes, setMapStandardKeynodes] = useState(DEFAULT_MAP_STANDARD_KEYNODES);
   const [compactScsImport, setCompactScsImport] = useState(true);
   const [hideDictionaryNodes, setHideDictionaryNodes] = useState(true);
   const [saveScsWithLayout, setSaveScsWithLayout] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
-    () => typeof document !== 'undefined' && document.fullscreenElement !== null,
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
   );
 
-  const toastTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideDictionaryNodesRef = useRef(hideDictionaryNodes);
+
+  useEffect(() => {
+    hideDictionaryNodesRef.current = hideDictionaryNodes;
+  }, [hideDictionaryNodes]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const showToast = useCallback((message: string): void => {
+    if (!mountedRef.current) return;
     setToast(message);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+    if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      if (mountedRef.current) setToast(null);
+    }, 2800);
   }, []);
 
   const doc = controller.getDocument();
@@ -60,14 +99,18 @@ export function App() {
   const theme = themeMode === 'dark' ? DARK_THEME : LIGHT_THEME;
   const revision = controller.getRevision();
 
-  const prevDictIdsRef = useRef<ReadonlySet<string>>(new Set());
-  const redundantDictIds = useMemo(() => {
-    const next = findRedundantDictionaryNodeIds(doc);
-    if (setsEqual(prevDictIdsRef.current, next)) return prevDictIdsRef.current;
-    prevDictIdsRef.current = next;
-    return next;
-  }, [doc, revision]);
+  const redundantDictIds = useMemo(() => findRedundantDictionaryNodeIds(doc), [doc, revision]);
   const hiddenIds = hideDictionaryNodes && redundantDictIds.size > 0 ? redundantDictIds : undefined;
+
+  useEffect(() => {
+    controller.setHiddenIds(hiddenIds ?? EMPTY_HIDDEN_IDS);
+  }, [controller, hiddenIds]);
+
+  const computeHiddenIds = useCallback(
+    (nextDoc: ScgDocument): ReadonlySet<string> =>
+      hideDictionaryNodesRef.current ? findRedundantDictionaryNodeIds(nextDoc) : EMPTY_HIDDEN_IDS,
+    [],
+  );
 
   const counts: ElementCounts = useMemo(() => {
     let nodes = 0;
@@ -91,18 +134,33 @@ export function App() {
     saveScsWithLayout,
     theme,
     hiddenIds,
+    computeHiddenIds,
   );
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
   }, [controller]);
 
+  // Close QuickIdtf immediately if its target element was deleted, hidden, or replaced by a new document.
+  useEffect(() => {
+    if (quickIdtf === null) return;
+    if (
+      quickIdtf.doc !== doc ||
+      !doc.elements.has(quickIdtf.elementId) ||
+      (hiddenIds?.has(quickIdtf.elementId) ?? false)
+    ) {
+      setQuickIdtf(null);
+    }
+  }, [doc, revision, hiddenIds, quickIdtf]);
+
   // Tap on a node or contour (not a bus or pair) opens the in-place identifier popover.
   useEffect(() => {
     return controller.onElementTap((elementId, screenPt) => {
-      const el = controller.getDocument().elements.get(elementId);
+      if (controller.getHiddenIds().has(elementId)) return;
+      const targetDoc = controller.getDocument();
+      const el = targetDoc.elements.get(elementId);
       if (el === undefined || el.kind === 'bus' || el.kind === 'pair') return;
-      setQuickIdtf({ elementId, x: screenPt.x, y: screenPt.y, value: getDisplayIdtf(el) });
+      setQuickIdtf({ doc: targetDoc, elementId, x: screenPt.x, y: screenPt.y, value: getDisplayIdtf(el) });
     });
   }, [controller]);
 
@@ -112,7 +170,7 @@ export function App() {
 
   useEffect(() => {
     const onFullscreenChange = (): void => {
-      setIsFullscreen(document.fullscreenElement !== null);
+      setIsFullscreen(Boolean(document.fullscreenElement));
     };
     const onOutsidePointerDown = (e: PointerEvent): void => {
       const insidePopover = e.target instanceof Element && e.target.closest('.quick-idtf-wrap') !== null;
@@ -126,16 +184,12 @@ export function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts (ignored while typing inside form inputs).
+  // Global keyboard shortcuts (text fields block all shortcuts; buttons/checkboxes keep native Space).
   useEffect(() => {
-    const isFormField = (target: EventTarget | null): boolean => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-    };
-
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (isFormField(e.target)) return;
+      if (e.defaultPrevented) return;
+      if (isTextEditableTarget(e.target)) return;
+      if ((e.code === 'Space' || e.key === ' ') && isNativeSpaceControl(e.target)) return;
       const handled = controller.onKeyDown({
         key: e.key,
         code: e.code,
@@ -147,7 +201,6 @@ export function App() {
       if (handled) e.preventDefault();
     };
     const onKeyUp = (e: KeyboardEvent): void => {
-      if (isFormField(e.target)) return;
       controller.onKeyUp({ key: e.key, code: e.code });
     };
 
@@ -161,19 +214,32 @@ export function App() {
 
   const toggleFullscreen = useCallback(async (): Promise<void> => {
     try {
-      if (document.fullscreenElement !== null) {
+      if (document.fullscreenElement) {
+        if (typeof document.exitFullscreen !== 'function') {
+          showToast('Полноэкранный режим недоступен в этом браузере');
+          return;
+        }
         await document.exitFullscreen();
       } else {
+        if (typeof document.documentElement.requestFullscreen !== 'function') {
+          showToast('Полноэкранный режим недоступен в этом браузере');
+          return;
+        }
         await document.documentElement.requestFullscreen();
       }
     } catch {
-      showToast('Полноэкранный режим недоступен в этом браузере');
+      if (mountedRef.current) {
+        showToast('Полноэкранный режим недоступен в этом браузере');
+      }
     }
   }, [showToast]);
 
   const ensureSpecReadingWidth = useCallback((tab: RightPanelTab): void => {
     if (tab !== 'spec' || typeof window === 'undefined') return;
-    setPanelWidth((w) => Math.max(w, Math.min(460, window.innerWidth - 60)));
+    const viewportW = Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const maxW = Math.min(viewportW, Math.max(220, viewportW - 52));
+    const desired = Math.min(460, maxW);
+    setPanelWidth((w) => Math.min(maxW, Math.max(w, desired)));
   }, []);
 
   const togglePanel = useCallback(
@@ -197,6 +263,13 @@ export function App() {
   );
 
   const activeToolHint = TOOL_META.find((t) => t.id === tool)?.hint;
+  const activeQuickIdtf =
+    quickIdtf !== null &&
+    quickIdtf.doc === doc &&
+    doc.elements.has(quickIdtf.elementId) &&
+    !(hiddenIds?.has(quickIdtf.elementId) ?? false)
+      ? quickIdtf
+      : null;
 
   return (
     <div className="app-shell">
@@ -255,6 +328,8 @@ export function App() {
             onLoadScsExample={io.loadScsText}
             mapStandardKeynodes={mapStandardKeynodes}
             onToggleMapStandardKeynodes={() => setMapStandardKeynodes((v) => !v)}
+            saveScsWithLayout={saveScsWithLayout}
+            onToggleSaveScsWithLayout={() => setSaveScsWithLayout((v) => !v)}
             onToast={showToast}
           />
         )}
@@ -263,16 +338,21 @@ export function App() {
           <span>Масштаб {zoomPercent}%</span>
           <span>Узлы: {counts.nodes}</span>
           <span>Связи: {counts.pairs}</span>
+          {counts.buses > 0 && <span>Шины: {counts.buses}</span>}
           {counts.contours > 0 && <span>Контуры: {counts.contours}</span>}
         </div>
 
-        {toast !== null && <div className="toast">{toast}</div>}
+        {toast !== null && (
+          <div className="toast" role="status" aria-live="polite">
+            {toast}
+          </div>
+        )}
 
-        {quickIdtf !== null && (
+        {activeQuickIdtf !== null && (
           <QuickIdtf
             controller={controller}
-            state={quickIdtf}
-            onValueChange={(value) => setQuickIdtf({ ...quickIdtf, value })}
+            state={activeQuickIdtf}
+            onValueChange={(value) => setQuickIdtf((cur) => (cur !== null ? { ...cur, value } : null))}
             onClose={() => setQuickIdtf(null)}
           />
         )}

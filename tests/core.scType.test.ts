@@ -271,7 +271,14 @@ test('combine, merge, constancy helpers, and decomposers work accurately', () =>
   assert.equal(ScType.PermPosArc.combine(ScType.TempPosArc), null);
 
   assert.equal(ScType.MembershipArc.merge(ScType.ConstInactualTempNegArc).value, ScType.ConstInactualTempNegArc.value);
-  assert.throws(() => ScType.ConstPermPosArc.merge(ScType.ConstTempPosArc));
+  assert.throws(
+    () => ScType.ConstPermPosArc.merge(ScType.ConstTempPosArc),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes(
+        `ScType 0x${ScType.ConstPermPosArc.value.toString(16)} cannot be extended to 0x${ScType.ConstTempPosArc.value.toString(16)}`,
+      ),
+  );
 
   assert.equal(ScType.VarNodeClass.asConst().value, ScType.ConstNodeClass.value);
   assert.equal(ScType.ConstNodeClass.asVar().value, ScType.VarNodeClass.value);
@@ -301,4 +308,78 @@ test('combine, merge, constancy helpers, and decomposers work accurately', () =>
     permanency: 'unspecified',
     actuality: 'unspecified',
   });
+});
+
+test('ScType constructor sanitizes floats and non-finite inputs and ScType.from reuses instances', () => {
+  assert.equal(new ScType().value, SC_TYPE_UNKNOWN);
+  assert.equal(new ScType(1.9).value, SC_TYPE_NODE);
+  assert.equal(new ScType(1.9).isValid(), true);
+  assert.equal(new ScType(Number.NaN).value, SC_TYPE_UNKNOWN);
+  assert.equal(new ScType(Number.NaN).isUnknown(), true);
+  assert.equal(new ScType(Number.POSITIVE_INFINITY).value, SC_TYPE_UNKNOWN);
+  assert.equal(new ScType(Number.NEGATIVE_INFINITY).value, SC_TYPE_UNKNOWN);
+  assert.equal(new ScType(ScType.ConstNodeClass).value, ScType.ConstNodeClass.value);
+  assert.equal(ScType.from(ScType.VarNode), ScType.VarNode);
+});
+
+test('isValidScTypeBits rejects out-of-range, non-integer, and conflicting bit combinations', () => {
+  const invalidMasks: readonly [string, number][] = [
+    ['zero / unknown', 0],
+    ['negative', -1],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['float', 1.5],
+    ['overflow > 16 bits', 0x10001],
+    ['node | connector', SC_TYPE_NODE | SC_TYPE_CONNECTOR],
+    ['common_edge | arc', SC_TYPE_COMMON_EDGE | SC_TYPE_ARC],
+    ['common_arc | membership_arc', SC_TYPE_COMMON_ARC | SC_TYPE_MEMBERSHIP_ARC],
+    ['const | var', SC_TYPE_CONST | SC_TYPE_VAR],
+    ['node_link | node_tuple', SC_TYPE_NODE_LINK | SC_TYPE_NODE_TUPLE],
+    ['node_link | node_role', SC_TYPE_NODE_LINK | SC_TYPE_NODE_ROLE],
+    ['node_link | node_structure', SC_TYPE_NODE_LINK | SC_TYPE_NODE_STRUCTURE],
+    ['node_class | node_role', SC_TYPE_NODE_CLASS | SC_TYPE_NODE_ROLE],
+    ['pos | neg', SC_TYPE_POS_ARC | SC_TYPE_NEG_ARC],
+    ['perm | temp', SC_TYPE_PERM_ARC | SC_TYPE_TEMP_ARC],
+    ['actual | inactual', SC_TYPE_ACTUAL_ARC | SC_TYPE_INACTUAL_ARC],
+    ['fuz | perm', SC_TYPE_FUZ_ARC | SC_TYPE_PERM_ARC],
+    ['fuz | temp', SC_TYPE_FUZ_ARC | SC_TYPE_TEMP_ARC],
+    ['fuz | pos', SC_TYPE_FUZ_ARC | SC_TYPE_POS_ARC],
+    ['fuz | actual', SC_TYPE_FUZ_ARC | SC_TYPE_ACTUAL_ARC],
+    ['common_edge | pos_arc', SC_TYPE_COMMON_EDGE | SC_TYPE_POS_ARC],
+    ['node | pos_arc', SC_TYPE_NODE | SC_TYPE_POS_ARC],
+  ];
+  for (const [label, mask] of invalidMasks) {
+    assert.equal(isValidScTypeBits(mask), false, `expected invalid mask for ${label} (${String(mask)})`);
+  }
+});
+
+test('93x93 ScType lattice satisfies reflexivity, antisymmetry, commutativity, and combine validity', () => {
+  const all = CANONICAL_SINGLETON_NAMES.map((name) => ScType[name]);
+  assert.equal(all.length, 93);
+
+  assert.equal(ScType.Unknown.isExtendableTo(ScType.Unknown), false);
+  for (const a of all) {
+    if (!a.isUnknown()) {
+      assert.equal(a.isExtendableTo(a), true, `reflexivity failed for 0x${a.value.toString(16)}`);
+    }
+    for (const b of all) {
+      // Antisymmetry on valid types
+      if (!a.isUnknown() && !b.isUnknown() && a.isExtendableTo(b) && b.isExtendableTo(a)) {
+        assert.equal(a.value, b.value);
+      }
+      // Commutativity and validity of combine()
+      const ab = a.combine(b);
+      const ba = b.combine(a);
+      assert.equal(
+        ab?.value ?? null,
+        ba?.value ?? null,
+        `combine commutativity failed for 0x${a.value.toString(16)} and 0x${b.value.toString(16)}`,
+      );
+      if (ab !== null && !(a.isUnknown() && b.isUnknown())) {
+        assert.equal(ab.isValid(), true, `combine produced invalid bits 0x${ab.value.toString(16)}`);
+        assert.equal(a.isExtendableTo(ab), true);
+        assert.equal(b.isExtendableTo(ab), true);
+      }
+    }
+  }
 });

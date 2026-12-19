@@ -3,12 +3,19 @@
  * `SelectionStore`, `ViewportStore`, `GeometryCache`, `PointerRouter`, and `keyboard.ts`.
  */
 
-import { ApplyLayoutCommand, captureLayoutState, createDeleteCommand } from '../core/commands.ts';
+import {
+  ApplyLayoutCommand,
+  MoveElementsCommand,
+  MoveVertexCommand,
+  SetPointsCommand,
+  captureLayoutState,
+  createDeleteCommand,
+} from '../core/commands.ts';
 import type { CommandHistory, ScgCommand } from '../core/history.ts';
 import type { Point, ScgDocument } from '../core/model.ts';
 import type { ScAddr, ScMemoryDelta } from '../core/ostisBoundary.ts';
 import { ScType } from '../core/types.ts';
-import type { SceneGeometry } from '../rendering/geometry.ts';
+import { computeVisibleBounds, type SceneGeometry } from '../rendering/geometry.ts';
 import { computeScgLayout } from '../rendering/layout/index.ts';
 import type { RenderOverlayState } from '../rendering/renderer.ts';
 import type { Viewport } from '../rendering/viewport.ts';
@@ -40,6 +47,7 @@ export class EditorController implements PointerRouterHost {
   private activeNodeType: number;
   private activePairType: number;
   private readonly autoCreateNodesForPair: boolean;
+  private hiddenIds: ReadonlySet<string> = new Set();
   private spacePressed = false;
   private dragCounter = 0;
   private readonly listeners = new Set<() => void>();
@@ -78,12 +86,37 @@ export class EditorController implements PointerRouterHost {
   getSelectedIds(): ReadonlySet<string> {
     return this.selection.getSelectedIds();
   }
+  getHiddenIds(): ReadonlySet<string> {
+    return this.hiddenIds;
+  }
+  setHiddenIds(ids: ReadonlySet<string>): void {
+    let same = ids.size === this.hiddenIds.size;
+    if (same) {
+      for (const id of ids) {
+        if (!this.hiddenIds.has(id)) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same) return;
+    this.hiddenIds = new Set(ids);
+    const elements = this.session.getDocument().elements;
+    const pruned = this.selection.prune((id) => elements.has(id) && !this.hiddenIds.has(id));
+    let cancelledGesture = false;
+    const activeGesture = this.pointerRouter.getGesture();
+    if (activeGesture !== null && gestureReferencesAny(activeGesture, this.hiddenIds)) {
+      this.pointerRouter.setGesture(null);
+      cancelledGesture = true;
+    }
+    if (pruned || cancelledGesture) this.notify();
+  }
   getTool(): EditorTool {
     return this.tool;
   }
   setTool(tool: EditorTool): void {
     if (this.tool === tool) return;
-    this.pointerRouter.setGesture(null);
+    this.pointerRouter.reset();
     this.tool = tool;
     this.notify();
   }
@@ -117,30 +150,48 @@ export class EditorController implements PointerRouterHost {
     this.notify();
   }
   fitToDocument(padding = 48): void {
-    this.viewportStore.fitBounds(this.getGeometry().bounds, padding);
+    const bounds = computeVisibleBounds(this.session.getDocument(), this.getGeometry(), this.hiddenIds);
+    this.viewportStore.fitBounds(bounds, padding);
     this.notify();
   }
 
-  loadDocument(doc: ScgDocument, fit = true): void {
+  loadDocument(doc: ScgDocument, fit = true, hiddenIds?: ReadonlySet<string>): void {
     this.session.loadDocument(doc);
+    this.hiddenIds = hiddenIds !== undefined ? new Set(hiddenIds) : new Set();
     this.selection.clearAll();
+    this.spacePressed = false;
     this.pointerRouter.reset();
-    if (fit) this.viewportStore.fitBounds(this.getGeometry().bounds, 48);
+    if (fit) {
+      const bounds = computeVisibleBounds(doc, this.getGeometry(), this.hiddenIds);
+      this.viewportStore.fitBounds(bounds, 48);
+    }
     this.notify();
   }
+  /** Resets transient pointer/touch/pen/keyboard state (e.g. on window blur, tab hide, or lost capture). */
+  resetInput(): void {
+    const hadState = this.spacePressed || this.pointerRouter.hasActiveState();
+    this.spacePressed = false;
+    this.pointerRouter.reset();
+    if (hadState) this.notify();
+  }
   executeCommand(command: ScgCommand): void {
+    if (!this.shouldKeepActiveGesture(command)) {
+      this.pointerRouter.setGesture(null);
+    }
     this.session.executeCommand(command);
     this.pruneMissingSelection();
     this.notify();
   }
   undo(): boolean {
     if (!this.session.undo()) return false;
+    this.pointerRouter.setGesture(null);
     this.pruneMissingSelection();
     this.notify();
     return true;
   }
   redo(): boolean {
     if (!this.session.redo()) return false;
+    this.pointerRouter.setGesture(null);
     this.pruneMissingSelection();
     this.notify();
     return true;
@@ -172,18 +223,25 @@ export class EditorController implements PointerRouterHost {
 
   select(ids: readonly string[]): void {
     const elements = this.session.getDocument().elements;
-    this.selection.select(ids, (id) => elements.has(id));
+    this.selection.select(ids, (id) => elements.has(id) && !this.hiddenIds.has(id));
     this.notify();
   }
   addToSelection(id: string): void {
-    if (this.session.getDocument().elements.has(id)) this.selection.add(id);
+    if (this.session.getDocument().elements.has(id) && !this.hiddenIds.has(id) && this.selection.add(id)) {
+      this.notify();
+    }
   }
   removeFromSelection(id: string): void {
-    this.selection.remove(id);
+    if (this.selection.remove(id)) {
+      this.notify();
+    }
   }
   toggleSelection(id: string): void {
-    if (this.selection.getSelectedIds().has(id)) this.selection.remove(id);
-    else if (this.session.getDocument().elements.has(id)) this.selection.add(id);
+    if (this.selection.getSelectedIds().has(id)) {
+      if (this.selection.remove(id)) this.notify();
+    } else if (this.session.getDocument().elements.has(id) && !this.hiddenIds.has(id) && this.selection.add(id)) {
+      this.notify();
+    }
   }
   clearSelection(): void {
     if (this.selection.clear()) this.notify();
@@ -192,18 +250,20 @@ export class EditorController implements PointerRouterHost {
     const doc = this.session.getDocument();
     const ids = [...this.selection.getSelectedIds()].filter((id) => doc.elements.has(id));
     if (ids.length === 0) return false;
-    this.executeCommand(createDeleteCommand(doc, ids));
+    this.pointerRouter.setGesture(null);
+    this.session.executeCommand(createDeleteCommand(doc, ids));
     this.selection.clear();
     this.notify();
     return true;
   }
-  applyAutoLayout(): void {
+  applyAutoLayout(): boolean {
     const doc = this.session.getDocument();
-    if (doc.elements.size === 0) return;
+    if (doc.elements.size === 0) return false;
     const before = captureLayoutState(doc);
     const after = computeScgLayout(doc);
     this.executeCommand(new ApplyLayoutCommand(after, before));
     this.fitToDocument();
+    return true;
   }
   getOverlay(): RenderOverlayState {
     return this.pointerRouter.buildOverlay();
@@ -230,7 +290,9 @@ export class EditorController implements PointerRouterHost {
     this.pointerRouter.onPointerCancel(sample);
   }
   onWheel(sample: WheelSample): void {
-    this.viewportStore.zoomAt({ x: sample.x, y: sample.y }, Math.exp(-sample.deltaY * 0.0015));
+    if (!Number.isFinite(sample.x) || !Number.isFinite(sample.y) || !Number.isFinite(sample.deltaY)) return;
+    const exponent = Math.max(-50, Math.min(50, -sample.deltaY * 0.0015));
+    this.viewportStore.zoomAt({ x: sample.x, y: sample.y }, Math.exp(exponent));
     this.notify();
   }
   onKeyDown(sample: KeySample): boolean {
@@ -259,13 +321,44 @@ export class EditorController implements PointerRouterHost {
     return `${prefix}-${++this.dragCounter}`;
   }
   fireElementTap(elementId: string, screenPoint: Point): void {
-    for (const listener of this.tapListeners) listener(elementId, screenPoint);
+    for (const listener of [...this.tapListeners]) {
+      if (!this.tapListeners.has(listener)) continue;
+      try {
+        listener(elementId, screenPoint);
+      } catch (err) {
+        // Isolate subscriber faults so remaining UI listeners stay synchronized.
+        void err;
+      }
+    }
   }
   notify(): void {
-    for (const listener of this.listeners) listener();
+    for (const listener of [...this.listeners]) {
+      if (!this.listeners.has(listener)) continue;
+      try {
+        listener();
+      } catch (err) {
+        // Isolate subscriber faults so remaining UI listeners stay synchronized.
+        void err;
+      }
+    }
+  }
+  private shouldKeepActiveGesture(command: ScgCommand): boolean {
+    const g = this.pointerRouter.getGesture();
+    if (g === null) return false;
+    if (g.mode === 'drag' && command instanceof MoveElementsCommand && command.mergeKey === g.mergeKey) {
+      return true;
+    }
+    if (
+      g.mode === 'vertex' &&
+      ((command instanceof MoveVertexCommand && command.mergeKey === g.mergeKey) ||
+        (command instanceof SetPointsCommand && command.mergeKey === g.mergeKey))
+    ) {
+      return true;
+    }
+    return false;
   }
   private pruneMissingSelection(): void {
     const elements = this.session.getDocument().elements;
-    this.selection.prune((id) => elements.has(id));
+    this.selection.prune((id) => elements.has(id) && !this.hiddenIds.has(id));
   }
 }

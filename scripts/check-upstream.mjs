@@ -23,10 +23,11 @@ const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOCK_PATH = resolve(ROOT_DIR, 'standards/upstream.lock.json');
 const TMP_ROOT = resolve(ROOT_DIR, '.tmp/upstream-check');
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let requireBuilder = process.env.CI === 'true';
   let externalKbDir = process.env.OSTIS_EXAMPLE_APP_DIR ?? null;
   let skipCheck = false;
+  let help = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -39,14 +40,12 @@ function parseArgs(argv) {
     } else if (arg?.startsWith('--external-kb=')) {
       externalKbDir = arg.slice('--external-kb='.length);
     } else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/check-upstream.mjs [--require-builder] [--skip-check] [--external-kb <dir>]');
-      process.exit(0);
+      help = true;
     } else {
-      console.error(`Unknown argument: ${arg}`);
-      process.exit(2);
+      throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { requireBuilder, externalKbDir, skipCheck };
+  return { requireBuilder, externalKbDir, skipCheck, help };
 }
 
 function runCommand(cmd, args, options = {}) {
@@ -58,8 +57,8 @@ function runCommand(cmd, args, options = {}) {
   });
 }
 
-function enforceMaxSourceLoc(maxLines = 500) {
-  const srcRoot = resolve(ROOT_DIR, 'src');
+export function findSourceLocViolations(maxLines = 500, rootDir = ROOT_DIR) {
+  const srcRoot = resolve(rootDir, 'src');
   const violations = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -70,21 +69,49 @@ function enforceMaxSourceLoc(maxLines = 500) {
         const text = readFileSync(abs, 'utf8');
         const lines = text.length === 0 ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
         if (lines > maxLines) {
-          violations.push({ file: abs.slice(ROOT_DIR.length + 1), lines });
+          violations.push({ file: relative(rootDir, abs).replaceAll('\\', '/'), lines });
         }
       }
     }
   };
   walk(srcRoot);
-  if (violations.length > 0) {
-    console.error(`Source file size gate failed (limit ${maxLines} LOC):`);
-    for (const v of violations) console.error(`  ${v.file}: ${v.lines} LOC`);
-    process.exit(1);
-  }
-  console.log(`Source file size gate passed (all src/*.{ts,tsx} <= ${maxLines} LOC).`);
+  return violations;
 }
 
-function buildAll105ConnectorsFixture() {
+export function enforceMaxSourceLoc(maxLines = 500, rootDir = ROOT_DIR) {
+  const violations = findSourceLocViolations(maxLines, rootDir);
+  if (violations.length > 0) {
+    const details = violations.map((v) => `  ${v.file}: ${v.lines} LOC`).join('\n');
+    throw new Error(`Source file size gate failed (limit ${maxLines} LOC):\n${details}`);
+  }
+}
+
+function countSyntheticConnectorPairs(document) {
+  const pairTypes = new Set();
+  let count = 0;
+  for (const el of document.elements.values()) {
+    if (el.kind !== 'pair') continue;
+    const beg = document.elements.get(el.beginId);
+    const end = document.elements.get(el.endId);
+    const isForward =
+      beg?.kind === 'node' &&
+      end?.kind === 'node' &&
+      beg.systemIdtf.startsWith('c_src_') &&
+      end.systemIdtf.startsWith('c_dst_');
+    const isReverse =
+      beg?.kind === 'node' &&
+      end?.kind === 'node' &&
+      beg.systemIdtf.startsWith('c_dst_') &&
+      end.systemIdtf.startsWith('c_src_');
+    if (isForward || isReverse) {
+      count++;
+      pairTypes.add(el.scType);
+    }
+  }
+  return { count, distinctTypes: pairTypes.size };
+}
+
+export function buildAll105ConnectorsFixture() {
   const connectors = Object.keys(SCS_ACTIVE_CONNECTOR_TABLE);
   const lines = [
     'sc_node -> type_node; type_url_host; contour_a; contour_b;;',
@@ -112,13 +139,29 @@ function buildAll105ConnectorsFixture() {
   lines.push(...triples);
   const source = `${lines.join('\n')}\n`;
   const { document, warnings: readWarnings } = readScs(source);
+  const readStats = countSyntheticConnectorPairs(document);
+  if (readStats.count !== connectors.length) {
+    throw new Error(
+      `buildAll105ConnectorsFixture readScs lost connector pairs: expected ${connectors.length}, got ${readStats.count}`,
+    );
+  }
   const exported = writeScs(document);
+  const reimported = readScs(exported.text);
+  const reimportStats = countSyntheticConnectorPairs(reimported.document);
+  if (reimportStats.count !== connectors.length) {
+    throw new Error(
+      `buildAll105ConnectorsFixture writeScs->readScs lost connector pairs: expected ${connectors.length}, got ${reimportStats.count}`,
+    );
+  }
   return {
     id: 'stress-all-105-connectors',
     group: 'stress-010',
     source: `synthetic ${connectors.length} active connectors`,
     scsText: exported.text,
-    warnings: [...readWarnings, ...exported.warnings],
+    warnings: [...readWarnings, ...exported.warnings, ...reimported.warnings],
+    strictZeroWarnings: true,
+    connectorPairCount: reimportStats.count,
+    distinctConnectorTypes: reimportStats.distinctTypes,
   };
 }
 
@@ -136,6 +179,7 @@ function collectExtraGateExports() {
       source: `src/app/samples/${name} (mapStandardKeynodes: true)`,
       scsText: exported.text,
       warnings: [...warnings, ...exported.warnings],
+      strictZeroWarnings: true,
     });
   }
 
@@ -151,6 +195,7 @@ function collectExtraGateExports() {
       source: `docs/ostis-0.10-spec.md (block ${i + 1})`,
       scsText: exported.text,
       warnings: [...warnings, ...exported.warnings],
+      strictZeroWarnings: true,
     });
   }
 
@@ -165,6 +210,7 @@ function collectExtraGateExports() {
       source: `src/app/samples/${name} (includeLayout: true)`,
       scsText: exported.text,
       warnings: [...warnings, ...exported.warnings],
+      strictZeroWarnings: true,
     });
   }
 
@@ -186,6 +232,7 @@ function collectFixtureExports() {
         source: `src/app/samples/${name}`,
         scsText: exported.text,
         warnings: [...warnings, ...exported.warnings],
+        strictZeroWarnings: true,
       });
     } else if (name.endsWith('.scs') && !name.endsWith('_syntax_error.scs')) {
       const { document, warnings } = readScs(readFileSync(fullPath, 'utf8'));
@@ -196,6 +243,7 @@ function collectFixtureExports() {
         source: `src/app/samples/${name}`,
         scsText: exported.text,
         warnings: [...warnings, ...exported.warnings],
+        strictZeroWarnings: true,
       });
     }
   }
@@ -212,6 +260,7 @@ function collectFixtureExports() {
       source: `standards/gwf-samples/${name}`,
       scsText: exported.text,
       warnings: [...warnings, ...exported.warnings],
+      strictZeroWarnings: false,
     });
   }
 
@@ -228,6 +277,7 @@ function collectFixtureExports() {
           source: `standards/metasystem-samples/${name}`,
           scsText: exported.text,
           warnings: [...warnings, ...exported.warnings],
+          strictZeroWarnings: true,
         });
       } else if (name.endsWith('.scs')) {
         const { document, warnings } = readScs(readFileSync(fullPath, 'utf8'));
@@ -238,6 +288,7 @@ function collectFixtureExports() {
           source: `standards/metasystem-samples/${name}`,
           scsText: exported.text,
           warnings: [...warnings, ...exported.warnings],
+          strictZeroWarnings: true,
         });
       }
     }
@@ -357,10 +408,14 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function hasBuilderFailure(result, scsFileName) {
+export function hasBuilderFailure(result, scsFileName) {
   const combined = stripAnsi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
   if (result.error || result.status !== 0) return true;
-  if (/Exception\w+Error|ExceptionInvalid\w+|\[Error\]|Build failed|sc-builder.*Error:/i.test(combined)) {
+  if (
+    /Exception\w+Error|ExceptionInvalid\w+|Parse error at line \d+|\[Error\]|Build failed|sc-builder.*Error:/i.test(
+      combined,
+    )
+  ) {
     return true;
   }
   const escapedFile = escapeRegExp(scsFileName);
@@ -379,6 +434,37 @@ function hasBuilderFailure(result, scsFileName) {
     }
   }
   return true;
+}
+
+/**
+ * Verifies that a negative self-test failed inside `sc-builder` with the expected parse-error reason
+ * (`Parse error at line ...` / `ExceptionParseError`) rather than Docker/runner startup errors (`exit 125..127`).
+ */
+export function hasExpectedNegativeFailure(
+  result,
+  scsFileName,
+  expectedErrorRe = /ExceptionParseError|Parse error at line \d+/i,
+) {
+  if (result.error || result.status === 125 || result.status === 126 || result.status === 127) {
+    return false;
+  }
+  if (!hasBuilderFailure(result, scsFileName)) return false;
+  const combined = stripAnsi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  if (!expectedErrorRe.test(combined)) return false;
+  const escapedFile = escapeRegExp(scsFileName);
+  const fileLineRe = new RegExp(`\\[\\d+/\\d+\\]:[^\\n]*${escapedFile}[^\\n]*-`, 'i');
+  return fileLineRe.test(combined) && /\bfailed\b/i.test(combined);
+}
+
+/** Returns clean 0.10 fixtures that unexpectedly produced serializer/parser warnings. */
+export function findUnexpectedFixtureWarnings(cases) {
+  const failures = [];
+  for (const c of cases) {
+    if (c.strictZeroWarnings && Array.isArray(c.warnings) && c.warnings.length > 0) {
+      failures.push({ id: c.id, source: c.source, warnings: c.warnings });
+    }
+  }
+  return failures;
 }
 
 function writeSummary(results, skippedBuilderReason, scMachineImage) {
@@ -403,11 +489,28 @@ function writeSummary(results, skippedBuilderReason, scMachineImage) {
 }
 
 function main() {
-  const { requireBuilder, externalKbDir, skipCheck } = parseArgs(process.argv.slice(2));
+  let parsedArgs;
+  try {
+    parsedArgs = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+  if (parsedArgs.help) {
+    console.log('Usage: node scripts/check-upstream.mjs [--require-builder] [--skip-check] [--external-kb <dir>]');
+    process.exit(0);
+  }
+  const { requireBuilder, externalKbDir, skipCheck } = parsedArgs;
   const lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
   const scMachineImage = process.env.SC_MACHINE_IMAGE || lock.scMachineImage;
 
-  enforceMaxSourceLoc(500);
+  try {
+    enforceMaxSourceLoc(500);
+    console.log('Source file size gate passed (all src/*.{ts,tsx} <= 500 LOC).');
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
 
   if (!skipCheck) {
     console.log('1/3 Running `npm run check` ...');
@@ -426,6 +529,15 @@ function main() {
   const cases = [...collectFixtureExports(), ...collectExtraGateExports()];
   if (externalKbDir) {
     cases.push(...collectExternalFixtureExports(externalKbDir));
+  }
+
+  const warningViolations = findUnexpectedFixtureWarnings(cases);
+  if (warningViolations.length > 0) {
+    console.error('Unexpected warnings on strict OSTIS 0.10 fixtures:');
+    for (const v of warningViolations) {
+      console.error(`  FAIL [${v.id}] (${v.source}): ${v.warnings.join('; ')}`);
+    }
+    process.exit(1);
   }
 
   for (const c of cases) {
@@ -483,6 +595,7 @@ function main() {
       source: 'synthetic invalid SCs',
       fileName: 'invalid.scs',
       content: 'a -/> b;;\n',
+      expectedErrorRe: /ExceptionParseError|Parse error at line 1,2.*token recognition error/i,
       okLog: "  PASS [negative-guard] sc-builder rejected invalid connector '-/>'",
       failMsg: "  FAIL [negative-guard] sc-builder unexpectedly accepted invalid connector '-/>'!",
       okStatus: 'PASS (rejected invalid SCs)',
@@ -492,6 +605,7 @@ function main() {
       source: 'src/app/samples/kr_variant_100_syntax_error.scs',
       fileName: 'kr_variant_100_syntax_error.scs',
       content: readFileSync(resolve(ROOT_DIR, 'src/app/samples/kr_variant_100_syntax_error.scs'), 'utf8'),
+      expectedErrorRe: /ExceptionParseError|Parse error at line 13,0.*missing ';;'/i,
       okLog: '  PASS [negative-kr-syntax-error] sc-builder rejected kr_variant_100_syntax_error.scs',
       failMsg: '  FAIL [negative-kr-syntax-error] sc-builder unexpectedly accepted kr_variant_100_syntax_error.scs!',
       okStatus: 'PASS (rejected syntax error sample)',
@@ -502,9 +616,11 @@ function main() {
     mkdirSync(negDir, { recursive: true });
     writeFileSync(resolve(negDir, neg.fileName), neg.content, 'utf8');
     const negRes = runScBuilderForCase(runner, negDir, neg.fileName);
-    if (!hasBuilderFailure(negRes, neg.fileName)) {
+    if (!hasExpectedNegativeFailure(negRes, neg.fileName, neg.expectedErrorRe)) {
       failures++;
-      console.error(neg.failMsg);
+      console.error(`${neg.failMsg} (expected ${neg.expectedErrorRe} for ${neg.fileName}, exit=${negRes.status})`);
+      if (negRes.stdout) console.error(negRes.stdout.trim());
+      if (negRes.stderr) console.error(negRes.stderr.trim());
       results.push({
         id: neg.id,
         source: neg.source,
@@ -531,4 +647,7 @@ function main() {
   console.log(`All ${cases.length} fixture(s) compiled cleanly in real sc-builder (${scMachineImage})!`);
 }
 
-main();
+const isMainModule = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  main();
+}

@@ -35,6 +35,7 @@ export function subdivideLongEdges(
   realLayerOf: ReadonlyMap<string, number>,
   forwardEdges: readonly PrimaryEdge[],
   extents: ReadonlyMap<string, ExtentBox>,
+  dummyPrefix = DUMMY_PREFIX,
 ): DummySubdivision {
   const layers = realLayers.map((layer) => [...layer]);
   const layerOf = new Map<string, number>(realLayerOf);
@@ -62,7 +63,7 @@ export function subdivideLongEdges(
     const dummyChain: string[] = [];
     let prev = edge.from;
     for (let l = fromLayer + 1; l < toLayer; l++) {
-      const dummyId = `${DUMMY_PREFIX}${chainId}_l${l}`;
+      const dummyId = `${dummyPrefix}${chainId}_l${l}`;
       layers[l]!.push(dummyId);
       layerOf.set(dummyId, l);
       extentsWithDummies.set(dummyId, DUMMY_EXTENT);
@@ -230,6 +231,7 @@ export function routeSameLayerEdges(
   layerOf: ReadonlyMap<string, number>,
   centers: ReadonlyMap<string, Point>,
   extents: ReadonlyMap<string, ExtentBox>,
+  isDummy: (id: string) => boolean = isDummyId,
 ): Map<string, Point[]> {
   const routed = new Map<string, Point[]>();
   if (sameLayerEdges.length === 0) return routed;
@@ -259,7 +261,7 @@ export function routeSameLayerEdges(
     const minY = Math.min(p1.y, p2.y);
     const maxY = Math.max(p1.y, p2.y);
     const hasIntermediate = layers[lf]!.some((id) => {
-      if (id === edge.from || id === edge.to || isDummyId(id)) return false;
+      if (id === edge.from || id === edge.to || isDummy(id)) return false;
       const py = centers.get(id)?.y;
       return py !== undefined && py > minY + 6 && py < maxY - 6;
     });

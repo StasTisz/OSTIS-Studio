@@ -2,27 +2,24 @@
   <- sc_node_superclass;
   => nrel_main_idtf: [Венера] (* <- lang_ru;; *);
   => ..node_3: ..node_11;;
-..node_11
-  <- sc_node_superclass;
-  => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;
-..node_3
-  <- sc_node_non_role_relation;
-  => nrel_main_idtf: [вращаться вокруг\*] (* <- lang_ru;; *);;
 ..node_2
   <- sc_node_superclass;
   => nrel_main_idtf: [Меркурий] (* <- lang_ru;; *);
   => ..node_3: ..node_11;;
+..node_3
+  <- sc_node_non_role_relation;
+  => nrel_main_idtf: [вращаться вокруг\*] (* <- lang_ru;; *);;
 ..node_4
   <- sc_node_class;
   => nrel_main_idtf: [планета] (* <- lang_ru;; *);
   ->
+    ..node_1;
+    ..node_2;
     ..node_5;
     ..node_6;
-    ..node_8;
     ..node_7;
-    ..node_9;
-    ..node_1;
-    ..node_2;;
+    ..node_8;
+    ..node_9;;
 ..node_5
   <- sc_node_superclass;
   => nrel_main_idtf: [Фобос] (* <- lang_ru;; *);
@@ -31,14 +28,14 @@
   <- sc_node_superclass;
   => nrel_main_idtf: [Деймос] (* <- lang_ru;; *);
   => ..node_3: ..node_7;;
-..node_8
-  <- sc_node_superclass;
-  => nrel_main_idtf: [Луна] (* <- lang_ru;; *);
-  => ..node_3: ..node_9;;
 ..node_7
   <- sc_node_superclass;
   => nrel_main_idtf: [Марс] (* <- lang_ru;; *);
   => ..node_3: ..node_11;;
+..node_8
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Луна] (* <- lang_ru;; *);
+  => ..node_3: ..node_9;;
 ..node_9
   <- sc_node_superclass;
   => nrel_main_idtf: [Земля] (* <- lang_ru;; *);
@@ -47,3 +44,6 @@
   <- sc_node_class;
   => nrel_main_idtf: [звезда] (* <- lang_ru;; *);
   -> ..node_11;;
+..node_11
+  <- sc_node_superclass;
+  => nrel_main_idtf: [Солнце] (* <- lang_ru;; *);;

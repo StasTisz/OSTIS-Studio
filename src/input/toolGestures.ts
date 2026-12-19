@@ -67,6 +67,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
   const tol = toleranceFor(host, sample.pointerType);
   const geom = host.getGeometry();
   const doc = host.getDocument();
+  const hiddenIds = host.getHiddenIds();
 
   switch (host.getTool()) {
     case 'select': {
@@ -86,7 +87,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
         return;
       }
 
-      const hit = hitTest(doc, geom, scenePt, tol);
+      const hit = hitTest(doc, geom, scenePt, tol, { excludeIds: hiddenIds });
       if (hit === null) {
         if (!sample.shiftKey) host.clearSelection();
         host.setGesture({ mode: 'pan', pointerId: sample.pointerId, lastScreen: screenPt });
@@ -117,7 +118,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
     }
 
     case 'node': {
-      const parentId = innermostContourAt(doc, scenePt);
+      const parentId = innermostContourAt(doc, scenePt, hiddenIds);
       const node = buildNode(doc, { scType: host.getActiveNodeType(), pos: scenePt, parentId });
       host.executeCommand(new AddElementCommand(node, 'Add node'));
       host.select([node.id]);
@@ -126,7 +127,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
     }
 
     case 'pair': {
-      const beginSnap = findSnapTarget(doc, geom, scenePt, tol);
+      const beginSnap = findSnapTarget(doc, geom, scenePt, tol, hiddenIds);
       if (beginSnap === null && !host.isAutoCreateNodesForPair()) return;
       host.setGesture({
         mode: 'pair',
@@ -143,7 +144,7 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
     }
 
     case 'bus': {
-      const hit = hitTest(doc, geom, scenePt, tol);
+      const hit = hitTest(doc, geom, scenePt, tol, { excludeIds: hiddenIds });
       if (hit === null || hit.kind !== 'node') return;
       if (busOfNode(doc, hit.elementId) !== undefined) return;
       const owner = doc.elements.get(hit.elementId);
@@ -170,10 +171,10 @@ export function startToolGesture(host: GestureHost, sample: PointerSample): void
     }
 
     case 'eraser': {
-      const vertexHit = hitErasableVertex(doc, scenePt, tol);
+      const vertexHit = hitErasableVertex(doc, scenePt, tol, hiddenIds);
       const hitIds = new Set<string>();
       if (vertexHit === null) {
-        const hit = hitTest(doc, geom, scenePt, tol);
+        const hit = hitTest(doc, geom, scenePt, tol, { excludeIds: hiddenIds });
         if (hit !== null) hitIds.add(hit.elementId);
       }
       host.setGesture({
@@ -212,36 +213,66 @@ export function continueToolGesture(host: GestureHost, sample: PointerSample): v
         if (Math.hypot(sample.x - g.startScreen.x, sample.y - g.startScreen.y) < DRAG_THRESHOLD_PX) return;
         g.moved = true;
       }
+      const doc = host.getDocument();
+      const liveTargets = g.targets.filter((id) => doc.elements.has(id));
+      if (liveTargets.length === 0) {
+        host.setGesture(null);
+        host.notify();
+        return;
+      }
       const scenePt = scenePointOf(host, sample);
       const dx = scenePt.x - g.lastScene.x;
       const dy = scenePt.y - g.lastScene.y;
       if (dx === 0 && dy === 0) return;
       g.lastScene = scenePt;
-      host.executeCommand(new MoveElementsCommand(g.targets, dx, dy, g.mergeKey));
+      host.executeCommand(new MoveElementsCommand(liveTargets, dx, dy, g.mergeKey));
       return;
     }
 
     case 'vertex': {
+      const el = host.getDocument().elements.get(g.elementId);
+      if (el === undefined || el.kind === 'node') {
+        host.setGesture(null);
+        host.notify();
+        return;
+      }
       const scenePt = scenePointOf(host, sample);
       const dx = scenePt.x - g.lastScene.x;
       const dy = scenePt.y - g.lastScene.y;
       if (dx === 0 && dy === 0) return;
-      g.lastScene = scenePt;
 
       if (g.insertOnMove) {
-        const el = host.getDocument().elements.get(g.elementId);
-        if (el === undefined || el.kind === 'node') return;
-        const nextPoints = el.points.map((p) => ({ x: p.x, y: p.y }));
         if (!g.inserted) {
+          if (g.pointIndex < 0 || g.pointIndex > el.points.length) {
+            host.setGesture(null);
+            host.notify();
+            return;
+          }
+          const nextPoints = el.points.map((p) => ({ x: p.x, y: p.y }));
           nextPoints.splice(g.pointIndex, 0, { x: scenePt.x, y: scenePt.y });
           g.inserted = true;
-        } else {
-          nextPoints[g.pointIndex] = { x: scenePt.x, y: scenePt.y };
+          g.lastScene = scenePt;
+          host.executeCommand(new SetPointsCommand(g.elementId, nextPoints, g.mergeKey));
+          return;
         }
+        if (g.pointIndex < 0 || g.pointIndex >= el.points.length) {
+          host.setGesture(null);
+          host.notify();
+          return;
+        }
+        const nextPoints = el.points.map((p) => ({ x: p.x, y: p.y }));
+        nextPoints[g.pointIndex] = { x: scenePt.x, y: scenePt.y };
+        g.lastScene = scenePt;
         host.executeCommand(new SetPointsCommand(g.elementId, nextPoints, g.mergeKey));
         return;
       }
 
+      if (g.pointIndex < 0 || g.pointIndex >= el.points.length) {
+        host.setGesture(null);
+        host.notify();
+        return;
+      }
+      g.lastScene = scenePt;
       host.executeCommand(new MoveVertexCommand(g.elementId, g.pointIndex, dx, dy, g.mergeKey));
       return;
     }
@@ -252,7 +283,7 @@ export function continueToolGesture(host: GestureHost, sample: PointerSample): v
       const last = pts[pts.length - 1] ?? scenePointOf(host, sample);
       g.lastScene = last;
       const tol = toleranceFor(host, g.pointerKind);
-      g.endSnap = findSnapTarget(host.getDocument(), host.getGeometry(), last, tol);
+      g.endSnap = findSnapTarget(host.getDocument(), host.getGeometry(), last, tol, host.getHiddenIds());
       host.notify();
       return;
     }
@@ -274,8 +305,9 @@ export function continueToolGesture(host: GestureHost, sample: PointerSample): v
       const tol = toleranceFor(host, g.pointerKind);
       const geom = host.getGeometry();
       const doc = host.getDocument();
+      const hiddenIds = host.getHiddenIds();
       for (const p of scenePointsOf(host, sample)) {
-        const hit = hitTest(doc, geom, p, tol);
+        const hit = hitTest(doc, geom, p, tol, { excludeIds: hiddenIds });
         if (hit !== null) g.hitIds.add(hit.elementId);
       }
       host.notify();

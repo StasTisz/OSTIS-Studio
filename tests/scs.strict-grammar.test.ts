@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { byKind, validateDocument } from '../src/core/document.ts';
+import { byKind, createDocument, createNode, createPair, validateDocument } from '../src/core/document.ts';
 import { ScType } from '../src/core/types.ts';
 import { ScsParseError } from '../src/serialization/scs/error.ts';
 import { isScsIdtfConst, isValidScsSystemIdtf, SCS_RESERVED_KEYNODES } from '../src/serialization/scs/mapping.ts';
@@ -90,6 +90,210 @@ test('URL sc-link literals round-trip cleanly with escaped quotes and backslashe
   const reimported = readScs(exported);
   const urlNode2 = byKind(reimported.document, 'node').find((n) => n.systemIdtf === 'ref');
   assert.equal(urlNode2?.content.data, urlNode?.content.data);
+
+  // C4: trailing backslash in URL falls back to `[...]` with warning so `sc-builder` never breaks;
+  // reader also handles valid standalone `"file://C:\\"` without throwing.
+  const bsRead = readScs('a = "file://C:\\\\";;\n');
+  assert.deepEqual(bsRead.warnings, []);
+  const bsUrlDoc = createDocument();
+  createNode(bsUrlDoc, {
+    scType: ScType.ConstNodeLink.value,
+    systemIdtf: 'win_dir',
+    content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'file://C:\\dir\\' },
+  });
+  const bsExp = writeScs(bsUrlDoc, { includeLayout: true });
+  assert.ok(bsExp.warnings.some((w) => /not a valid SCs "\.\.\." literal/.test(w)));
+  assertValidScs(bsExp.text);
+
+  // C8: empty or schemeless URL falls back to `[...]` with warning.
+  for (const badUrl of ['', 'plain']) {
+    const uDoc = createDocument();
+    createNode(uDoc, {
+      scType: ScType.ConstNodeLink.value,
+      systemIdtf: 'bad_u',
+      content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: badUrl },
+    });
+    const uExp = writeScs(uDoc);
+    assert.ok(uExp.warnings.length > 0, `expected warning for url "${badUrl}"`);
+    assertValidScs(uExp.text);
+  }
+});
+
+test('C7, C9, C10, C11, C12, C13, M1, M4, M5, M8, M12, M14 edge cases and stress bounds', () => {
+  // C7: underscore-only global identifiers warn on read and fallback on write.
+  for (const badId of ['__', '___', '_.', '_..']) {
+    const r = readScs(`sc_node -> ${badId};;\n`);
+    assert.ok(r.warnings.length > 0, `expected warning reading "${badId}"`);
+    const d = createDocument();
+    createNode(d, { scType: ScType.ConstNode.value, systemIdtf: badId });
+    const w = writeScs(d);
+    assert.ok(w.warnings.length > 0, `expected warning writing "${badId}"`);
+    assertValidScs(w.text);
+  }
+
+  // C9: two nodes with identical systemIdtf and incompatible scType warn and never emit conflicting declarations.
+  const dupDoc = createDocument();
+  createNode(dupDoc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'dup_name' });
+  createNode(dupDoc, { scType: ScType.ConstNodeTuple.value, systemIdtf: 'dup_name' });
+  const dupExp = writeScs(dupDoc);
+  assert.ok(dupExp.warnings.some((w) => /conflicting type/.test(w)));
+  assertValidScs(dupExp.text);
+
+  // C10: valid scs.g4 constructs (vector after `;`, spaced `_ [...]`, UTF-8 BOM).
+  assert.deepEqual(readScs('a -> b; < c; d >;;\n').warnings, []);
+  assert.deepEqual(readScs('a -> _ [hello];;\n').warnings, []);
+  assert.deepEqual(readScs('x = _ [hello];;\n').warnings, []);
+  assert.deepEqual(readScs('\uFEFFa -> b;;\n').warnings, []);
+
+  // C11: deep nesting throws ScsParseError (not RangeError), and 15 000 flat chain parses cleanly.
+  const deepContours = `${'[* '.repeat(400)}a -> b;;${' *]'.repeat(400)};;\n`;
+  assert.throws(
+    () => readScs(deepContours),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+
+  const flatChain = Array.from({ length: 15_000 }, (_, i) => `n${i} -> n${i + 1};;`).join('\n') + '\n';
+  const flatRes = readScs(flatChain);
+  assert.equal(byKind(flatRes.document, 'pair').length, 15_000);
+
+  // C12: reserved keynode in attribute position is rejected by parser and never folded into attr: by exporter.
+  assert.throws(
+    () => readScs('a -> sc_node_class: b;;\n'),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+  const attrDoc = createDocument();
+  const nA = createNode(attrDoc, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+  const nB = createNode(attrDoc, { scType: ScType.ConstNode.value, systemIdtf: 'b' });
+  const nKey = createNode(attrDoc, { scType: ScType.ConstNodeClass.value, systemIdtf: 'sc_node_class' });
+  const pAB = createPair(attrDoc, { scType: ScType.ConstPermPosArc.value, beginId: nA.id, endId: nB.id });
+  createPair(attrDoc, { scType: ScType.ConstPermPosArc.value, beginId: nKey.id, endId: pAB.id });
+  const attrExp = writeScs(attrDoc);
+  assert.doesNotMatch(attrExp.text, /sc_node_class:/);
+  assertValidScs(attrExp.text);
+
+  // C13 / O1: reverse anonymous helper chain of 500 nodes runs fast (< 500ms) and stays compact.
+  const chainDoc = createDocument();
+  const root = createNode(chainDoc, { scType: ScType.ConstNode.value, systemIdtf: 'root' });
+  const leaf = createNode(chainDoc, { scType: ScType.ConstNode.value, systemIdtf: 'leaf' });
+  const helpers = Array.from({ length: 500 }, () => createNode(chainDoc, { scType: ScType.ConstNode.value }));
+  createPair(chainDoc, { scType: ScType.ConstPermPosArc.value, beginId: root.id, endId: helpers[499]!.id });
+  for (let i = 499; i > 0; i--) {
+    createPair(chainDoc, { scType: ScType.ConstPermPosArc.value, beginId: helpers[i]!.id, endId: helpers[i - 1]!.id });
+  }
+  createPair(chainDoc, { scType: ScType.ConstPermPosArc.value, beginId: helpers[0]!.id, endId: leaf.id });
+  const t0 = performance.now();
+  const chainExp = writeScs(chainDoc);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 500, `expected <500ms for 500-node reverse chain, got ${elapsedMs.toFixed(1)}ms`);
+  assert.ok(chainExp.text.length < 100_000, `expected bounded output size, got ${chainExp.text.length}`);
+  assertValidScs(chainExp.text);
+
+  // M1: named links inside contours keep contour scope without phantom root duplicates.
+  const m1Used = readScs('c = [* my_link = [hello];; a -> my_link;; *];;\n');
+  const m1UsedLinks = byKind(m1Used.document, 'node').filter((n) => n.systemIdtf === 'my_link');
+  assert.equal(m1UsedLinks.length, 1);
+  assert.notEqual(m1UsedLinks[0]!.parentId, '0');
+  const m1Lonely = readScs('c = [* lonely_link = [hello];; *];;\n');
+  const m1LonelyLinks = byKind(m1Lonely.document, 'node').filter((n) => n.systemIdtf === 'lonely_link');
+  assert.equal(m1LonelyLinks.length, 1);
+  assert.notEqual(m1LonelyLinks[0]!.parentId, '0');
+
+  // M4: explicit `foldMainIdtf: false` overrides `layout.foldMainIdtf: true`.
+  const m4Doc = createDocument();
+  createNode(m4Doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_x',
+    mainIdtfs: { lang_ru: 'Икс' },
+  });
+  const m4WithLayout = writeScs(m4Doc, { includeLayout: true }).text;
+  const m4Unfolded = readScs(m4WithLayout, { foldMainIdtf: false });
+  assert.ok(
+    byKind(m4Unfolded.document, 'node').some((n) => n.content.data === 'Икс'),
+    'explicit foldMainIdtf: false must keep link unfolded even with layout block',
+  );
+
+  // M5: `emitMainIdtf: false` suppresses `=> nrel_main_idtf:` on folded subordinate blocks.
+  const m5Doc = createDocument();
+  const host = createNode(m5Doc, { scType: ScType.ConstNode.value, systemIdtf: 'host' });
+  const rel = createNode(m5Doc, { scType: ScType.ConstNodeNonRole.value, systemIdtf: 'nrel_rel' });
+  const sub = createNode(m5Doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'sub_node',
+    mainIdtfs: { lang_ru: 'Скрытая метка' },
+  });
+  const m5Leaf = createNode(m5Doc, { scType: ScType.ConstNode.value, systemIdtf: 'leaf' });
+  const hostPair = createPair(m5Doc, { scType: ScType.ConstCommonArc.value, beginId: host.id, endId: sub.id });
+  createPair(m5Doc, { scType: ScType.ConstPermPosArc.value, beginId: rel.id, endId: hostPair.id });
+  createPair(m5Doc, { scType: ScType.ConstPermPosArc.value, beginId: sub.id, endId: m5Leaf.id });
+  const m5Exp = writeScs(m5Doc, { emitMainIdtf: false });
+  assert.doesNotMatch(m5Exp.text, /nrel_main_idtf/);
+  assert.doesNotMatch(m5Exp.text, /Скрытая метка/);
+
+  // M8: standalone VarNodeLink URL downgrades cleanly to const on w1 and converges with 0 warnings on w2.
+  const m8Doc = createDocument();
+  createNode(m8Doc, {
+    scType: ScType.VarNodeLink.value,
+    content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'https://ostis.net' },
+  });
+  const m8w1 = writeScs(m8Doc);
+  assert.ok(m8w1.warnings.some((w) => /downgraded to const/.test(w)));
+  assertValidScs(m8w1.text);
+  assert.match(m8w1.text, /^\.\.node_1 = "https:\/\/ostis\.net";;/);
+  const m8w2 = writeScs(readScs(m8w1.text).document);
+  assert.deepEqual(m8w2.warnings, []);
+  assert.equal(m8w2.text, m8w1.text);
+
+  // M12: `(sc_node_class -> x)` as connector expression (with or without attrs) throws ScsParseError.
+  assert.throws(
+    () => readScs('@p = (sc_node_class -> x);; r -> @p;;\n'),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+  assert.throws(
+    () => readScs('@p = (sc_node_class -> rrel_1: x);; r -> @p;;\n'),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+  assert.throws(
+    () => readScs('r -> (sc_node_class -> x);;\n'),
+    (err: unknown) => err instanceof ScsParseError,
+  );
+
+  // C10: deprecated `<` followed by `; > d;;` must stay a connector rather than mis-parsing as `< c; >` vector.
+  const depLtGt = readScs('a -> b; < c; > d;;\n');
+  assert.equal(byKind(depLtGt.document, 'pair').length, 3);
+
+  // M11: same-language `=> nrel_main_idtf:` targets sort canonically regardless of element insertion order.
+  const makeTwoRu = (first: string, second: string): string => {
+    const d = createDocument();
+    const a = createNode(d, { scType: ScType.ConstNode.value, systemIdtf: 'a' });
+    const l1 = createNode(d, {
+      scType: ScType.ConstNodeLink.value,
+      content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: first },
+    });
+    const l2 = createNode(d, {
+      scType: ScType.ConstNodeLink.value,
+      content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: second },
+    });
+    const ru = createNode(d, { scType: ScType.ConstNodeClass.value, systemIdtf: 'lang_ru' });
+    const nrel = createNode(d, { scType: ScType.ConstNodeNonRole.value, systemIdtf: 'nrel_main_idtf' });
+    const p1 = createPair(d, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: l1.id });
+    const p2 = createPair(d, { scType: ScType.ConstCommonArc.value, beginId: a.id, endId: l2.id });
+    createPair(d, { scType: ScType.ConstPermPosArc.value, beginId: nrel.id, endId: p1.id });
+    createPair(d, { scType: ScType.ConstPermPosArc.value, beginId: nrel.id, endId: p2.id });
+    createPair(d, { scType: ScType.ConstPermPosArc.value, beginId: ru.id, endId: l1.id });
+    createPair(d, { scType: ScType.ConstPermPosArc.value, beginId: ru.id, endId: l2.id });
+    return writeScs(d).text;
+  };
+  assert.equal(makeTwoRu('Бета', 'Альфа'), makeTwoRu('Альфа', 'Бета'));
+
+  // M14: anonymous `... = [hello];;` and `... = [* a -> b;; *];;` round-trip with 0 warnings.
+  for (const anonAssign of ['... = [hello];;\n', '... = [* a -> b;; *];;\n']) {
+    const r = readScs(anonAssign);
+    assert.deepEqual(r.warnings, []);
+    const w = writeScs(r.document);
+    assert.deepEqual(w.warnings, []);
+    assert.doesNotMatch(w.text, /nrel_main_idtf: \[\.\.\.\]/);
+    assertValidScs(w.text);
+  }
 });
 
 const ALLOWED_LOCK_SC_TYPES: Readonly<Record<string, ScType>> = {

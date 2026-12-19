@@ -14,10 +14,12 @@ export interface ByteEncoding {
   decode(bytes: Uint8Array): string;
 }
 
-/** Thrown when encoding text containing code points unrepresentable in the chosen `ByteEncoding`. */
+/** Thrown when encoding or decoding text fails for the chosen `ByteEncoding`. */
 export class EncodingError extends Error {
-  constructor(encoding: ByteEncodingName, text: string) {
-    super(`Text "${text.length > 40 ? `${text.slice(0, 39)}…` : text}" cannot be written in ${encoding}`);
+  constructor(encoding: ByteEncodingName, text: string, customMessage?: string) {
+    super(
+      customMessage ?? `Text "${text.length > 40 ? `${text.slice(0, 39)}…` : text}" cannot be written in ${encoding}`,
+    );
     this.name = 'EncodingError';
   }
 }
@@ -27,19 +29,25 @@ function canEncodeAll(text: string, canEncode: (codePoint: number) => boolean): 
   return true;
 }
 
+interface TextDecoderOptionsLike {
+  fatal?: boolean;
+}
+
 interface TextDecoderLike {
   decode(input?: Uint8Array): string;
 }
 
-function textDecoder(label?: string): TextDecoderLike {
-  const ctor = (globalThis as { TextDecoder?: new (label?: string) => TextDecoderLike }).TextDecoder;
+function textDecoder(label?: string, options?: TextDecoderOptionsLike): TextDecoderLike {
+  const ctor = (
+    globalThis as { TextDecoder?: new (label?: string, options?: TextDecoderOptionsLike) => TextDecoderLike }
+  ).TextDecoder;
   if (ctor === undefined) throw new Error('TextDecoder is not available in this environment');
-  return new ctor(label);
+  return options === undefined ? new ctor(label) : new ctor(label, options);
 }
 
 /* ------------------------------------------------------------- UTF-8 */
 
-const utf8Decoder = (): TextDecoderLike => textDecoder('utf-8');
+const utf8Decoder = (): TextDecoderLike => textDecoder('utf-8', { fatal: true });
 let cachedUtf8Encoder: { encode(text: string): Uint8Array } | undefined;
 function utf8Encoder(): { encode(text: string): Uint8Array } {
   const ctor = (globalThis as { TextEncoder?: new () => { encode(text: string): Uint8Array } }).TextEncoder;
@@ -49,9 +57,12 @@ function utf8Encoder(): { encode(text: string): Uint8Array } {
 }
 
 const isUtf8Char = (codePoint: number): boolean =>
-  codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff);
+  Number.isInteger(codePoint) &&
+  codePoint >= 0 &&
+  codePoint <= 0x10ffff &&
+  !(codePoint >= 0xd800 && codePoint <= 0xdfff);
 
-/** Strict UTF-8 `ByteEncoding` implementation rejecting lone surrogates. */
+/** Strict UTF-8 `ByteEncoding` implementation rejecting lone surrogates and invalid UTF-8 byte sequences. */
 export const UTF_8: ByteEncoding = {
   name: 'utf-8',
   xmlLabel: 'UTF-8',
@@ -62,7 +73,14 @@ export const UTF_8: ByteEncoding = {
     if (!canEncodeAll(text, isUtf8Char)) throw new EncodingError(this.name, text);
     return utf8Encoder().encode(text);
   },
-  decode: (bytes) => utf8Decoder().decode(bytes),
+  decode(bytes) {
+    try {
+      return utf8Decoder().decode(bytes);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new EncodingError(this.name, '', `Bytes cannot be decoded as ${this.name}: ${detail}`);
+    }
+  },
 };
 
 /* ----------------------------------------------------- windows-1251 */
@@ -81,7 +99,8 @@ const CP1251_HIGH =
 const CP1251_BYTE_BY_CHAR = new Map<number, number>();
 for (let i = 0; i < 128; i++) CP1251_BYTE_BY_CHAR.set(CP1251_HIGH.charCodeAt(i), 0x80 + i);
 
-const canEncodeCp1251 = (codePoint: number): boolean => codePoint < 0x80 || CP1251_BYTE_BY_CHAR.has(codePoint);
+const canEncodeCp1251 = (codePoint: number): boolean =>
+  Number.isInteger(codePoint) && codePoint >= 0 && (codePoint < 0x80 || CP1251_BYTE_BY_CHAR.has(codePoint));
 
 /** Self-contained pure-JS Windows-1251 (CP1251) `ByteEncoding` for legacy KBE GWF files. */
 export const WINDOWS_1251: ByteEncoding = {
@@ -129,18 +148,31 @@ export interface DecodedText {
  * Decodes XML bytes to text. The charset is taken from the byte-order mark, then from the
  * XML declaration, and defaults to UTF-8 — the same order QDomDocument uses.
  */
+function decodePlatformText(label: string, bytes: Uint8Array): string {
+  const decoder = textDecoder(label, { fatal: true });
+  try {
+    return decoder.decode(bytes);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new EncodingError('utf-8', '', `Bytes cannot be decoded as ${label}: ${detail}`);
+  }
+}
+
 export function decodeXmlBytes(bytes: Uint8Array): DecodedText {
   const startsWith = (...prefix: number[]): boolean => prefix.every((byte, i) => bytes[i] === byte);
 
   if (startsWith(0xef, 0xbb, 0xbf)) return { text: UTF_8.decode(bytes), encoding: 'utf-8' };
-  if (startsWith(0xff, 0xfe)) return { text: textDecoder('utf-16le').decode(bytes), encoding: 'utf-8' };
-  if (startsWith(0xfe, 0xff)) return { text: textDecoder('utf-16be').decode(bytes), encoding: 'utf-8' };
+  if (startsWith(0xff, 0xfe)) return { text: decodePlatformText('utf-16le', bytes), encoding: 'utf-8' };
+  if (startsWith(0xfe, 0xff)) return { text: decodePlatformText('utf-16be', bytes), encoding: 'utf-8' };
 
-  const head = UTF_8.decode(bytes.subarray(0, 256));
-  const declaration = /<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)["']/i.exec(head);
-  const label = declaration?.[1]?.trim().toLowerCase() ?? 'utf-8';
+  // Sniff the ASCII XML declaration at byte offset 0 without tripping strict UTF-8 decoding on CP1251 bodies.
+  let head = '';
+  const headLimit = Math.min(bytes.length, 256);
+  for (let i = 0; i < headLimit; i++) head += String.fromCharCode(bytes[i]!);
+  const declaration = /^<\?xml(?:\s+[^?>]*?)?\s+encoding\s*=\s*(["'])([^"']+)\1/i.exec(head);
+  const label = declaration?.[2]?.trim().toLowerCase() ?? 'utf-8';
 
   if (label === 'utf-8' || label === 'utf8') return { text: UTF_8.decode(bytes), encoding: 'utf-8' };
   if (CP1251_LABELS.has(label)) return { text: WINDOWS_1251.decode(bytes), encoding: 'windows-1251' };
-  return { text: textDecoder(label).decode(bytes), encoding: 'utf-8' };
+  return { text: decodePlatformText(label, bytes), encoding: 'utf-8' };
 }

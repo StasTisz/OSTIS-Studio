@@ -19,14 +19,17 @@ export interface TopoSortResult<T> {
  */
 export function topoSort<T>(nodes: readonly T[], depsOf: (id: T) => Iterable<T>): TopoSortResult<T> {
   const nodeSet = new Set(nodes);
+  const uniqueNodes = [...nodeSet];
   const inDegree = new Map<T, number>();
   const dependentsOf = new Map<T, T[]>();
 
-  for (const id of nodes) inDegree.set(id, 0);
-  for (const id of nodes) {
+  for (const id of uniqueNodes) inDegree.set(id, 0);
+  for (const id of uniqueNodes) {
     let count = 0;
+    const seenDeps = new Set<T>();
     for (const dep of depsOf(id)) {
-      if (!nodeSet.has(dep)) continue;
+      if (!nodeSet.has(dep) || seenDeps.has(dep)) continue;
+      seenDeps.add(dep);
       count++;
       let dependents = dependentsOf.get(dep);
       if (dependents === undefined) {
@@ -39,7 +42,7 @@ export function topoSort<T>(nodes: readonly T[], depsOf: (id: T) => Iterable<T>)
   }
 
   const queue: T[] = [];
-  for (const id of nodes) {
+  for (const id of uniqueNodes) {
     if (inDegree.get(id) === 0) queue.push(id);
   }
 
@@ -58,6 +61,6 @@ export function topoSort<T>(nodes: readonly T[], depsOf: (id: T) => Iterable<T>)
   }
 
   const orderedSet = new Set(ordered);
-  const cyclic = nodes.filter((id) => !orderedSet.has(id));
+  const cyclic = uniqueNodes.filter((id) => !orderedSet.has(id));
   return { ordered, cyclic };
 }

@@ -1,3 +1,6 @@
+/** `parentId` value of objects that are not inside a contour. */
+export const NO_PARENT = '0';
+
 /** 2D Cartesian point in scene (or screen) pixel coordinates. */
 export interface Point {
   x: number;
@@ -222,18 +225,11 @@ export interface ScgDocument {
 
 /**
  * True when `idtf` can be a system identifier in SCs 0.10: the `ID_SYSTEM` alphabet is
- * `[a-zA-Z0-9_.]` only, and the reserved spellings (`...`, `_...`, dot-only, underscore
- * without a name) are excluded.
+ * `[a-zA-Z0-9_.]` only, and at least one ASCII alphanumeric character is required (matching
+ * live `sc-machine@0.10.2`, excluding `...`, `_...`, dot-only, and underscore-only spellings).
  */
 export function isValidSystemIdtf(idtf: string): boolean {
-  return (
-    idtf.length > 0 &&
-    /^[a-zA-Z0-9_.]+$/.test(idtf) &&
-    idtf !== '...' &&
-    idtf !== '_...' &&
-    !/^\.+$/.test(idtf) &&
-    !/^\.*_$/.test(idtf)
-  );
+  return idtf.length > 0 && /^[a-zA-Z0-9_.]+$/.test(idtf) && /[a-zA-Z0-9]/.test(idtf);
 }
 
 /**
@@ -312,6 +308,7 @@ export function buildDisplayLabelResolver(
     const own = getOwnMainIdtf(el, preferredLang);
     if (own !== undefined) return own;
 
+    let aliasSystemIdtf = '';
     if (el.kind === 'node' && el.visualAliasOfId !== undefined) {
       const seen = new Set<string>([el.id]);
       let cur: ScgElement | undefined = doc.elements.get(el.visualAliasOfId);
@@ -319,30 +316,35 @@ export function buildDisplayLabelResolver(
         seen.add(cur.id);
         const canonOwn = getOwnMainIdtf(cur, preferredLang);
         if (canonOwn !== undefined) return canonOwn;
+        if (aliasSystemIdtf.length === 0 && cur.systemIdtf.length > 0) {
+          aliasSystemIdtf = cur.systemIdtf;
+        }
         cur = cur.visualAliasOfId !== undefined ? doc.elements.get(cur.visualAliasOfId) : undefined;
       }
     }
 
-    if (el.systemIdtf.length > 0) {
-      const inherited = bySystemIdtf.get(el.systemIdtf);
+    const effectiveSystemIdtf = el.systemIdtf.length > 0 ? el.systemIdtf : aliasSystemIdtf;
+    if (effectiveSystemIdtf.length > 0) {
+      const inherited = bySystemIdtf.get(effectiveSystemIdtf);
       if (inherited !== undefined) return inherited;
-      if (options.hideSyntheticSets && isSyntheticSetIdtf(el.systemIdtf)) return '';
-      return el.systemIdtf;
+      if (options.hideSyntheticSets && isSyntheticSetIdtf(effectiveSystemIdtf)) return '';
+      return effectiveSystemIdtf;
     }
     return '';
   };
 }
 
 /**
- * Returns IDs of isolated root-level nodes (`parentId === '0'`, no incident pairs/buses,
- * non-link, non-empty `systemIdtf`) whose `systemIdtf` already appears inside at least one contour.
+ * Returns IDs of isolated root-level nodes (`parentId === '0'`, no incident pairs/buses or
+ * referencing visual aliases, non-link, non-empty `systemIdtf`) whose `systemIdtf` already appears
+ * inside at least one contour.
  */
 export function findRedundantDictionaryNodeIds(doc: ScgDocument): Set<string> {
   const contourSystemIdtfs = new Set<string>();
   const referencedIds = new Set<string>();
 
   for (const el of doc.elements.values()) {
-    if (el.parentId !== '0' && el.systemIdtf.length > 0) {
+    if (el.parentId !== NO_PARENT && el.systemIdtf.length > 0) {
       contourSystemIdtfs.add(el.systemIdtf);
     }
     if (el.kind === 'pair') {
@@ -350,6 +352,8 @@ export function findRedundantDictionaryNodeIds(doc: ScgDocument): Set<string> {
       referencedIds.add(el.endId);
     } else if (el.kind === 'bus') {
       referencedIds.add(el.ownerId);
+    } else if (el.kind === 'node' && el.visualAliasOfId !== undefined) {
+      referencedIds.add(el.visualAliasOfId);
     }
   }
 

@@ -231,12 +231,20 @@ export function shiftUnroutedBuses(ctx: LayoutContext, routedBusIds: ReadonlySet
     if (el.kind !== 'bus' || routedBusIds.has(el.id)) continue;
     const oldPos = ctx.origNodePos.get(el.ownerId);
     const newPos = ctx.positions.nodePositions.get(el.ownerId);
-    if (oldPos !== undefined && newPos !== undefined && el.points.length >= 2) {
+    if (newPos === undefined || !Number.isFinite(newPos.x) || !Number.isFinite(newPos.y)) continue;
+    const allPtsFinite =
+      el.points.length >= 2 && el.points.every((pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    if (oldPos !== undefined && Number.isFinite(oldPos.x) && Number.isFinite(oldPos.y) && allPtsFinite) {
       const dx = newPos.x - oldPos.x;
       const dy = newPos.y - oldPos.y;
       const shifted = el.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
       shifted[0] = { x: newPos.x, y: newPos.y };
       ctx.positions.busPoints.set(el.id, shifted);
+    } else {
+      ctx.positions.busPoints.set(el.id, [
+        { x: newPos.x, y: newPos.y },
+        { x: newPos.x, y: newPos.y + BUS_MIN_LENGTH },
+      ]);
     }
   }
 }

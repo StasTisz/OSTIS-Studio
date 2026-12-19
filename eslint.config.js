@@ -151,6 +151,10 @@ export default tseslint.config(
               group: [
                 '**/gwf/**',
                 '../gwf/**',
+                '**/text/**',
+                '../text/**',
+                '**/xml/**',
+                '../xml/**',
                 '**/rendering/**',
                 '../rendering/**',
                 '**/input/**',
@@ -162,7 +166,48 @@ export default tseslint.config(
                 '**/ide/**',
                 '../ide/**',
               ],
-              message: '`src/serialization/scs/` cannot import GWF, rendering, input, app, ostis, or ide.',
+              message: '`src/serialization/scs/` cannot import GWF/text/xml, rendering, input, app, ostis, or ide.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // Layer boundary 3b: `src/rendering/` and `src/input/` stay headless and decoupled from legacy GWF/XML/CP1251 and React.
+  {
+    files: ['src/rendering/**/*.{ts,tsx}', 'src/input/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'ts-sc-client',
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+            { name: 'react', message: '`src/rendering/` and `src/input/` must remain DOM/React agnostic.' },
+            { name: 'react-dom', message: '`src/rendering/` and `src/input/` must remain DOM/React agnostic.' },
+          ],
+          patterns: [
+            {
+              group: ['ts-sc-client/*'],
+              message: '`ts-sc-client` is a devDependencies test oracle only and forbidden across `src/`.',
+            },
+            {
+              group: [
+                '**/serialization/gwf/**',
+                '**/serialization/text/**',
+                '**/serialization/xml/**',
+                '**/gwf/**',
+                '../gwf/**',
+                '**/app/**',
+                '../app/**',
+                '**/ostis/**',
+                '../ostis/**',
+                '**/ide/**',
+                '../ide/**',
+              ],
+              message: '`src/rendering/` and `src/input/` cannot import legacy GWF/XML/CP1251, app, ostis, or ide.',
             },
           ],
         },
@@ -235,6 +280,7 @@ export default tseslint.config(
     files: ['scripts/**/*.mjs'],
     languageOptions: {
       globals: {
+        AbortSignal: 'readonly',
         Buffer: 'readonly',
         URL: 'readonly',
         console: 'readonly',

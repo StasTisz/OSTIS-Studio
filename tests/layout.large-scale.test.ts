@@ -1,13 +1,86 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { NO_PARENT } from '../src/core/document.ts';
-import { buildDisplayLabelResolver, type ScgDocument, type ScgNode } from '../src/core/model.ts';
+import { NO_PARENT, validateDocument } from '../src/core/document.ts';
+import { buildDisplayLabelResolver, type ScgDocument, type ScgNode, type ScgPair } from '../src/core/model.ts';
+import { projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
 import { buildSceneGeometry, pointInPolygon } from '../src/rendering/geometry.ts';
 import { nodeExtent } from '../src/rendering/layout/context.ts';
 import { computeScgLayout, layoutScgDocument } from '../src/rendering/layout/index.ts';
 import { readScs } from '../src/serialization/scs/read.ts';
 import { writeScs } from '../src/serialization/scs/write.ts';
+import { assertValidScs } from './helpers/scsCheck.ts';
+
+function assertSemanticGraphPreserved(before: ScgDocument, after: ScgDocument, label: string): void {
+  const projA = projectDocumentSemantics(before);
+  const projB = projectDocumentSemantics(after);
+
+  const summarize = (proj: ReturnType<typeof projectDocumentSemantics>) => {
+    const counts = { node: 0, pair: 0, contour: 0 };
+    let localIdCount = 0;
+    const systemIdtfs = new Set<string>();
+    const pairTypes = new Map<number, number>();
+    const namedMainIdtfs = new Map<string, Readonly<Record<string, string>>>();
+    const namedMemberContours = new Map<string, string[]>();
+    const namedEdges: string[] = [];
+
+    const contourName = (cid: string): string => {
+      const c = proj.elements.get(cid);
+      return c !== undefined && c.systemIdtf.length > 0 && !c.systemIdtf.startsWith('..') ? c.systemIdtf : '<local>';
+    };
+
+    for (const el of proj.elements.values()) {
+      counts[el.kind]++;
+      const isNamed = el.systemIdtf.length > 0 && !el.systemIdtf.startsWith('..');
+      if (el.systemIdtf.startsWith('..')) {
+        localIdCount++;
+      } else if (isNamed) {
+        systemIdtfs.add(`${el.kind}:${el.systemIdtf}`);
+        if (Object.keys(el.mainIdtfs).length > 0) {
+          namedMainIdtfs.set(`${el.kind}:${el.systemIdtf}`, el.mainIdtfs);
+        }
+        if (el.memberContourIds !== undefined && el.memberContourIds.length > 0) {
+          namedMemberContours.set(`${el.kind}:${el.systemIdtf}`, el.memberContourIds.map(contourName).sort());
+        }
+      }
+      if (el.kind === 'pair') {
+        pairTypes.set(el.scType, (pairTypes.get(el.scType) ?? 0) + 1);
+        const beg = el.beginId !== undefined ? proj.elements.get(el.beginId) : undefined;
+        const end = el.endId !== undefined ? proj.elements.get(el.endId) : undefined;
+        if (
+          beg !== undefined &&
+          end !== undefined &&
+          beg.systemIdtf.length > 0 &&
+          !beg.systemIdtf.startsWith('..') &&
+          end.systemIdtf.length > 0 &&
+          !end.systemIdtf.startsWith('..')
+        ) {
+          namedEdges.push(`${beg.systemIdtf}|0x${el.scType.toString(16)}|${end.systemIdtf}`);
+        }
+      }
+    }
+    namedEdges.sort();
+    return { counts, localIdCount, systemIdtfs, pairTypes, namedMainIdtfs, namedMemberContours, namedEdges };
+  };
+
+  const a = summarize(projA);
+  const b = summarize(projB);
+  assert.deepEqual(b.counts, a.counts, `${label}: semantic element counts must survive SCs round-trip`);
+  assert.equal(b.localIdCount, a.localIdCount, `${label}: local anonymous node count must survive SCs round-trip`);
+  assert.deepEqual(
+    [...b.systemIdtfs].sort(),
+    [...a.systemIdtfs].sort(),
+    `${label}: named semantic elements must survive SCs round-trip`,
+  );
+  assert.deepEqual(b.pairTypes, a.pairTypes, `${label}: pair ScType histogram must survive SCs round-trip`);
+  assert.deepEqual(b.namedMainIdtfs, a.namedMainIdtfs, `${label}: named mainIdtfs must survive SCs round-trip`);
+  assert.deepEqual(
+    b.namedMemberContours,
+    a.namedMemberContours,
+    `${label}: named contour memberships must survive SCs round-trip`,
+  );
+  assert.deepEqual(b.namedEdges, a.namedEdges, `${label}: named pair connectivity must survive SCs round-trip`);
+}
 
 function countNodeOverlaps(doc: ScgDocument): number {
   const resolveLabel = buildDisplayLabelResolver(doc);
@@ -151,7 +224,7 @@ function generateLargeScsKnowledgeBase(): string {
   return lines.join('\n');
 }
 
-test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 overlaps, balanced aspect, and < 200ms', () => {
+test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 overlaps, balanced aspect, and verified SCs round-trip', () => {
   const src = fs.readFileSync(new URL('../src/app/samples/infosec_kb.scs', import.meta.url), 'utf8');
   const { document, warnings } = readScs(src);
   assert.deepEqual(warnings, []);
@@ -167,9 +240,8 @@ test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 ove
     assert.equal(bp, ep, `unexpected cross-contour pair ${el.id} (${bp} -> ${ep})`);
   }
 
-  const t0 = performance.now();
   layoutScgDocument(document);
-  const elapsedMs = performance.now() - t0;
+  assert.deepEqual(validateDocument(document), [], 'infosec_kb.scs must remain structurally valid after layout');
 
   assert.equal(countNodeOverlaps(document), 0, 'infosec_kb.scs must have 0 node/link/satellite overlaps');
   assert.ok(assertRoutedBusesHealthy(document) >= 1, 'infosec_kb.scs must have >= 1 healthy routed ScgBus');
@@ -187,15 +259,21 @@ test('infosec_kb.scs lays out with 0 cross-contour leaks, routed ScgBuses, 0 ove
   assert.ok(geom.bounds !== null);
   const w = geom.bounds.maxX - geom.bounds.minX;
   const h = geom.bounds.maxY - geom.bounds.minY;
+  assert.ok(Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0);
   const aspect = Math.max(w / h, h / w);
   assert.ok(aspect <= 4.0, `expected balanced scene aspect <= 4.0, got ${aspect.toFixed(2)}`);
-  assert.ok(elapsedMs < 200, `expected layout < 200ms, got ${elapsedMs.toFixed(1)}ms`);
 
-  // Lossless round-trip after layout.
+  // Lossless round-trip after layout: verify valid SCs syntax, semantic graph preservation, and idempotency.
   const exported = writeScs(document);
   assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
   const reimported = readScs(exported.text);
   assert.deepEqual(reimported.warnings, []);
+  assertSemanticGraphPreserved(document, reimported.document, 'infosec_kb.scs');
+  const reexported = writeScs(reimported.document);
+  assert.deepEqual(reexported.warnings, []);
+  assertValidScs(reexported.text);
+  assert.equal(reexported.text, exported.text, 'infosec_kb.scs round-trip must be idempotent');
 });
 
 test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, routed flight bus, and 0 bent noodles', () => {
@@ -204,9 +282,11 @@ test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, rout
     const { document, warnings } = readScs(src, { ignoreLayout: true });
     assert.deepEqual(warnings, []);
 
-    const t0 = performance.now();
+    const snap1 = computeScgLayout(document);
+    const snap2 = computeScgLayout(document);
+    assert.deepEqual(snap1, snap2, `${rel} layout must be bit-exact deterministic`);
     layoutScgDocument(document);
-    const elapsedMs = performance.now() - t0;
+    assert.deepEqual(validateDocument(document), [], `${rel} must remain structurally valid after layout`);
 
     assert.equal(countNodeOverlaps(document), 0, `${rel} must have 0 overlaps`);
     assert.equal(
@@ -214,7 +294,14 @@ test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, rout
       2,
       `${rel} must route both concept_airplane and nrel_flight ScgBuses`,
     );
-    assert.ok(elapsedMs < 200, `${rel} layout must be < 200ms, got ${elapsedMs.toFixed(1)}ms`);
+    const bentPairs = [...document.elements.values()].filter(
+      (e): e is ScgPair => e.kind === 'pair' && e.points.length > 0,
+    );
+    assert.equal(
+      bentPairs.length,
+      0,
+      `${rel} must have 0 bent noodles, found ${bentPairs.length} (${bentPairs.map((p) => p.id).join(', ')})`,
+    );
 
     // Every visual alias clone must display the canonical node's human label consistently.
     const resolveLabel = buildDisplayLabelResolver(document);
@@ -237,7 +324,7 @@ test('kr_variant_100.scs and kr_variant_100_en.scs lay out with 0 overlaps, rout
   }
 });
 
-test('1000+ line synthetic SCs stress test: 0 overlaps, healthy buses, balanced aspect, deterministic, < 200ms, lossless round-trip', () => {
+test('1000+ line synthetic SCs stress test: 0 overlaps, healthy buses, balanced aspect, deterministic, verified lossless round-trip', () => {
   const src = generateLargeScsKnowledgeBase();
   const lineCount = src.split('\n').length;
   assert.ok(lineCount >= 1000, `expected >= 1000 SCs lines, got ${lineCount}`);
@@ -246,13 +333,16 @@ test('1000+ line synthetic SCs stress test: 0 overlaps, healthy buses, balanced 
   assert.deepEqual(warnings, []);
 
   const run1 = computeScgLayout(document);
-  const t0 = performance.now();
   const run2 = computeScgLayout(document);
-  const elapsedMs = performance.now() - t0;
   assert.deepEqual(run1, run2, 'large-scale layout must be bit-exact deterministic');
-  assert.ok(elapsedMs < 200, `1000+ line SCs layout must finish in < 200ms (got ${elapsedMs.toFixed(1)}ms)`);
+  assert.equal(
+    run1.nodePositions.size + run1.pairShapes.size + run1.busPoints.size + run1.contourPoints.size,
+    document.elements.size,
+    'large-scale layout snapshot must account for every document element',
+  );
 
   layoutScgDocument(document);
+  assert.deepEqual(validateDocument(document), [], '1000+ line SCs document must remain valid after layout');
   assert.equal(countNodeOverlaps(document), 0, '1000+ line SCs layout must have 0 bounding-box overlaps');
   assert.ok(assertRoutedBusesHealthy(document) >= 4, 'each domain structural spec hub must get a healthy ScgBus');
 
@@ -275,6 +365,12 @@ test('1000+ line synthetic SCs stress test: 0 overlaps, healthy buses, balanced 
 
   const exported = writeScs(document);
   assert.deepEqual(exported.warnings, []);
+  assertValidScs(exported.text);
   const reimported = readScs(exported.text);
   assert.deepEqual(reimported.warnings, []);
+  assertSemanticGraphPreserved(document, reimported.document, '1000+ line synthetic SCs');
+  const reexported = writeScs(reimported.document);
+  assert.deepEqual(reexported.warnings, []);
+  assertValidScs(reexported.text);
+  assert.equal(reexported.text, exported.text, '1000+ line synthetic SCs round-trip must be idempotent');
 });

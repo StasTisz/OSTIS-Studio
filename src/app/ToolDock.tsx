@@ -35,6 +35,7 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
             key={item.id}
             type="button"
             className={`cad-tool-btn ${tool === item.id ? 'active' : ''}`}
+            aria-pressed={tool === item.id}
             title={`${item.label} (${item.hotkey})`}
             aria-label={item.label}
             onClick={() => controller.setTool(item.id)}
@@ -57,6 +58,7 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
                     key={scType}
                     type="button"
                     className={`glyph-btn ${activeNodeType === scType ? 'active' : ''}`}
+                    aria-pressed={activeNodeType === scType}
                     onClick={() => controller.setActiveNodeType(scType)}
                     title={getNodeTypeLabel(scType)}
                   >
@@ -82,6 +84,7 @@ export function ToolDock({ controller, theme }: ToolDockProps) {
                     key={scType}
                     type="button"
                     className={`glyph-btn ${activePairType === scType ? 'active' : ''}`}
+                    aria-pressed={activePairType === scType}
                     onClick={() => controller.setActivePairType(scType)}
                     title={getPairTypeLabel(scType)}
                   >

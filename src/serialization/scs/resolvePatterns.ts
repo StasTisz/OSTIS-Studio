@@ -8,7 +8,7 @@ import { NO_PARENT } from '../../core/document.ts';
 import { topoSort } from '../../core/graph.ts';
 import { hasLegacyTypeHint, type ScgDocument } from '../../core/model.ts';
 import { ScType } from '../../core/types.ts';
-import { mapPairToScs } from './mapping.ts';
+import { mapPairToScs, SCS_RESERVED_KEYNODES } from './mapping.ts';
 import { collectElementMainIdtfs, type MutablePair, type ResolvedNode } from './resolveTypes.ts';
 
 /** Builds the dependency adjacency map among pairs whose begin/end targets are themselves pairs. */
@@ -111,7 +111,7 @@ export function resolvePairs(
     const basePair = pairRecords.get(attrPair.endTargetId);
     if (basePair === undefined) continue;
     const attrNode = nodes.get(attrPair.beginTargetId);
-    if (attrNode === undefined || attrNode.isLink) continue;
+    if (attrNode === undefined || attrNode.isLink || SCS_RESERVED_KEYNODES.has(attrNode.scsId)) continue;
     if (attrPair.scopeId !== basePair.scopeId) continue;
     const isAttrArc =
       (attrPair.element.scType === ScType.ConstPermPosArc.value ||

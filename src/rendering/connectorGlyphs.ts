@@ -14,17 +14,21 @@ const ARROW_HALF_WIDTH = 3.5;
 const PAIR_RAIL_OUTER = 6.5;
 const PAIR_RAIL_INNER = 3.5;
 const TICK_HALF = 5;
+const MAX_TICKS = 2000;
 
 function strokePolyline(ctx: Canvas2DContext, points: readonly Point[]): void {
-  const first = points[0];
-  if (first === undefined || points.length < 2) return;
-  ctx.beginPath();
-  ctx.moveTo(first.x, first.y);
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i];
-    if (p !== undefined) ctx.lineTo(p.x, p.y);
+  let started = false;
+  for (const p of points) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    if (!started) {
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      started = true;
+    } else {
+      ctx.lineTo(p.x, p.y);
+    }
   }
-  ctx.stroke();
+  if (started) ctx.stroke();
 }
 
 /**
@@ -32,7 +36,7 @@ function strokePolyline(ctx: Canvas2DContext, points: readonly Point[]): void {
  * bitmasks whose SCg glyph is marked `Not specified` in `ostis-ai/sc-machine/docs/scs/sc_element_types.md`.
  * Classical MOIS arcs/edges return `null` so standard glyphs stay untouched.
  */
-function resolvePairBadge(scType: number, decomposed: DecomposedConnectorScType): '~' | '%' | '?' | null {
+export function resolvePairBadge(scType: number, decomposed: DecomposedConnectorScType): '~' | '%' | '?' | null {
   if (decomposed.actuality === 'actual') return '~';
   if (decomposed.actuality === 'inactual') return '%';
   if (
@@ -40,10 +44,9 @@ function resolvePairBadge(scType: number, decomposed: DecomposedConnectorScType)
     decomposed.kind === 'connector' ||
     scType === ScType.MembershipArc.value ||
     (decomposed.kind === 'membership_arc' &&
-      decomposed.positivity !== 'fuz' &&
       (decomposed.constancy === 'unspecified' ||
         decomposed.positivity === 'unspecified' ||
-        decomposed.permanency === 'unspecified'))
+        (decomposed.positivity !== 'fuz' && decomposed.permanency === 'unspecified')))
   ) {
     return '?';
   }
@@ -108,7 +111,7 @@ export function drawPairPolyline(
   const decomposed = decomposeConnectorScType(scType);
   const style = {
     accessory: decomposed.kind === 'membership_arc',
-    oriented: decomposed.kind !== 'common_edge',
+    oriented: decomposed.kind !== 'common_edge' && decomposed.kind !== 'connector',
     constness: decomposed.constancy === 'unspecified' ? ('undef' as const) : decomposed.constancy,
     sign: decomposed.positivity === 'unspecified' ? ('undef' as const) : decomposed.positivity,
     temporal: decomposed.permanency === 'unspecified' ? ('undef' as const) : decomposed.permanency,
@@ -116,15 +119,24 @@ export function drawPairPolyline(
   const drawPts = polyline.map((p) => ({ x: p.x, y: p.y }));
 
   const lastIdx = drawPts.length - 1;
-  const prevPt = drawPts[lastIdx - 1]!;
   const tipPt = drawPts[lastIdx]!;
+  let prevIdx = lastIdx - 1;
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    const candidate = drawPts[i]!;
+    if (Math.hypot(tipPt.x - candidate.x, tipPt.y - candidate.y) > 1e-6) {
+      prevIdx = i;
+      break;
+    }
+  }
+  const prevPt = drawPts[prevIdx]!;
 
   if (style.oriented) {
     const segDx = tipPt.x - prevPt.x;
     const segDy = tipPt.y - prevPt.y;
     const segLen = Math.hypot(segDx, segDy);
-    if (segLen > ARROW_LENGTH) {
-      drawPts[lastIdx] = {
+    if (Number.isFinite(segLen) && segLen > ARROW_LENGTH) {
+      drawPts.length = prevIdx + 2;
+      drawPts[prevIdx + 1] = {
         x: tipPt.x - (segDx / segLen) * ARROW_LENGTH,
         y: tipPt.y - (segDy / segLen) * ARROW_LENGTH,
       };
@@ -149,7 +161,7 @@ export function drawPairPolyline(
     ctx.lineWidth = 1.8;
 
     if (style.constness === 'undef' && style.sign === 'undef') {
-      ctx.setLineDash([]);
+      ctx.setLineDash(style.temporal === 'temp' ? [2, 3] : []);
       strokePolyline(ctx, drawPts);
       ctx.lineWidth = 3.6;
       ctx.setLineDash([4, 4]);
@@ -170,28 +182,34 @@ export function drawPairPolyline(
       ctx.lineWidth = 1.6;
       const totalLen = polylineLength(drawPts);
       const maxTickDist = totalLen - 4;
-      const step = style.constness === 'var' && style.temporal !== 'temp' ? 22 : 24;
+      const baseStep = style.constness === 'var' && style.temporal !== 'temp' ? 22 : 24;
       const offset = style.constness === 'var' ? (style.temporal === 'temp' ? 19 : 17) : 18;
-      let i = 0;
-      for (let dist = offset; dist < maxTickDist; dist = ++i * step + offset) {
-        const sample = samplePolylineAtLength(drawPts, dist);
-        if (sample === null) break;
-        ctx.save();
-        ctx.translate(sample.point.x, sample.point.y);
-        ctx.rotate(sample.angle);
-        ctx.beginPath();
-        if (style.sign === 'neg') {
-          ctx.moveTo(0, -TICK_HALF);
-          ctx.lineTo(0, TICK_HALF);
-        } else if (i % 2 === 0) {
-          ctx.moveTo(0, -TICK_HALF);
-          ctx.lineTo(0, 0);
-        } else {
-          ctx.moveTo(0, 0);
-          ctx.lineTo(0, TICK_HALF);
+      if (Number.isFinite(totalLen) && maxTickDist > offset) {
+        const span = maxTickDist - offset;
+        const step = Math.max(baseStep, span / MAX_TICKS);
+        const count = Math.min(MAX_TICKS, Math.floor(span / step) + 1);
+        for (let i = 0; i < count; i++) {
+          const dist = offset + i * step;
+          if (dist >= maxTickDist) break;
+          const sample = samplePolylineAtLength(drawPts, dist);
+          if (sample === null) break;
+          ctx.save();
+          ctx.translate(sample.point.x, sample.point.y);
+          ctx.rotate(sample.angle);
+          ctx.beginPath();
+          if (style.sign === 'neg') {
+            ctx.moveTo(0, -TICK_HALF);
+            ctx.lineTo(0, TICK_HALF);
+          } else if (i % 2 === 0) {
+            ctx.moveTo(0, -TICK_HALF);
+            ctx.lineTo(0, 0);
+          } else {
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, TICK_HALF);
+          }
+          ctx.stroke();
+          ctx.restore();
         }
-        ctx.stroke();
-        ctx.restore();
       }
     }
   } else {
@@ -269,6 +287,20 @@ export function drawBus(
   ctx.restore();
 }
 
+function unitStep(from: Point, to: Point): { ux: number; uy: number; len: number } {
+  let dx = to.x - from.x;
+  let dy = to.y - from.y;
+  let scale = 1;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    dx = to.x * 0.25 - from.x * 0.25;
+    dy = to.y * 0.25 - from.y * 0.25;
+    scale = 4;
+  }
+  const len = Math.hypot(dx, dy);
+  if (len === 0 || !Number.isFinite(len)) return { ux: 0, uy: 0, len: 0 };
+  return { ux: dx / len, uy: dy / len, len: len * scale };
+}
+
 /** Draws a rounded-corner `ScgContour` polygon with translucent fill and outline. */
 export function drawContour(
   ctx: Canvas2DContext,
@@ -276,7 +308,7 @@ export function drawContour(
   theme: RenderTheme,
   state: ElementDrawState = {},
 ): void {
-  const pts = contour.points;
+  const pts = contour.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
   if (pts.length < 3) return;
   const color = contour.shapeColor !== 0 ? resolveElementColor(contour.shapeColor, theme) : theme.contourStroke;
 
@@ -288,18 +320,13 @@ export function drawContour(
     const curr = pts[i]!;
     const next = pts[(i + 1) % n]!;
 
-    const v1x = prev.x - curr.x;
-    const v1y = prev.y - curr.y;
-    const v2x = next.x - curr.x;
-    const v2y = next.y - curr.y;
-    const len1 = Math.hypot(v1x, v1y);
-    const len2 = Math.hypot(v2x, v2y);
-
-    const radius = Math.min(CONTOUR_CORNER_RADIUS, len1 / 2, len2 / 2);
-    const startX = len1 > 0 ? curr.x + (v1x / len1) * radius : curr.x;
-    const startY = len1 > 0 ? curr.y + (v1y / len1) * radius : curr.y;
-    const endX = len2 > 0 ? curr.x + (v2x / len2) * radius : curr.x;
-    const endY = len2 > 0 ? curr.y + (v2y / len2) * radius : curr.y;
+    const d1 = unitStep(curr, prev);
+    const d2 = unitStep(curr, next);
+    const radius = Math.min(CONTOUR_CORNER_RADIUS, d1.len / 2, d2.len / 2);
+    const startX = d1.len > 0 ? curr.x + d1.ux * radius : curr.x;
+    const startY = d1.len > 0 ? curr.y + d1.uy * radius : curr.y;
+    const endX = d2.len > 0 ? curr.x + d2.ux * radius : curr.x;
+    const endY = d2.len > 0 ? curr.y + d2.uy * radius : curr.y;
 
     if (i === 0) ctx.moveTo(startX, startY);
     else ctx.lineTo(startX, startY);
@@ -334,8 +361,9 @@ export function drawLabel(
   theme: RenderTheme,
   textStyle?: ScgText,
 ): void {
-  if (text.length === 0) return;
-  const fontSize = textStyle?.fontSize ?? 13;
+  if (text.length === 0 || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return;
+  const rawSize = textStyle?.fontSize;
+  const fontSize = rawSize !== undefined && Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 13;
   const fontFamily =
     textStyle?.font && textStyle.font.length > 0 ? textStyle.font : 'system-ui, -apple-system, sans-serif';
   const fill =
@@ -349,11 +377,13 @@ export function drawLabel(
   ctx.textBaseline = 'middle';
 
   const metrics = ctx.measureText(text);
+  const textWidth =
+    Number.isFinite(metrics.width) && metrics.width >= 0 ? metrics.width : text.length * fontSize * 0.58;
   const padX = 4;
   const padY = 2;
   ctx.fillStyle = theme.background;
   ctx.globalAlpha = 0.8;
-  ctx.fillRect(anchor.x - padX, anchor.y - fontSize / 2 - padY, metrics.width + padX * 2, fontSize + padY * 2);
+  ctx.fillRect(anchor.x - padX, anchor.y - fontSize / 2 - padY, textWidth + padX * 2, fontSize + padY * 2);
 
   ctx.globalAlpha = 1;
   ctx.fillStyle = fill;

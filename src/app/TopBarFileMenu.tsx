@@ -34,6 +34,8 @@ export function TopBarFileMenu({
       <button
         type="button"
         className={`office-file-btn ${isOpen ? 'active' : ''}`}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         title={`Файл и экспорт (${io.docName})`}
         onClick={onToggle}
       >
@@ -47,6 +49,7 @@ export function TopBarFileMenu({
           </div>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             onClick={() => {
               io.newDocument();
@@ -57,6 +60,7 @@ export function TopBarFileMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             onClick={() => {
               io.fileInputRef.current?.click();
@@ -67,6 +71,7 @@ export function TopBarFileMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             onClick={() => {
               io.saveGwf();
@@ -79,6 +84,7 @@ export function TopBarFileMenu({
           <div className="menu-item-split">
             <button
               type="button"
+              role="menuitem"
               className="menu-item menu-item-grow"
               onClick={() => {
                 io.saveScsFile();
@@ -106,6 +112,7 @@ export function TopBarFileMenu({
           <div className="divider" />
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             title="Сохранить векторную копию графа в формате SVG (точно как на холсте)"
             onClick={() => {
@@ -118,6 +125,7 @@ export function TopBarFileMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             title="Сохранить растровое изображение высокого разрешения (до 4× HiDPI)"
             onClick={() => {
@@ -148,10 +156,15 @@ export function TopBarFileMenu({
               aria-label="Примеры"
               value={io.selectedSampleId}
               onChange={(e) => {
-                void io.loadSample(e.target.value);
-                onClose();
+                if (e.target.value !== '') {
+                  void io.loadSample(e.target.value);
+                  onClose();
+                }
               }}
             >
+              <option value="" disabled>
+                Выберите пример…
+              </option>
               {BUILTIN_SAMPLES.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label}

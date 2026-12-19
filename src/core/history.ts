@@ -92,8 +92,20 @@ export class CompositeCommand implements ScgCommand {
       try {
         command.execute(doc);
       } catch (error) {
+        const rollbackErrors: unknown[] = [];
         for (let rollback = i - 1; rollback >= 0; rollback--) {
-          this.commands[rollback]?.undo(doc);
+          try {
+            this.commands[rollback]?.undo(doc);
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError);
+          }
+        }
+        if (rollbackErrors.length > 0) {
+          const primaryMsg = error instanceof Error ? error.message : String(error);
+          throw new AggregateError(
+            [error, ...rollbackErrors],
+            `CompositeCommand "${this.label}" execute failed (${primaryMsg}) and rollback encountered ${rollbackErrors.length} error(s)`,
+          );
         }
         throw error;
       }
@@ -102,7 +114,28 @@ export class CompositeCommand implements ScgCommand {
 
   undo(doc: ScgDocument): void {
     for (let i = this.commands.length - 1; i >= 0; i--) {
-      this.commands[i]?.undo(doc);
+      const command = this.commands[i];
+      if (command === undefined) continue;
+      try {
+        command.undo(doc);
+      } catch (error) {
+        const compensationErrors: unknown[] = [];
+        for (let re = i + 1; re < this.commands.length; re++) {
+          try {
+            this.commands[re]?.execute(doc);
+          } catch (reError) {
+            compensationErrors.push(reError);
+          }
+        }
+        if (compensationErrors.length > 0) {
+          const primaryMsg = error instanceof Error ? error.message : String(error);
+          throw new AggregateError(
+            [error, ...compensationErrors],
+            `CompositeCommand "${this.label}" undo failed (${primaryMsg}) and rollback encountered ${compensationErrors.length} error(s)`,
+          );
+        }
+        throw error;
+      }
     }
   }
 
@@ -174,10 +207,27 @@ export class CommandHistory {
 
   execute(command: ScgCommand): void {
     command.execute(this.doc);
-    this.redoStack.length = 0;
 
     const top = this.undoStack[this.undoStack.length - 1];
-    const merged = top?.mergeWith?.(command) ?? null;
+    let merged: ScgCommand | null = null;
+    if (top?.mergeWith !== undefined) {
+      try {
+        merged = top.mergeWith(command);
+      } catch (mergeError) {
+        try {
+          command.undo(this.doc);
+        } catch (rollbackError) {
+          const primaryMsg = mergeError instanceof Error ? mergeError.message : String(mergeError);
+          throw new AggregateError(
+            [mergeError, rollbackError],
+            `Command mergeWith failed (${primaryMsg}) and rollback undo also failed`,
+          );
+        }
+        throw mergeError;
+      }
+    }
+
+    this.redoStack.length = 0;
     if (merged !== null) {
       this.undoStack[this.undoStack.length - 1] = merged;
     } else {
@@ -189,17 +239,19 @@ export class CommandHistory {
   }
 
   undo(): boolean {
-    const command = this.undoStack.pop();
-    if (command === undefined) return false;
+    if (this.undoStack.length === 0) return false;
+    const command = this.undoStack[this.undoStack.length - 1]!;
     command.undo(this.doc);
+    this.undoStack.pop();
     this.redoStack.push(command);
     return true;
   }
 
   redo(): boolean {
-    const command = this.redoStack.pop();
-    if (command === undefined) return false;
+    if (this.redoStack.length === 0) return false;
+    const command = this.redoStack[this.redoStack.length - 1]!;
     command.execute(this.doc);
+    this.redoStack.pop();
     this.undoStack.push(command);
     return true;
   }

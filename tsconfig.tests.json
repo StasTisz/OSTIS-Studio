@@ -3,5 +3,14 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests"],
+  "exclude": [
+    "src/app",
+    "tests/helpers/domHarness.ts",
+    "tests/app.imageExport.test.ts",
+    "tests/app.labels.test.ts",
+    "tests/app.documentIO.test.ts",
+    "tests/app.inspector.test.ts",
+    "tests/app.canvas-shell.test.ts"
+  ]
 }

@@ -4,7 +4,7 @@
  * navigation, code copy, and one-click loading of valid SCs 0.10 examples onto the canvas.
  */
 
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import specSource from '../../docs/ostis-0.10-spec.md?raw';
 import type { RenderTheme } from '../rendering/alphabet.ts';
 import { ScgGlyph } from './ScgGlyph.tsx';
@@ -30,6 +30,8 @@ function renderInlines(nodes: readonly InlineNode[], theme: RenderTheme) {
         );
       case 'strong':
         return <strong key={i}>{node.value}</strong>;
+      case 'em':
+        return <em key={i}>{node.value}</em>;
       case 'link':
         return (
           <a key={i} href={node.href} target="_blank" rel="noopener noreferrer" className="spec-link">
@@ -37,7 +39,7 @@ function renderInlines(nodes: readonly InlineNode[], theme: RenderTheme) {
           </a>
         );
       case 'glyph': {
-        const def = SPEC_GLYPH_MAP[node.glyphId];
+        const def = Object.hasOwn(SPEC_GLYPH_MAP, node.glyphId) ? SPEC_GLYPH_MAP[node.glyphId] : undefined;
         if (def === undefined) return <Fragment key={i}>{node.alt}</Fragment>;
         return (
           <span key={i} className="spec-glyph-chip" title={node.alt} aria-label={node.alt}>
@@ -52,22 +54,47 @@ function renderInlines(nodes: readonly InlineNode[], theme: RenderTheme) {
 /** Built-in interactive OSTIS 0.10 specification tab with live SCg glyphs and runnable SCs examples. */
 export function SpecTab({ theme, onLoadScsExample, onToast }: SpecTabProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const parsed = useMemo(() => parseSpecMarkdown(specSource), []);
   const tocHeadings = useMemo(() => parsed.headings.filter((h) => h.level === 2), [parsed]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const scrollToHeading = (slug: string): void => {
-    const target = containerRef.current?.querySelector<HTMLElement>(`[data-spec-heading="${slug}"]`);
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const headings = containerRef.current?.querySelectorAll<HTMLElement>('[data-spec-heading]');
+    if (headings === undefined) return;
+    for (const heading of headings) {
+      if (heading.dataset['specHeading'] === slug) {
+        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
   };
 
   const handleCopy = async (code: string, index: number): Promise<void> => {
     try {
       await navigator.clipboard.writeText(code);
+      if (!mountedRef.current) return;
       setCopiedIdx(index);
       onToast('Фрагмент SCs скопирован');
-      setTimeout(() => setCopiedIdx((cur) => (cur === index ? null : cur)), 1500);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopiedIdx((cur) => (cur === index ? null : cur));
+      }, 1500);
     } catch {
+      if (!mountedRef.current) return;
       onToast('Не удалось скопировать фрагмент');
     }
   };
@@ -89,10 +116,17 @@ export function SpecTab({ theme, onLoadScsExample, onToast }: SpecTabProps) {
             </h2>
           );
         }
+        if (block.level === 3) {
+          return (
+            <h3 key={idx} data-spec-heading={block.slug} className="spec-h3">
+              {renderInlines(block.inlines, theme)}
+            </h3>
+          );
+        }
         return (
-          <h3 key={idx} data-spec-heading={block.slug} className="spec-h3">
+          <h4 key={idx} data-spec-heading={block.slug} className="spec-h4">
             {renderInlines(block.inlines, theme)}
-          </h3>
+          </h4>
         );
       }
       case 'paragraph':

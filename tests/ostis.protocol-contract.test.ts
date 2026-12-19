@@ -108,7 +108,7 @@ function autoReplyCommand(frame: CapturedWireFrame, ws: MockWebSocket): void {
     if (req.create) {
       ws.simulateJsonMessage({ id, status: 1, event: 0, payload: req.create.map((_, i) => i), errors: [] });
     } else {
-      ws.simulateJsonMessage({ id, status: 1, event: 0, payload: [], errors: [] });
+      ws.simulateJsonMessage({ id, status: 1, event: 0, payload: req.delete ?? [], errors: [] });
     }
   }
 }
@@ -178,24 +178,25 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
   await h.upstreamClient.getElementsTypes([new UpstreamScAddr(11), new UpstreamScAddr(22), new UpstreamScAddr(33)]);
   assertLastWireParity(h, 'check_elements');
 
-  // 2. create_elements (node + 4 link content types + connector with ref & addr)
+  // 2. create_elements (node + 4 link content types including integer-valued float 5.0 + connector with ref & addr)
   const ourConstruction: ScConstructionItem[] = [
     { el: 'node', type: ScType.ConstNodeClass },
     { el: 'link', type: ScType.ConstNodeLink, content: 42, contentType: 'int' },
     { el: 'link', type: ScType.ConstNodeLink, content: 3.5, contentType: 'float' },
+    { el: 'link', type: ScType.ConstNodeLink, content: 5, contentType: 'float' },
     { el: 'link', type: ScType.ConstNodeLink, content: 'Привет, ОСТИС!', contentType: 'string' },
     { el: 'link', type: ScType.ConstNodeLinkClass, content: 'AQIDBA==', contentType: 'binary' },
     {
       el: 'edge',
       type: ScType.ConstActualTempPosArc,
       src: { type: 'ref', value: 0 },
-      trg: { type: 'ref', value: 3 },
+      trg: { type: 'ref', value: 4 },
     },
     {
       el: 'edge',
       type: ScType.ConstInactualTempNegArc,
       src: { type: 'addr', value: 777 },
-      trg: { type: 'ref', value: 5 },
+      trg: { type: 'ref', value: 6 },
     },
   ];
   await h.ourClient.createElements(ourConstruction);
@@ -214,6 +215,11 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
   );
   upConstruction.generateLink(
     UpstreamScType.ConstNodeLink,
+    new UpstreamLinkContent(5, UpstreamLinkContentType.Float),
+    'l2b',
+  );
+  upConstruction.generateLink(
+    UpstreamScType.ConstNodeLink,
     new UpstreamLinkContent('Привет, ОСТИС!', UpstreamLinkContentType.String),
     'l3',
   );
@@ -226,6 +232,10 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
   upConstruction.generateConnector(UpstreamScType.ConstInactualTempNegArc, new UpstreamScAddr(777), 'e5', 'e6');
   await h.upstreamClient.generateElements(upConstruction);
   assertLastWireParity(h, 'create_elements');
+  assert.ok(
+    h.ourSocket.sentRawFrames[h.ourSocket.sentRawFrames.length - 1]!.includes('"content":5.0,"content_type":1'),
+    'create_elements must emit raw 5.0 for integer-valued float links',
+  );
 
   // 3. create_elements_by_scs (plain string and output_structure addr)
   await h.ourClient.createElementsByScs([
@@ -291,29 +301,26 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
   ]);
   assertLastWireParity(h, 'keynodes');
 
-  // 7. search_template (triples, addr, idtf, scs + params)
-  await h.ourClient.searchByTemplate(
-    {
-      kind: 'triples',
-      triples: [
-        [
-          { type: 'addr', value: 100 },
-          { type: 'type', value: ScType.Connector, alias: '_arc' },
-          { type: 'type', value: ScType.Unknown, alias: '_el' },
-        ],
-        [
-          { type: 'addr', value: 200 },
-          { type: 'type', value: ScType.ConstPermPosArc },
-          { type: 'alias', value: '_arc' },
-        ],
+  // 7. search_template (triples, addr, idtf, scs + params on addr/idtf)
+  await h.ourClient.searchByTemplate({
+    kind: 'triples',
+    triples: [
+      [
+        { type: 'addr', value: 100 },
+        { type: 'type', value: ScType.Connector, alias: '_arc' },
+        { type: 'type', value: ScType.Unknown, alias: '_el' },
       ],
-    },
-    { _param: 99 },
-  );
+      [
+        { type: 'addr', value: 200 },
+        { type: 'type', value: ScType.VarPermPosArc },
+        { type: 'alias', value: '_arc' },
+      ],
+    ],
+  });
   const upTpl = new UpstreamScTemplate();
   upTpl.triple(new UpstreamScAddr(100), [UpstreamScType.Connector, '_arc'], [UpstreamScType.Unknown, '_el']);
-  upTpl.triple(new UpstreamScAddr(200), UpstreamScType.ConstPermPosArc, '_arc');
-  await h.upstreamClient.searchByTemplate(upTpl, { _param: new UpstreamScAddr(99) });
+  upTpl.triple(new UpstreamScAddr(200), UpstreamScType.VarPermPosArc, '_arc');
+  await h.upstreamClient.searchByTemplate(upTpl);
   assertLastWireParity(h, 'search_template:triples');
 
   await h.ourClient.searchByTemplate({ kind: 'addr', addr: 333 }, { _x: 'node_a' });
@@ -361,12 +368,9 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
   });
   assertLastWireParity(h, 'generate_template:idtf');
 
-  // 9. events (ALL 10 SC_EVENT_TYPE values create + delete including eventId === 0)
+  // 9. events (ALL 10 SC_EVENT_TYPE values create + delete including eventId === 0; per-item C6 safe creation!)
   const allEventTypes = Object.values(SC_EVENT_TYPE);
   assert.equal(allEventTypes.length, 10);
-  const eventIds = await h.ourClient.createEvents(allEventTypes.map((type, idx) => ({ type, addr: 500 + idx })));
-  assert.equal(eventIds[0], 0); // eventId === 0 is valid!
-
   const upstreamEventTypes = [
     UpstreamEventType.AfterGenerateConnector,
     UpstreamEventType.AfterGenerateOutgoingArc,
@@ -379,13 +383,19 @@ test('Wire contract: 100% payload parity with ts-sc-client@0.5.0 across all 9 wo
     UpstreamEventType.BeforeEraseElement,
     UpstreamEventType.BeforeChangeLinkContent,
   ];
-  const upstreamSubs = await h.upstreamClient.createElementaryEventSubscriptions(
-    upstreamEventTypes.map((t, idx) => new UpstreamEventParams(new UpstreamScAddr(500 + idx), t, () => {})),
-  );
-  assertLastWireParity(h, 'events:create:all10');
-  // Demonstrate upstream ts-sc-client bug fixed by our client:
-  assert.equal(upstreamSubs[0]!.id, 0);
-  assert.equal(upstreamSubs[0]!.IsValid(), false);
+  for (let idx = 0; idx < allEventTypes.length; idx++) {
+    const ids = await h.ourClient.createEvents([{ type: allEventTypes[idx]!, addr: 500 + idx }]);
+    assert.equal(ids[0], 0); // eventId === 0 is valid!
+    const upSubs = await h.upstreamClient.createElementaryEventSubscriptions([
+      new UpstreamEventParams(new UpstreamScAddr(500 + idx), upstreamEventTypes[idx]!, () => {}),
+    ]);
+    assertLastWireParity(h, `events:create:${allEventTypes[idx]}`);
+    if (idx === 0) {
+      // Demonstrate upstream ts-sc-client bug fixed by our client:
+      assert.equal(upSubs[0]!.id, 0);
+      assert.equal(upSubs[0]!.IsValid(), false);
+    }
+  }
 
   await h.ourClient.destroyEvents([0, 1, 2]);
   await h.upstreamClient.destroyElementaryEventSubscriptions([0, 1, 2]);
@@ -855,7 +865,7 @@ test('Real templates contract: infosec_templates.scs patterns & variable-safe Un
     triples: [
       [
         { type: 'addr', value: 700 }, // structure addr
-        { type: 'type', value: ScType.ConstPermPosArc, alias: '_membership' },
+        { type: 'type', value: ScType.VarPermPosArc, alias: '_membership' },
         { type: 'type', value: ScType.Unknown, alias: '_member' },
       ],
       [
@@ -868,7 +878,7 @@ test('Real templates contract: infosec_templates.scs patterns & variable-safe Un
   const upStruct = new UpstreamScTemplate();
   upStruct.triple(
     new UpstreamScAddr(700),
-    [UpstreamScType.ConstPermPosArc, '_membership'],
+    [UpstreamScType.VarPermPosArc, '_membership'],
     [UpstreamScType.Unknown, '_member'],
   );
   upStruct.triple([UpstreamScType.Unknown, '_src'], '_member', [UpstreamScType.Unknown, '_trg']);

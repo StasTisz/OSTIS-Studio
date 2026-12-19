@@ -329,17 +329,22 @@ test('humanized SCs export merges duplicate legacy GWF constant nodes and handle
     'duplicate GWF role nodes merge into one canonical sc-element',
   );
 
-  // Visual clones sharing systemIdtf within the same contour must merge without duplicate membership lists.
+  // Visual clones sharing systemIdtf within the same contour must merge without duplicate membership lists,
+  // while distinct contours keep their own local nodes instead of merging across contour boundaries (C1).
   assert.match(
     gwfOut.text,
-    /\.\.node_13 ->\n\s+Corporate_Web_Portal;\n\s+PostgreSQL_15;;/,
-    'Corporate_Web_Portal appears once in ..node_13 membership list',
+    /\.\.node_\d+\n\s+<- sc_node_class;\n\s+=> nrel_main_idtf: \[Программный актив\] \(\* <- lang_ru;; \*\);\n\s+->\n\s+Corporate_Web_Portal;\n\s+PostgreSQL_15;;/,
+    'Corporate_Web_Portal appears once in Программный актив membership list inside ..contour_2',
   );
-  assert.match(gwfOut.text, /\.\.node_11 -> WannaCry_Ransomware;;/, 'WannaCry_Ransomware appears once');
   assert.match(
     gwfOut.text,
-    /\.\.node_12 ->\n\s+Main_DB_Server_01;\n\s+Cisco_Router_Core;;/,
-    'Main_DB_Server_01 appears once in ..node_12 membership list',
+    /\[Программа-вымогатель\] \(\* <- lang_ru;; \*\);\n\s+-> WannaCry_Ransomware;;/,
+    'WannaCry_Ransomware appears once',
+  );
+  assert.match(
+    gwfOut.text,
+    /\[Аппаратный актив\] \(\* <- lang_ru;; \*\);\n\s+->\n\s+Cisco_Router_Core;\n\s+Main_DB_Server_01;;/,
+    'Main_DB_Server_01 appears once in Аппаратный актив membership list inside ..contour_2',
   );
   assert.equal(
     (gwfOut.text.match(/^\s+WannaCry_Ransomware$/gm) ?? []).length,
@@ -348,10 +353,10 @@ test('humanized SCs export merges duplicate legacy GWF constant nodes and handle
   );
 
   // Content-mirrored GWF links inline cleanly without redundant standalone declarations or nrel_main_idtf.
-  assert.match(gwfOut.text, /=> \.\.node_29: \[CVE-2021-44228\]/);
-  assert.match(gwfOut.text, /=> \.\.node_30: \[10\]/);
-  assert.match(gwfOut.text, /=> \.\.node_31: \[192\.168\.10\.50\]/);
-  assert.match(gwfOut.text, /=> \.\.node_31: \[10\.0\.0\.1\]/);
+  assert.match(gwfOut.text, /=> \.\.node_\d+: \[CVE-2021-44228\]/);
+  assert.match(gwfOut.text, /=> \.\.node_\d+: \[10\]/);
+  assert.match(gwfOut.text, /=> \.\.node_\d+: \[192\.168\.10\.50\]/);
+  assert.match(gwfOut.text, /=> \.\.node_\d+: \[10\.0\.0\.1\]/);
   assert.doesNotMatch(gwfOut.text, /=> nrel_main_idtf: \[CVE-2021-44228\]/);
   assert.doesNotMatch(gwfOut.text, /\b10 = \[10\];;/);
   assert.doesNotMatch(gwfOut.text, /192\.168\.10\.50 = \[192\.168\.10\.50\];;/);
@@ -359,9 +364,9 @@ test('humanized SCs export merges duplicate legacy GWF constant nodes and handle
 
   // Inside contours, facts/skeleton appear before bare declarations separated by a blank line.
   const c1 = gwfOut.text.slice(gwfOut.text.indexOf('..contour_1 = [*'), gwfOut.text.indexOf('..contour_2 =>'));
-  assert.ok(c1.indexOf('..node_2\n    -> ..node_5:') < c1.indexOf('..node_5\n    <- sc_node_role_relation;'));
+  assert.ok(c1.indexOf('..node_2\n    -> ..node_19:') < c1.indexOf('..node_5\n    <- sc_node_role_relation;'));
   const c2 = gwfOut.text.slice(gwfOut.text.indexOf('..contour_2 = [*'));
-  assert.ok(c2.indexOf('Cisco_Router_Core => ..node_31: [10.0.0.1];;') < c2.indexOf("=> nrel_main_idtf: [атакующий']"));
+  assert.ok(c2.indexOf('Cisco_Router_Core => ..node_') < c2.indexOf("=> nrel_main_idtf: [атакующий']"));
 
   const gwfRoundtrip = readScs(gwfOut.text);
   assert.deepEqual(gwfRoundtrip.warnings, []);

@@ -326,3 +326,58 @@ test('a pair identifier is emitted as its main idtf, not as a system name', () =
     ),
   );
 });
+
+test('writeScs gracefully handles malformed documents with warnings while emitting valid SCs', () => {
+  const doc = createDocument();
+  const validNode = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'orphan_child',
+    parentId: 'missing_contour_404',
+  });
+  createPair(doc, {
+    scType: ScType.ConstPermPosArc.value,
+    beginId: validNode.id,
+    endId: 'missing_target_404',
+  });
+  // Node with invalid systemIdtf (Cyrillic/spaces) must fall back to local ID + nrel_main_idtf
+  createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'Недопустимый ID с пробелами',
+  });
+  // URL link lacking a scheme must warn and fall back to `[...]` content literal
+  createNode(doc, {
+    scType: ScType.ConstNodeLink.value,
+    content: { kind: 'url', mimeType: 'text/uri-list', fileName: '', visible: true, data: 'not-a-valid-url' },
+  });
+
+  const result = writeScs(doc);
+  assertValidScs(result.text);
+  assert.ok(result.warnings.some((w) => /missing parent contour "missing_contour_404"/.test(w)));
+  assert.ok(result.warnings.some((w) => /missing/i.test(w) && /missing_target_404|endpoint/i.test(w)));
+  assert.ok(result.text.includes('orphan_child <- sc_node;;'));
+  assert.ok(result.text.includes('[Недопустимый ID с пробелами]'));
+  assert.ok(result.text.includes('[not-a-valid-url]'));
+  assert.equal(result.text.includes('"not-a-valid-url"'), false);
+});
+
+test('writeScs honors emitMainIdtf: false together with includeLayout: true and stays valid SCs', () => {
+  const doc = createDocument();
+  const a = createNode(doc, {
+    scType: ScType.ConstNodeClass.value,
+    systemIdtf: 'concept_a',
+    mainIdtfs: { lang_ru: 'Концепт А' },
+    pos: { x: 111, y: 222 },
+  });
+  const b = createNode(doc, {
+    scType: ScType.ConstNode.value,
+    systemIdtf: 'node_b',
+    pos: { x: 333, y: 444 },
+  });
+  createPair(doc, { scType: ScType.ConstPermPosArc.value, beginId: a.id, endId: b.id });
+
+  const out = writeScs(doc, { emitMainIdtf: false, includeLayout: true });
+  assert.deepEqual(out.warnings, []);
+  assertValidScs(out.text);
+  assert.equal(out.text.includes('nrel_main_idtf'), false);
+  assert.ok(out.text.includes('@ostis-studio-layout:v1'));
+});

@@ -14,6 +14,7 @@ import type {
   MutableScopePlan,
   ResolvedPair,
   ResolvedScsDocument,
+  ScopeContourStageItem,
   ScopePlan,
   ScsResolveOptions,
 } from './resolveTypes.ts';
@@ -38,7 +39,7 @@ export function resolveDocumentForScs(doc: ScgDocument, options: ScsResolveOptio
   const drawnMainIdtfs = options.mapStandardKeynodes
     ? collectDrawnMainIdtfs(doc, mappedKeynodes)
     : new Map<string, Record<string, string>>();
-  const canonicalNodeMap = buildCanonicalNodeMap(doc, mappedKeynodes, drawnMainIdtfs);
+  const canonicalNodeMap = buildCanonicalNodeMap(doc, mappedKeynodes, drawnMainIdtfs, warnings);
   const { contourIds, scopeOfElement, scopePlans } = resolveScopes(doc, warnings);
   const { nodes, contours } = resolveNodesAndContours(
     doc,
@@ -70,6 +71,7 @@ export function resolveDocumentForScs(doc: ScgDocument, options: ScsResolveOptio
     finalScopes.set(id, {
       nodeIds: [...plan.nodeIds],
       contourIds: [...plan.contourIds],
+      contourStage: [...plan.contourStage],
       pairsBeforeContours: [...plan.pairsBeforeContours],
       pairsAfterContours: [...plan.pairsAfterContours],
     });
@@ -94,146 +96,114 @@ function ancestorChain(
   return reversed.reverse();
 }
 
-function isDescendantScope(
-  candidateScope: string,
-  ancestorScope: string,
-  contourIds: ReadonlySet<string>,
-  scopeOfElement: ReadonlyMap<string, string>,
-): boolean {
-  if (candidateScope === ancestorScope) return false;
-  let current = candidateScope;
-  while (contourIds.has(current)) {
-    current = scopeOfElement.get(current) ?? NO_PARENT;
-    if (current === ancestorScope) return true;
-    if (current === NO_PARENT) return false;
-  }
-  return false;
-}
-
-function computeTransitivePairClosure(
-  topoOrder: readonly string[],
+function buildScopeItemGraph(
   pairRecords: ReadonlyMap<string, MutablePair>,
   depsOf: ReadonlyMap<string, ReadonlySet<string>>,
-): { transitiveDeps: Map<string, Set<string>>; transitiveDependents: Map<string, Set<string>> } {
-  const dependentsOf = new Map<string, string[]>();
-  for (const id of topoOrder) {
-    for (const dep of depsOf.get(id) ?? []) {
-      if (!pairRecords.has(dep)) continue;
-      let list = dependentsOf.get(dep);
-      if (list === undefined) {
-        list = [];
-        dependentsOf.set(dep, list);
+  chainOf: (scopeId: string) => readonly string[],
+): {
+  depsByScope: Map<string, Map<string, Set<string>>>;
+  causesByScope: Map<string, Map<string, string[]>>;
+} {
+  const depsByScope = new Map<string, Map<string, Set<string>>>();
+  const causesByScope = new Map<string, Map<string, string[]>>();
+
+  for (const record of pairRecords.values()) {
+    for (const depId of depsOf.get(record.element.id) ?? []) {
+      const depRecord = pairRecords.get(depId);
+      if (depRecord === undefined) continue;
+      const uChain = chainOf(record.scopeId);
+      const dChain = chainOf(depRecord.scopeId);
+      let div = 0;
+      while (div < uChain.length && div < dChain.length && uChain[div] === dChain[div]) div++;
+      const lca = uChain[div - 1];
+      if (lca === undefined) continue;
+      const userItem = uChain[div] !== undefined ? `c:${uChain[div]}` : `p:${record.element.id}`;
+      const depItem = dChain[div] !== undefined ? `c:${dChain[div]}` : `p:${depRecord.element.id}`;
+      if (userItem === depItem) continue;
+
+      let depsMap = depsByScope.get(lca);
+      if (depsMap === undefined) {
+        depsMap = new Map();
+        depsByScope.set(lca, depsMap);
       }
-      list.push(id);
+      let set = depsMap.get(userItem);
+      if (set === undefined) {
+        set = new Set();
+        depsMap.set(userItem, set);
+      }
+      set.add(depItem);
+
+      let causesMap = causesByScope.get(lca);
+      if (causesMap === undefined) {
+        causesMap = new Map();
+        causesByScope.set(lca, causesMap);
+      }
+      const edgeKey = `${userItem}\0${depItem}`;
+      let causeList = causesMap.get(edgeKey);
+      if (causeList === undefined) {
+        causeList = [];
+        causesMap.set(edgeKey, causeList);
+      }
+      causeList.push(record.element.id);
     }
   }
 
-  const transitiveDependents = new Map<string, Set<string>>();
-  for (let i = topoOrder.length - 1; i >= 0; i--) {
-    const id = topoOrder[i];
-    if (id === undefined) continue;
-    const set = new Set<string>();
-    for (const dependent of dependentsOf.get(id) ?? []) {
-      set.add(dependent);
-      for (const deep of transitiveDependents.get(dependent) ?? []) set.add(deep);
-    }
-    transitiveDependents.set(id, set);
-  }
-
-  const transitiveDeps = new Map<string, Set<string>>();
-  for (const id of topoOrder) {
-    const set = new Set<string>();
-    for (const dep of depsOf.get(id) ?? []) {
-      if (!pairRecords.has(dep)) continue;
-      set.add(dep);
-      for (const deep of transitiveDeps.get(dep) ?? []) set.add(deep);
-    }
-    transitiveDeps.set(id, set);
-  }
-
-  return { transitiveDeps, transitiveDependents };
+  return { depsByScope, causesByScope };
 }
 
-/** Splits pairs in each scope into `pairsBeforeContours` vs `pairsAfterContours` based on cross-scope deps. */
-function partitionBeforeAfterContours(
-  topoOrder: readonly string[],
-  pairRecords: ReadonlyMap<string, MutablePair>,
-  depsOf: ReadonlyMap<string, ReadonlySet<string>>,
-  contourIds: ReadonlySet<string>,
-  scopeOfElement: ReadonlyMap<string, string>,
-  scopePlans: Map<string, MutableScopePlan>,
-  warnings: string[],
-): void {
-  const { transitiveDeps, transitiveDependents } = computeTransitivePairClosure(topoOrder, pairRecords, depsOf);
-
-  const beforeContours = new Set<string>();
-  const cannotBeforeContours = new Set<string>();
-  for (const id of topoOrder) {
-    const record = pairRecords.get(id);
-    if (record === undefined) continue;
-    for (const dep of transitiveDeps.get(id) ?? []) {
-      const depRecord = pairRecords.get(dep);
-      if (depRecord !== undefined && isDescendantScope(depRecord.scopeId, record.scopeId, contourIds, scopeOfElement)) {
-        cannotBeforeContours.add(id);
-        break;
+function dropPairAndDependents(pairRecords: Map<string, MutablePair>, victimId: string, warnings: string[]): void {
+  const dropped = new Set<string>([victimId]);
+  pairRecords.delete(victimId);
+  warnings.push(`Pair "${victimId}": cyclic cross-contour alias dependency, skipped`);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [id, rec] of pairRecords) {
+      if (dropped.has(rec.beginTargetId) || dropped.has(rec.endTargetId)) {
+        pairRecords.delete(id);
+        dropped.add(id);
+        warnings.push(`Pair "${id}": references skipped pair, skipped`);
+        changed = true;
       }
     }
   }
-
-  for (const id of topoOrder) {
-    const record = pairRecords.get(id);
-    if (record === undefined) continue;
-    let neededInDescendant = false;
-    for (const dependent of transitiveDependents.get(id) ?? []) {
-      const depRecord = pairRecords.get(dependent);
-      if (depRecord !== undefined && isDescendantScope(depRecord.scopeId, record.scopeId, contourIds, scopeOfElement)) {
-        neededInDescendant = true;
-        break;
-      }
-    }
-    if (!neededInDescendant) continue;
-    if (cannotBeforeContours.has(id)) {
-      warnings.push(
-        `Pair "${id}": depends on a child contour pair while referenced by another child contour; cannot place before contours`,
-      );
-      continue;
-    }
-    beforeContours.add(id);
-  }
-
-  const propagateBefore = (id: string): void => {
-    const record = pairRecords.get(id);
-    if (record === undefined) return;
-    for (const dep of depsOf.get(id) ?? []) {
-      const depRecord = pairRecords.get(dep);
-      if (depRecord === undefined || depRecord.scopeId !== record.scopeId || beforeContours.has(dep)) continue;
-      if (cannotBeforeContours.has(dep)) continue;
-      beforeContours.add(dep);
-      propagateBefore(dep);
-    }
-  };
-  for (const id of [...beforeContours]) propagateBefore(id);
-
-  for (const id of topoOrder) {
-    const record = pairRecords.get(id);
-    if (record === undefined) continue;
-    const plan = scopePlans.get(record.scopeId);
-    if (plan === undefined) continue;
-    if (beforeContours.has(id)) plan.pairsBeforeContours.push(id);
-    else plan.pairsAfterContours.push(id);
-  }
 }
 
-/** Topologically orders sibling contours via LCA whenever one contour references a pair declared in another. */
-function orderSiblingContoursByLca(
-  pairRecords: ReadonlyMap<string, MutablePair>,
-  depsOf: ReadonlyMap<string, ReadonlySet<string>>,
+function collectReachable(seeds: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  for (const seed of seeds) {
+    for (const next of adj.get(seed) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const next of adj.get(cur) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  return visited;
+}
+
+/**
+ * Unified topological ordering of pairs and child contours per scope via LCA:
+ * interleaves dependent `@pair_N` aliases between contours when acyclic (C5), and breaks
+ * true cross-contour alias cycles by dropping the minimal cycle-closing pair with a warning.
+ */
+function orderPairsAndContours(
+  pairRecords: Map<string, MutablePair>,
   contourIds: ReadonlySet<string>,
   scopeOfElement: ReadonlyMap<string, string>,
   scopePlans: Map<string, MutableScopePlan>,
   warnings: string[],
 ): void {
-  const contourDepsByLca = new Map<string, Map<string, Set<string>>>();
   const chainCache = new Map<string, string[]>();
   const chainOf = (scopeId: string): string[] => {
     let chain = chainCache.get(scopeId);
@@ -244,66 +214,114 @@ function orderSiblingContoursByLca(
     return chain;
   };
 
-  for (const record of pairRecords.values()) {
-    for (const dep of depsOf.get(record.element.id) ?? []) {
-      const depRecord = pairRecords.get(dep);
-      if (depRecord === undefined) continue;
-      const userScope = record.scopeId;
-      const declaredScope = depRecord.scopeId;
-      if (
-        userScope === declaredScope ||
-        isDescendantScope(declaredScope, userScope, contourIds, scopeOfElement) ||
-        isDescendantScope(userScope, declaredScope, contourIds, scopeOfElement)
-      ) {
+  for (;;) {
+    const depsOf = buildPairDeps(pairRecords);
+    const { ordered: topoOrder } = topoSort([...pairRecords.keys()], (id) => depsOf.get(id) ?? []);
+    const { depsByScope, causesByScope } = buildScopeItemGraph(pairRecords, depsOf, chainOf);
+
+    const pairsByScope = new Map<string, string[]>();
+    for (const pid of topoOrder) {
+      const rec = pairRecords.get(pid);
+      if (rec === undefined) continue;
+      let list = pairsByScope.get(rec.scopeId);
+      if (list === undefined) {
+        list = [];
+        pairsByScope.set(rec.scopeId, list);
+      }
+      list.push(pid);
+    }
+
+    const orderedByScope = new Map<string, string[]>();
+    let brokeCycle = false;
+
+    for (const [scopeId, plan] of scopePlans) {
+      const scopePairs = pairsByScope.get(scopeId) ?? [];
+      const items = [...plan.contourIds.map((id) => `c:${id}`), ...scopePairs.map((id) => `p:${id}`)];
+      const localDeps = depsByScope.get(scopeId);
+      const { ordered, cyclic } = topoSort(items, (item) => localDeps?.get(item) ?? []);
+      if (cyclic.length === 0) {
+        orderedByScope.set(scopeId, ordered);
         continue;
       }
-      const userChain = chainOf(userScope);
-      const declChain = chainOf(declaredScope);
-      let div = 0;
-      while (div < userChain.length && div < declChain.length && userChain[div] === declChain[div]) div++;
-      const lca = userChain[div - 1];
-      const userBranch = userChain[div];
-      const declBranch = declChain[div];
-      if (lca === undefined || userBranch === undefined || declBranch === undefined) continue;
 
-      let byContour = contourDepsByLca.get(lca);
-      if (byContour === undefined) {
-        byContour = new Map();
-        contourDepsByLca.set(lca, byContour);
+      const cyclicSet = new Set(cyclic);
+      const causesMap = causesByScope.get(scopeId);
+      let victimId: string | undefined;
+      if (localDeps !== undefined && causesMap !== undefined) {
+        for (const u of cyclic) {
+          for (const d of localDeps.get(u) ?? []) {
+            if (!cyclicSet.has(d)) continue;
+            if (!u.startsWith('c:') && !d.startsWith('c:')) continue;
+            const list = causesMap.get(`${u}\0${d}`);
+            if (list !== undefined && list.length > 0) {
+              victimId = list[list.length - 1];
+            }
+          }
+        }
       }
-      let deps = byContour.get(userBranch);
-      if (deps === undefined) {
-        deps = new Set();
-        byContour.set(userBranch, deps);
+      if (victimId === undefined) {
+        // Fallback: shouldn't happen since pair graph is acyclic, but guarantee termination.
+        const firstCyclicPair = cyclic.find((it) => it.startsWith('p:'))?.slice(2);
+        if (firstCyclicPair === undefined) break;
+        victimId = firstCyclicPair;
       }
-      deps.add(declBranch);
+      dropPairAndDependents(pairRecords, victimId, warnings);
+      brokeCycle = true;
+      break;
     }
-  }
 
-  for (const [scopeId, plan] of scopePlans) {
-    if (plan.contourIds.length < 2) continue;
-    const byContour = contourDepsByLca.get(scopeId);
-    if (byContour === undefined) continue;
-    const { ordered, cyclic } = topoSort(plan.contourIds, (id) => byContour.get(id) ?? []);
-    if (cyclic.length === 0) {
-      plan.contourIds = ordered;
-    } else {
-      for (const contour of cyclic) {
-        warnings.push(`Contour "${contour}": circular contour ordering in scope "${scopeId}", keeping document order`);
+    if (brokeCycle) continue;
+
+    for (const [scopeId, plan] of scopePlans) {
+      const scopePairs = pairsByScope.get(scopeId) ?? [];
+      const ordered = orderedByScope.get(scopeId) ?? [];
+      const localDeps = depsByScope.get(scopeId) ?? new Map<string, Set<string>>();
+      const localRevDeps = new Map<string, Set<string>>();
+      for (const [u, deps] of localDeps) {
+        for (const d of deps) {
+          let rev = localRevDeps.get(d);
+          if (rev === undefined) {
+            rev = new Set();
+            localRevDeps.set(d, rev);
+          }
+          rev.add(u);
+        }
       }
-    }
-  }
-}
 
-function orderPairsAndContours(
-  pairRecords: Map<string, MutablePair>,
-  contourIds: ReadonlySet<string>,
-  scopeOfElement: ReadonlyMap<string, string>,
-  scopePlans: Map<string, MutableScopePlan>,
-  warnings: string[],
-): void {
-  const depsOf = buildPairDeps(pairRecords);
-  const { ordered: topoOrder } = topoSort([...pairRecords.keys()], (id) => depsOf.get(id) ?? []);
-  partitionBeforeAfterContours(topoOrder, pairRecords, depsOf, contourIds, scopeOfElement, scopePlans, warnings);
-  orderSiblingContoursByLca(pairRecords, depsOf, contourIds, scopeOfElement, scopePlans, warnings);
+      const contourItemSeeds = plan.contourIds.map((id) => `c:${id}`);
+      const neededByContour = collectReachable(contourItemSeeds, localDeps);
+      const dependsOnContour = collectReachable(contourItemSeeds, localRevDeps);
+
+      plan.pairsBeforeContours = [];
+      plan.pairsAfterContours = [];
+      const betweenPairItems = new Set<string>();
+      for (const pid of scopePairs) {
+        const key = `p:${pid}`;
+        const needed = neededByContour.has(key);
+        const depOnC = dependsOnContour.has(key);
+        if (needed && !depOnC) {
+          plan.pairsBeforeContours.push(pid);
+        } else if (needed && depOnC) {
+          betweenPairItems.add(key);
+        } else {
+          plan.pairsAfterContours.push(pid);
+        }
+      }
+
+      const stage: ScopeContourStageItem[] = [];
+      const nextContours: string[] = [];
+      for (const item of ordered) {
+        if (item.startsWith('c:')) {
+          const cid = item.slice(2);
+          stage.push({ kind: 'contour', id: cid });
+          nextContours.push(cid);
+        } else if (betweenPairItems.has(item)) {
+          stage.push({ kind: 'pair', id: item.slice(2) });
+        }
+      }
+      plan.contourIds = nextContours;
+      plan.contourStage = stage;
+    }
+    break;
+  }
 }

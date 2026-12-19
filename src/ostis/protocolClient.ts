@@ -5,10 +5,9 @@
  */
 
 import type { ScAddr } from '../core/ostisBoundary.ts';
-import { isValidScTypeBits, ScType } from '../core/scType.ts';
+import { ScType } from '../core/scType.ts';
 import {
   isValidScEventId,
-  SC_EVENT_TYPE,
   ScServerError,
   type ScBatchItemOutcome,
   type ScConstructionItem,
@@ -22,38 +21,28 @@ import {
   type ScTemplateInput,
   type ScTemplateMatch,
   type ScTemplateParams,
-  type ScWireAction,
   type ScWireEventListener,
 } from './types.ts';
 import {
   assertRpcSuccess,
   encodeTemplatePayload,
   parseAddrRow,
-  parseAliasesMap,
   parseLinkContentResult,
   realignShiftedBatchPayload,
   serializeCreateElementsPayload,
   serializeSetLinkContentsPayload,
-  unwrapScTypeBits,
 } from './wireCodec.ts';
-
-const VALID_EVENT_TYPES = new Set<string>(Object.values(SC_EVENT_TYPE));
-
-function assertNonNegativeAddr(addr: number, context: string, action: ScWireAction): void {
-  if (!Number.isInteger(addr) || addr < 0) {
-    throw new ScServerError('VALIDATION_ERROR', `${context} must be a non-negative integer, got ${String(addr)}`, {
-      action,
-    });
-  }
-}
-
-function assertPositiveAddr(addr: number, context: string, action: ScWireAction): void {
-  if (!Number.isInteger(addr) || addr <= 0) {
-    throw new ScServerError('VALIDATION_ERROR', `${context} must be a positive integer, got ${String(addr)}`, {
-      action,
-    });
-  }
-}
+import {
+  assertScAddr,
+  assertSearchNumericValue,
+  isInvalidScAddrCheckError,
+  isUnattributedBatchFailure,
+  parseGenerateTemplatePayload,
+  parseSearchTemplatePayload,
+  parseStringMatrixPayload,
+  validateEventCreateSpecs,
+  validateKeynodeRequests,
+} from './wireValidation.ts';
 
 /**
  * Pure ES2023 JSON-RPC client implementing the 9 working `sc-server@0.10.2+` commands
@@ -75,13 +64,24 @@ export class ScProtocolClient {
 
   /* ----------------------------------------------------- 1. check_elements */
 
-  /** Queries canonical 16-bit `ScType` values for `addrs` (short-circuits empty arrays). */
+  /** Queries canonical 16-bit `ScType` values for `addrs` (bisects on `InvalidParams` for deleted addrs). */
   async checkElements(addrs: readonly ScAddr[], options?: ScRpcCallOptions): Promise<ScType[]> {
     if (addrs.length === 0) return [];
     for (let i = 0; i < addrs.length; i++) {
-      assertNonNegativeAddr(addrs[i]!, `check_elements[${i}]`, 'check_elements');
+      assertScAddr(addrs[i]!, `check_elements[${i}]`, 'check_elements', true);
     }
+    return this.checkElementsRange(addrs, options);
+  }
+
+  private async checkElementsRange(addrs: readonly ScAddr[], options?: ScRpcCallOptions): Promise<ScType[]> {
     const response = await this.transport.sendRequest<unknown>('check_elements', [...addrs], options);
+    if (isInvalidScAddrCheckError(response.errors)) {
+      if (addrs.length === 1) return [ScType.Unknown];
+      const mid = addrs.length >> 1;
+      const left = await this.checkElementsRange(addrs.slice(0, mid), options);
+      const right = await this.checkElementsRange(addrs.slice(mid), options);
+      return [...left, ...right];
+    }
     assertRpcSuccess('check_elements', response);
     const bitsList = parseAddrRow(response.payload, 'check_elements');
     if (bitsList.length !== addrs.length) {
@@ -126,7 +126,7 @@ export class ScProtocolClient {
         return { scs: item, output_structure: 0 };
       }
       const outputStructure = item.outputStructure ?? 0;
-      assertNonNegativeAddr(outputStructure, `create_elements_by_scs[${i}].outputStructure`, 'create_elements_by_scs');
+      assertScAddr(outputStructure, `create_elements_by_scs[${i}].outputStructure`, 'create_elements_by_scs', true);
       return { scs: item.scs, output_structure: outputStructure };
     });
     const response = await this.transport.sendRequest<unknown>('create_elements_by_scs', payload, options);
@@ -147,7 +147,7 @@ export class ScProtocolClient {
   async deleteElements(addrs: readonly ScAddr[], options?: ScRpcCallOptions): Promise<boolean> {
     if (addrs.length === 0) return true;
     for (let i = 0; i < addrs.length; i++) {
-      assertNonNegativeAddr(addrs[i]!, `delete_elements[${i}]`, 'delete_elements');
+      assertScAddr(addrs[i]!, `delete_elements[${i}]`, 'delete_elements', true);
     }
     const response = await this.transport.sendRequest<unknown>('delete_elements', [...addrs], options);
     assertRpcSuccess('delete_elements', response);
@@ -187,6 +187,12 @@ export class ScProtocolClient {
       ...options,
       rawPayloadJson,
     });
+    if (isUnattributedBatchFailure(items.length, response)) {
+      const mid = items.length >> 1;
+      const left = await this.setLinkContentsSettled(items.slice(0, mid), options);
+      const right = await this.setLinkContentsSettled(items.slice(mid), options);
+      return [...left, ...right];
+    }
     const compact = Array.isArray(response.payload) ? response.payload : [];
     return realignShiftedBatchPayload(items.length, compact, response.errors, response.status, (v) => Boolean(v));
   }
@@ -195,7 +201,7 @@ export class ScProtocolClient {
   async getLinkContents(addrs: readonly ScAddr[], options?: ScRpcCallOptions): Promise<ScLinkContentValue[]> {
     if (addrs.length === 0) return [];
     const payload = addrs.map((addr, i) => {
-      assertPositiveAddr(addr, `content[get][${i}].addr`, 'content');
+      assertScAddr(addr, `content[get][${i}].addr`, 'content', false);
       return { command: 'get' as const, addr };
     });
     const response = await this.transport.sendRequest<unknown>('content', payload, options);
@@ -210,7 +216,7 @@ export class ScProtocolClient {
 
   /**
    * Reads link contents in a batch while compensating for `sc-server` omitting failed items
-   * from `responsePayload` (realigning outcomes to the original request indices via `errors[].ref`).
+   * from `responsePayload` and bisecting unattributed non-link/deleted failures.
    */
   async getLinkContentsSettled(
     addrs: readonly ScAddr[],
@@ -218,10 +224,16 @@ export class ScProtocolClient {
   ): Promise<ScBatchItemOutcome<ScLinkContentValue>[]> {
     if (addrs.length === 0) return [];
     const payload = addrs.map((addr, i) => {
-      assertPositiveAddr(addr, `content[get][${i}].addr`, 'content');
+      assertScAddr(addr, `content[get][${i}].addr`, 'content', false);
       return { command: 'get' as const, addr };
     });
     const response = await this.transport.sendRequest<unknown>('content', payload, options);
+    if (isUnattributedBatchFailure(addrs.length, response)) {
+      const mid = addrs.length >> 1;
+      const left = await this.getLinkContentsSettled(addrs.slice(0, mid), options);
+      const right = await this.getLinkContentsSettled(addrs.slice(mid), options);
+      return [...left, ...right];
+    }
     const compact = Array.isArray(response.payload) ? response.payload : [];
     return realignShiftedBatchPayload(addrs.length, compact, response.errors, response.status, parseLinkContentResult);
   }
@@ -230,10 +242,8 @@ export class ScProtocolClient {
   async searchLinksByContents(contents: readonly (string | number)[], options?: ScRpcCallOptions): Promise<ScAddr[][]> {
     if (contents.length === 0) return [];
     const payload = contents.map((data, i) => {
-      if (typeof data === 'number' && !Number.isFinite(data)) {
-        throw new ScServerError('VALIDATION_ERROR', `content[find][${i}] numeric query must be finite`, {
-          action: 'content',
-        });
+      if (typeof data === 'number') {
+        assertSearchNumericValue(data, `content[find][${i}]`);
       }
       return { command: 'find' as const, data };
     });
@@ -247,10 +257,17 @@ export class ScProtocolClient {
     return response.payload.map((row) => parseAddrRow(row, 'content'));
   }
 
-  /** Finds link `ScAddr` lists matching each substring (requires `search_by_substring = true`). */
+  /** Finds link `ScAddr` lists matching each non-empty substring (requires `search_by_substring = true`). */
   async searchLinksByContentSubstrings(substrings: readonly string[], options?: ScRpcCallOptions): Promise<ScAddr[][]> {
     if (substrings.length === 0) return [];
-    const payload = substrings.map((data) => ({ command: 'find_links_by_substr' as const, data }));
+    const payload = substrings.map((data, i) => {
+      if (data.length === 0) {
+        throw new ScServerError('VALIDATION_ERROR', `content[find_links_by_substr][${i}] substring must be non-empty`, {
+          action: 'content',
+        });
+      }
+      return { command: 'find_links_by_substr' as const, data };
+    });
     const response = await this.transport.sendRequest<unknown>('content', payload, options);
     assertRpcSuccess('content', response);
     if (!Array.isArray(response.payload) || response.payload.length !== substrings.length) {
@@ -261,28 +278,25 @@ export class ScProtocolClient {
     return response.payload.map((row) => parseAddrRow(row, 'content'));
   }
 
-  /** Finds matching link string contents by substring (requires `search_by_substring = true`). */
+  /** Finds matching link string contents by non-empty substring (requires `search_by_substring = true`). */
   async searchLinkContentsByContentSubstrings(
     substrings: readonly string[],
     options?: ScRpcCallOptions,
   ): Promise<string[][]> {
     if (substrings.length === 0) return [];
-    const payload = substrings.map((data) => ({ command: 'find_strings_by_substr' as const, data }));
+    const payload = substrings.map((data, i) => {
+      if (data.length === 0) {
+        throw new ScServerError(
+          'VALIDATION_ERROR',
+          `content[find_strings_by_substr][${i}] substring must be non-empty`,
+          { action: 'content' },
+        );
+      }
+      return { command: 'find_strings_by_substr' as const, data };
+    });
     const response = await this.transport.sendRequest<unknown>('content', payload, options);
     assertRpcSuccess('content', response);
-    if (!Array.isArray(response.payload) || response.payload.length !== substrings.length) {
-      throw new ScServerError('PROTOCOL_ERROR', 'content[find_strings_by_substr] returned unexpected payload length', {
-        action: 'content',
-      });
-    }
-    return response.payload.map((row) => {
-      if (!Array.isArray(row) || row.some((v) => typeof v !== 'string')) {
-        throw new ScServerError('PROTOCOL_ERROR', 'content[find_strings_by_substr] expected string[][]', {
-          action: 'content',
-        });
-      }
-      return row as string[];
-    });
+    return parseStringMatrixPayload(response.payload, substrings.length, 'content[find_strings_by_substr]');
   }
 
   /* ----------------------------------------------------- 6. keynodes */
@@ -290,23 +304,7 @@ export class ScProtocolClient {
   /** Executes a batch of explicit `find` (read-only) and/or `resolve` (create-if-missing) keynode requests. */
   async queryKeynodes(requests: readonly ScKeynodeRequest[], options?: ScRpcCallOptions): Promise<ScAddr[]> {
     if (requests.length === 0) return [];
-    const payload = requests.map((req, i) => {
-      if (req.idtf.length === 0) {
-        throw new ScServerError('VALIDATION_ERROR', `keynodes[${i}].idtf must be non-empty`, { action: 'keynodes' });
-      }
-      if (req.command === 'find') {
-        return { command: 'find' as const, idtf: req.idtf };
-      }
-      const elType = unwrapScTypeBits(req.elType);
-      if (!isValidScTypeBits(elType) || !new ScType(elType).isNode()) {
-        throw new ScServerError(
-          'VALIDATION_ERROR',
-          `keynodes[${i}] resolve requires a valid sc-node ScType, got 0x${elType.toString(16)}`,
-          { action: 'keynodes' },
-        );
-      }
-      return { command: 'resolve' as const, idtf: req.idtf, elType };
-    });
+    const payload = validateKeynodeRequests(requests);
 
     const response = await this.transport.sendRequest<unknown>('keynodes', payload, options);
     assertRpcSuccess('keynodes', response);
@@ -315,9 +313,7 @@ export class ScProtocolClient {
       throw new ScServerError(
         'PROTOCOL_ERROR',
         `keynodes returned ${addrs.length} addrs for ${requests.length} items`,
-        {
-          action: 'keynodes',
-        },
+        { action: 'keynodes' },
       );
     }
     return addrs;
@@ -332,7 +328,7 @@ export class ScProtocolClient {
     options?: ScRpcCallOptions,
   ): Promise<ScTemplateMatch[]> {
     if (template.kind === 'triples' && template.triples.length === 0) return [];
-    const payload = encodeTemplatePayload(template, params);
+    const payload = encodeTemplatePayload(template, params, 'search');
     const response = await this.transport.sendRequest<unknown>('search_template', payload, options);
     if (response.errors.length > 0) {
       assertRpcSuccess('search_template', response);
@@ -340,20 +336,7 @@ export class ScProtocolClient {
     if (!response.status) {
       return [];
     }
-    if (typeof response.payload !== 'object' || response.payload === null || Array.isArray(response.payload)) {
-      throw new ScServerError('PROTOCOL_ERROR', 'search_template returned non-object payload', {
-        action: 'search_template',
-      });
-    }
-    const record = response.payload as Record<string, unknown>;
-    const aliases = parseAliasesMap(record['aliases'], 'search_template');
-    const rawAddrs = record['addrs'];
-    if (!Array.isArray(rawAddrs)) {
-      throw new ScServerError('PROTOCOL_ERROR', 'search_template payload is missing addrs matrix', {
-        action: 'search_template',
-      });
-    }
-    return rawAddrs.map((row) => ({ aliases, addrs: parseAddrRow(row, 'search_template') }));
+    return parseSearchTemplatePayload(response.payload);
   }
 
   /* ----------------------------------------------------- 8. generate_template */
@@ -365,7 +348,7 @@ export class ScProtocolClient {
     options?: ScRpcCallOptions,
   ): Promise<ScTemplateMatch | null> {
     if (template.kind === 'triples' && template.triples.length === 0) return null;
-    const payload = encodeTemplatePayload(template, params);
+    const payload = encodeTemplatePayload(template, params, 'generate');
     const response = await this.transport.sendRequest<unknown>('generate_template', payload, options);
     if (response.errors.length > 0) {
       assertRpcSuccess('generate_template', response);
@@ -373,54 +356,87 @@ export class ScProtocolClient {
     if (!response.status) {
       return null;
     }
-    if (typeof response.payload !== 'object' || response.payload === null || Array.isArray(response.payload)) {
-      throw new ScServerError('PROTOCOL_ERROR', 'generate_template returned non-object payload', {
-        action: 'generate_template',
-      });
-    }
-    const record = response.payload as Record<string, unknown>;
-    const aliases = parseAliasesMap(record['aliases'], 'generate_template');
-    const addrs = parseAddrRow(record['addrs'], 'generate_template');
-    if (addrs.length === 0) {
-      return null;
-    }
-    return { aliases, addrs };
+    return parseGenerateTemplatePayload(response.payload);
   }
 
   /* ----------------------------------------------------- 9. events (serialized!) */
 
-  /** Creates elementary `ScEvent` subscriptions sequentially; accepts `eventId === 0` as valid. */
+  /**
+   * Creates elementary `ScEvent` subscriptions sequentially one-by-one inside the events mutex
+   * (preventing `sc-server`'s non-atomic batch leak by rolling back created IDs on any failure).
+   */
   async createEvents(specs: readonly ScEventCreateSpec[], options?: ScRpcCallOptions): Promise<number[]> {
     if (specs.length === 0) return [];
-    const wireCreate = specs.map((spec, i) => {
-      if (!VALID_EVENT_TYPES.has(spec.type)) {
-        throw new ScServerError('VALIDATION_ERROR', `events.create[${i}] invalid event type "${spec.type}"`, {
-          action: 'events',
-        });
-      }
-      assertPositiveAddr(spec.addr, `events.create[${i}].addr`, 'events');
-      return { type: spec.type, addr: spec.addr };
-    });
+    const wireCreate = validateEventCreateSpecs(specs);
 
     return this.enqueueEventOp(async () => {
-      const response = await this.transport.sendRequest<unknown>('events', { create: wireCreate }, options);
-      assertRpcSuccess('events', response);
-      if (!Array.isArray(response.payload) || response.payload.length !== specs.length) {
-        throw new ScServerError('PROTOCOL_ERROR', `events.create returned unexpected payload length`, {
-          action: 'events',
-        });
-      }
-      const eventIds: number[] = [];
-      for (const id of response.payload) {
-        if (typeof id !== 'number' || !isValidScEventId(id)) {
-          throw new ScServerError('PROTOCOL_ERROR', `events.create returned invalid event id ${String(id)}`, {
-            action: 'events',
-          });
+      const createdIds: number[] = [];
+      try {
+        for (const wireSpec of wireCreate) {
+          createdIds.push(await this.createSingleEvent(wireSpec, options));
         }
-        eventIds.push(id);
+        return createdIds;
+      } catch (err) {
+        if (createdIds.length > 0) {
+          try {
+            await this.transport.sendRequest<unknown>('events', { delete: createdIds }, options);
+          } catch (rollbackErr) {
+            void rollbackErr;
+          }
+        }
+        throw err;
       }
-      return eventIds;
     });
+  }
+
+  /**
+   * Creates elementary `ScEvent` subscriptions one-by-one without rolling back valid entries on
+   * per-item failures, preventing server subscription leaks when a target element was deleted.
+   */
+  async createEventsSettled(
+    specs: readonly ScEventCreateSpec[],
+    options?: ScRpcCallOptions,
+  ): Promise<ScBatchItemOutcome<number>[]> {
+    if (specs.length === 0) return [];
+    const wireCreate = validateEventCreateSpecs(specs);
+
+    return this.enqueueEventOp(async () => {
+      const outcomes: ScBatchItemOutcome<number>[] = [];
+      for (let i = 0; i < wireCreate.length; i++) {
+        try {
+          const id = await this.createSingleEvent(wireCreate[i]!, options);
+          outcomes.push({ ok: true, value: id });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          outcomes.push({ ok: false, error: message });
+          if (err instanceof ScServerError && err.code === 'TRANSPORT_CLOSED') {
+            for (let j = i + 1; j < wireCreate.length; j++) outcomes.push({ ok: false, error: message });
+            break;
+          }
+        }
+      }
+      return outcomes;
+    });
+  }
+
+  private async createSingleEvent(
+    wireSpec: { readonly type: string; readonly addr: ScAddr },
+    options?: ScRpcCallOptions,
+  ): Promise<number> {
+    const response = await this.transport.sendRequest<unknown>('events', { create: [wireSpec] }, options);
+    assertRpcSuccess('events', response);
+    if (!Array.isArray(response.payload) || response.payload.length !== 1) {
+      throw new ScServerError('PROTOCOL_ERROR', `events.create returned unexpected payload length`, {
+        action: 'events',
+      });
+    }
+    const id = response.payload[0];
+    if (typeof id !== 'number' || !isValidScEventId(id)) {
+      throw new ScServerError('PROTOCOL_ERROR', `events.create returned invalid event id ${String(id)}`, {
+        action: 'events',
+      });
+    }
+    return id;
   }
 
   /** Destroys elementary `ScEvent` subscriptions sequentially (supports `eventId === 0`). */

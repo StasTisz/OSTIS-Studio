@@ -356,8 +356,10 @@ export interface PendingLedgerState {
   readonly removedContourArcs: Array<{ readonly contourId: string; readonly memberId: string }>;
   readonly removedWorkspaceArcs: Array<{ readonly workspaceIdtf: string; readonly memberId: string }>;
   readonly removedMainIdtfs: Array<{ readonly elementId: string; readonly lang: string }>;
+  readonly removedSharedMainIdtfs: Array<{ readonly elementId: string; readonly lang: string }>;
   readonly removedSystemIdtfs: string[];
   readonly removedFormats: string[];
+  readonly invalidatedSystemIdtfs: string[];
 }
 
 /** Commits auxiliary deletions immediately after `deleteElements(staleAux)` succeeds on server. */
@@ -370,6 +372,9 @@ export function commitRemovedAuxFromLedger(ledger: AuxAddrLedger, pending: Pendi
   }
   for (const { elementId, lang } of pending.removedMainIdtfs) {
     ledger.deleteMainIdtfRecord(elementId, lang);
+  }
+  for (const { elementId, lang } of pending.removedSharedMainIdtfs) {
+    ledger.deleteSharedMainIdtfRecord(elementId, lang);
   }
   for (const elementId of pending.removedSystemIdtfs) {
     ledger.deleteSystemIdtfRecord(elementId);
@@ -388,6 +393,7 @@ export function commitStagedPushLedger(
 ): void {
   commitRemovedAuxFromLedger(ledger, pending);
   for (const { elementId, record } of pending.reusedKeynodes) {
+    ledger.unmarkElementErased(elementId, record.addr);
     ledger.setReusedKeynode(elementId, record);
     // Non-owning record (`linkAddr: 0`): prevents duplicate `nrel_system_identifier` on re-push without deleting KB idtf.
     ledger.setSystemIdtfRecord(elementId, { idtf: record.idtf, linkAddr: 0, commonArcAddr: 0, nrelArcAddr: 0 });
@@ -400,7 +406,11 @@ export function commitStagedPushLedger(
   for (const binding of pending.bindings) {
     if (binding.kind === 'element') {
       const addr = createdAddrs[binding.refIndex] ?? 0;
-      if (addr > 0) assignedAddrs.set(binding.elementId, addr);
+      if (addr > 0) {
+        ledger.unmarkErased(addr);
+        ledger.unmarkElementErased(binding.elementId, addr);
+        assignedAddrs.set(binding.elementId, addr);
+      }
       continue;
     }
     if (binding.kind === 'contourArc') {

@@ -56,6 +56,8 @@ export function TopBarViewMenu({
       <button
         type="button"
         className={`cad-btn cad-icon-btn ${isOpen ? 'active' : ''}`}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
         title="Параметры и вид"
         aria-label="Параметры и вид"
         onClick={onToggle}
@@ -66,6 +68,7 @@ export function TopBarViewMenu({
         <div className="menu-popover right" role="menu">
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             onClick={() => {
               controller.fitToDocument();
@@ -77,11 +80,12 @@ export function TopBarViewMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             onClick={() => {
-              controller.applyAutoLayout();
+              const applied = controller.applyAutoLayout();
               onClose();
-              showToast('Автораскладка применена');
+              showToast(applied ? 'Автораскладка применена' : 'Нечего раскладывать — документ пуст');
             }}
           >
             <span>Автораскладка графа</span>
@@ -89,6 +93,7 @@ export function TopBarViewMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className={`menu-item ${touchMode === 'draw' ? 'active' : ''}`}
             onClick={() => controller.setTouchMode(touchMode === 'pan' ? 'draw' : 'pan')}
           >
@@ -101,6 +106,7 @@ export function TopBarViewMenu({
               <button
                 type="button"
                 className={`seg-btn ${gridStyle === 'lines' ? 'active' : ''}`}
+                aria-pressed={gridStyle === 'lines'}
                 onClick={() => onSetGridStyle('lines')}
               >
                 Клетка
@@ -108,6 +114,7 @@ export function TopBarViewMenu({
               <button
                 type="button"
                 className={`seg-btn ${gridStyle === 'dots' ? 'active' : ''}`}
+                aria-pressed={gridStyle === 'dots'}
                 onClick={() => onSetGridStyle('dots')}
               >
                 Точки
@@ -115,18 +122,20 @@ export function TopBarViewMenu({
               <button
                 type="button"
                 className={`seg-btn ${gridStyle === 'none' ? 'active' : ''}`}
+                aria-pressed={gridStyle === 'none'}
                 onClick={() => onSetGridStyle('none')}
               >
                 Нет
               </button>
             </div>
           </div>
-          <button type="button" className="menu-item" onClick={onToggleTheme}>
+          <button type="button" role="menuitem" className="menu-item" onClick={onToggleTheme}>
             <span>Тема</span>
             <span className="menu-badge">{themeMode === 'light' ? 'Светлая' : 'Тёмная'}</span>
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             title="Компактный: имена nrel_main_idtf в узлах и шины для хабов. Подробный: все тройки nrel_main_idtf на холсте."
             onClick={() => {
@@ -142,6 +151,7 @@ export function TopBarViewMenu({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="menu-item"
             title="Скрыть на холсте изолированные корневые декларации узлов, уже отображённых внутри контуров (не меняет документ и SCs)."
             onClick={() => {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { byKind } from '../src/core/document.ts';
+import { byKind, validateDocument } from '../src/core/document.ts';
 import { ScType } from '../src/core/types.ts';
+import { GWF_IDTF_POS_KEY, GWF_LEGACY_TYPE_KEY, isLegacyTemporalFuzzyPair } from '../src/serialization/gwf/format.ts';
 import { UTF_8, WINDOWS_1251, type ByteEncoding } from '../src/serialization/text/encoding.ts';
 import { GwfError, readGwf } from '../src/serialization/gwf/read.ts';
 
@@ -22,8 +23,15 @@ test('rejects documents that are not GWF', () => {
     () => readGwf(UTF_8.encode('<foo/>')),
     (error: unknown) => error instanceof GwfError && /root element is <foo>/.test(error.message),
   );
-  assert.throws(() => readGwf(UTF_8.encode('<GWF/>')), GwfError);
-  assert.throws(() => readGwf(UTF_8.encode('')), GwfError);
+  assert.throws(
+    () => readGwf(UTF_8.encode('<GWF/>')),
+    (error: unknown) => error instanceof GwfError && /Unsupported GWF version ""/.test(error.message),
+  );
+  assert.throws(
+    () => readGwf(UTF_8.encode('')),
+    (error: unknown) =>
+      error instanceof GwfError && /Not well-formed XML: the document has no root element/.test(error.message),
+  );
 });
 
 test('accepts only the GWF versions KBE accepts', () => {
@@ -164,4 +172,114 @@ test('reads objects whatever their order in the file', () => {
     { x: 25, y: 30 },
     { x: 40, y: 20 },
   ]);
+});
+
+test('rejects non-finite numbers, unsafe integers, reserved/empty ids, unknown/invalid charsets, and malformed 4/5/6-part types', () => {
+  const cases: [Uint8Array, RegExp][] = [
+    [gwf(NODE().replace('x="10"', 'x="1e400"')), /<node id="1">: "x" is out of finite number range/],
+    [gwf(NODE().replace('y="20"', 'y="-1e400"')), /<node id="1">: "y" is out of finite number range/],
+    [gwf(NODE(' idtf_pos="99999999999999999999"')), /<node id="1">: "idtf_pos" is out of safe integer range/],
+    [gwf(NODE().replace('id="1"', 'id=""')), /invalid "id" attribute \(""\)/],
+    [gwf(NODE().replace('id="1"', 'id="0"')), /invalid "id" attribute \("0"\)/],
+    [
+      UTF_8.encode('<?xml version="1.0" encoding="no-such-charset"?><GWF version="2.0"><staticSector/></GWF>'),
+      /Unsupported or invalid text encoding/,
+    ],
+    [
+      Uint8Array.from([
+        0xef,
+        0xbb,
+        0xbf,
+        ...WINDOWS_1251.encode(
+          '<?xml version="1.0" encoding="windows-1251"?><GWF version="1.6"><staticSector><node type="node/const/general_node" idtf="Привет" id="1" parent="0" x="0" y="0"><content type="0" mime_type="" file_name=""/></node></staticSector></GWF>',
+        ),
+      ]),
+      /Unsupported or invalid text encoding: Bytes cannot be decoded as utf-8/,
+    ],
+    [
+      gwf(NODE().replace('node/const/general_node', 'node/GARBAGE/perm/not_define')),
+      /<node id="1">: unknown node type "node\/GARBAGE\/perm\/not_define"/,
+    ],
+    [
+      gwf(NODE().replace('node/const/general_node', 'node/const/perm/toString')),
+      /<node id="1">: unknown node type "node\/const\/perm\/toString"/,
+    ],
+    [gwf(PAIR('pair/const/-/GARBAGE/orient')), /<pair id="2">: unknown pair type "pair\/const\/-\/GARBAGE\/orient"/],
+    [
+      gwf(PAIR('pair/-/GARBAGE1/GARBAGE2/orient/accessory')),
+      /<pair id="2">: unknown pair type "pair\/-\/GARBAGE1\/GARBAGE2\/orient\/accessory"/,
+    ],
+  ];
+
+  for (const [bytes, expected] of cases) {
+    assert.throws(
+      () => readGwf(bytes),
+      (error: unknown) => error instanceof GwfError && expected.test(error.message),
+    );
+  }
+
+  // Error messages for an element's own attributes must NOT duplicate the element context (H5-m6)
+  assert.throws(
+    () => readGwf(gwf(NODE().replace('x="10"', 'x="bad"'))),
+    (error: unknown) =>
+      error instanceof GwfError &&
+      error.message === '<node id="1">: "x" is not a number ("bad")' &&
+      !error.message.includes('in <node id="1">'),
+  );
+});
+
+test('blocks gwf: / content: attribute injection and safely preserves __proto__ / toString ids and extra keys', () => {
+  const injectedXml = [
+    NODE(' gwf:idtf_pos="bad" gwf:custom="42" content:leak="1" __proto__="safe_val"'),
+    `<pair type="pair/const/orient" idtf="" id="2" parent="0" id_b="1" id_e="1" b_x="0" b_y="0" e_x="0" e_y="0" dotBBalance="0" dotEBalance="0" gwf:legacyType="arc/const/fuz/temp"><points/></pair>`,
+    NODE().replace('id="1"', 'id="__proto__"').replace('idtf="a"', 'idtf="p"'),
+    NODE().replace('id="1"', 'id="toString"').replace('idtf="a"', 'idtf="t"'),
+  ].join('');
+
+  const { document, warnings } = readGwf(gwf(injectedXml, UTF_8, '2.0'));
+  assert.equal(warnings.length, 4);
+  assert.ok(warnings.every((w) => /reserved attribute/.test(w)));
+
+  const node1 = document.elements.get('1');
+  assert.ok(node1 !== undefined && node1.kind === 'node');
+  assert.equal(node1.extra?.[GWF_IDTF_POS_KEY], undefined);
+  assert.equal(node1.extra?.['gwf:custom'], undefined);
+  assert.equal(node1.extra?.['content:leak'], undefined);
+  assert.equal(Object.hasOwn(node1.extra ?? {}, '__proto__'), true);
+  assert.equal(node1.extra?.['__proto__'], 'safe_val');
+  assert.equal(Object.getPrototypeOf(node1.extra), Object.prototype);
+
+  const pair2 = document.elements.get('2');
+  assert.ok(pair2 !== undefined && pair2.kind === 'pair');
+  assert.equal(pair2.extra?.[GWF_LEGACY_TYPE_KEY], undefined);
+  assert.equal(isLegacyTemporalFuzzyPair(pair2), false);
+
+  assert.ok(document.elements.has('__proto__'));
+  assert.ok(document.elements.has('toString'));
+});
+
+test('broken student GWF files (parent cycles, dangling refs, degenerate contours) load per KBE contract and are caught by validateDocument', () => {
+  const broken = [
+    `<contour type="" idtf="" id="c1" parent="c2"><points/></contour>`,
+    `<contour type="" idtf="" id="c2" parent="c1"><points><point x="0" y="0"/><point x="10" y="10"/></points></contour>`,
+    `<contour type="" idtf="" id="c3" parent="c3"><points><point x="0" y="0"/><point x="10" y="0"/><point x="10" y="10"/></points></contour>`,
+    NODE().replace('id="1"', 'id="n1"'),
+    `<pair type="pair/orient" idtf="" id="p1" parent="0" id_b="missing_b" id_e="missing_e" b_x="0" b_y="0" e_x="0" e_y="0" dotBBalance="0" dotEBalance="0"><points/></pair>`,
+    `<bus type="" idtf="" id="b1" parent="0" owner="missing_owner" b_x="0" b_y="0" e_x="10" e_y="10"><points/></bus>`,
+  ].join('');
+
+  const { document, warnings } = readGwf(gwf(broken, UTF_8, '2.0'));
+  assert.deepEqual(warnings, []);
+  assert.equal(byKind(document, 'contour').length, 3);
+  assert.equal(byKind(document, 'contour')[0]?.points.length, 0);
+  assert.equal(byKind(document, 'contour')[1]?.points.length, 2);
+
+  const issues = validateDocument(document);
+  assert.ok(issues.some((i) => i.elementId === 'c1' && /parentId cycle/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'c1' && /fewer than three points/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'c2' && /fewer than three points/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'c3' && /contains itself/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'p1' && /begin object "missing_b" does not exist/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'p1' && /end object "missing_e" does not exist/.test(i.message)));
+  assert.ok(issues.some((i) => i.elementId === 'b1' && /owner node "missing_owner" does not exist/.test(i.message)));
 });

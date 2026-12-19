@@ -185,10 +185,10 @@ export function fitContourBox(ctx: LayoutContext, scopeId: string, directItemIds
   const allItemIds = [...directItemIds];
   const scopePairIds: string[] = [];
   const scopeBusIds: string[] = [];
-  for (const el of ctx.doc.elements.values()) {
-    if ((ctx.effectiveParent.get(el.id) ?? NO_PARENT) !== scopeId) continue;
-    if (el.kind === 'pair') scopePairIds.push(el.id);
-    else if (el.kind === 'bus') scopeBusIds.push(el.id);
+  for (const childId of ctx.descendantsByScope.get(scopeId) ?? []) {
+    const el = ctx.doc.elements.get(childId);
+    if (el?.kind === 'pair') scopePairIds.push(el.id);
+    else if (el?.kind === 'bus') scopeBusIds.push(el.id);
   }
 
   let minX = Infinity;

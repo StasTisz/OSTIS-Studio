@@ -37,17 +37,36 @@ export function addToList<T>(map: Map<string, T[]>, key: string, item: T): void 
   list.push(item);
 }
 
-/** Fills unspecified `LayoutOptions` fields with default spacing constants. */
+function sanitizeSpacing(value: number | undefined, fallback: number, min: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= min ? value : fallback;
+}
+
+function sanitizeFinitePoint(p: Point): Point {
+  return { x: Number.isFinite(p.x) ? p.x : 0, y: Number.isFinite(p.y) ? p.y : 0 };
+}
+
+/** Fills unspecified or non-finite `LayoutOptions` fields with default spacing constants (LA-C2). */
 export function resolveLayoutOptions(options: LayoutOptions): ResolvedLayoutOptions {
   return {
-    layerGapX: options.layerGapX ?? DEFAULT_LAYER_GAP_X,
-    rowGapY: options.rowGapY ?? DEFAULT_ROW_GAP_Y,
-    componentGap: options.componentGap ?? DEFAULT_COMPONENT_GAP,
-    contourPadding: options.contourPadding ?? DEFAULT_CONTOUR_PADDING,
+    layerGapX: sanitizeSpacing(options.layerGapX, DEFAULT_LAYER_GAP_X, 1),
+    rowGapY: sanitizeSpacing(options.rowGapY, DEFAULT_ROW_GAP_Y, 1),
+    componentGap: sanitizeSpacing(options.componentGap, DEFAULT_COMPONENT_GAP, 1),
+    contourPadding: sanitizeSpacing(options.contourPadding, DEFAULT_CONTOUR_PADDING, 0),
   };
 }
 
-/** Builds the scope tree and indexes; positions start as copies of the document's coordinates. */
+function ancestorChainFromMap(effectiveParent: ReadonlyMap<string, string>, elementId: string): string[] {
+  const chain: string[] = [];
+  let cur = effectiveParent.get(elementId) ?? NO_PARENT;
+  while (cur !== NO_PARENT) {
+    chain.push(cur);
+    cur = effectiveParent.get(cur) ?? NO_PARENT;
+  }
+  chain.push(NO_PARENT);
+  return chain;
+}
+
+/** Builds the scope tree and indexes; positions start as sanitized copies of the document's coordinates. */
 export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): LayoutContext {
   const nodePositions = new Map<string, Point>();
   const pairShapes = new Map<string, { points: Point[]; beginDot: number; endDot: number }>();
@@ -57,20 +76,15 @@ export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): L
 
   for (const el of doc.elements.values()) {
     if (el.kind === 'node') {
-      origNodePos.set(el.id, { x: el.pos.x, y: el.pos.y });
-      nodePositions.set(el.id, { x: el.pos.x, y: el.pos.y });
+      const safePos = sanitizeFinitePoint(el.pos);
+      origNodePos.set(el.id, { x: safePos.x, y: safePos.y });
+      nodePositions.set(el.id, { x: safePos.x, y: safePos.y });
     } else if (el.kind === 'pair') {
       pairShapes.set(el.id, { points: [], beginDot: 0, endDot: 0 });
     } else if (el.kind === 'bus') {
-      busPoints.set(
-        el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
-      );
+      busPoints.set(el.id, el.points.map(sanitizeFinitePoint));
     } else {
-      contourPoints.set(
-        el.id,
-        el.points.map((p) => ({ x: p.x, y: p.y })),
-      );
+      contourPoints.set(el.id, el.points.map(sanitizeFinitePoint));
     }
   }
 
@@ -100,34 +114,8 @@ export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): L
     effectiveParent.set(el.id, parentId);
   }
 
-  const directNodesByScope = new Map<string, ScgNode[]>();
-  const directContoursByScope = new Map<string, ScgContour[]>();
-  const descendantsByScope = new Map<string, string[]>();
-  for (const el of doc.elements.values()) {
-    const scopeId = effectiveParent.get(el.id) ?? NO_PARENT;
-    if (el.kind === 'node') addToList(directNodesByScope, scopeId, el);
-    else if (el.kind === 'contour') addToList(directContoursByScope, scopeId, el);
-    if (scopeId !== NO_PARENT) addToList(descendantsByScope, scopeId, el.id);
-  }
-
-  // Post-order list of scopes (deepest first), ending with NO_PARENT.
-  const scopeOrder: string[] = [];
-  const visitedScopes = new Set<string>();
-  const visitScope = (contourId: string): void => {
-    if (visitedScopes.has(contourId)) return;
-    visitedScopes.add(contourId);
-    for (const child of directContoursByScope.get(contourId) ?? []) {
-      visitScope(child.id);
-    }
-    scopeOrder.push(contourId);
-  };
-  for (const topContour of directContoursByScope.get(NO_PARENT) ?? []) {
-    visitScope(topContour.id);
-  }
-  for (const cid of contourIds) visitScope(cid);
-  scopeOrder.push(NO_PARENT);
-
-  // Bus index and incident pairs (bus ends resolved to their owner nodes).
+  // Bus index and incident pairs (bus ends resolved to their owner nodes) built before scope assignment
+  // so buses and pairs with `parentId === NO_PARENT` attach to their geometric owner/LCA contour (LA-C4/LA-C5).
   const busOwner = new Map<string, string>();
   const hasBus = new Set<string>();
   for (const el of doc.elements.values()) {
@@ -137,6 +125,61 @@ export function createLayoutContext(doc: ScgDocument, options: LayoutOptions): L
     }
   }
   const ownerOf = (id: string): string => busOwner.get(id) ?? id;
+
+  const directNodesByScope = new Map<string, ScgNode[]>();
+  const directContoursByScope = new Map<string, ScgContour[]>();
+  const descendantsByScope = new Map<string, string[]>();
+  for (const el of doc.elements.values()) {
+    let scopeId = effectiveParent.get(el.id) ?? NO_PARENT;
+    if (el.kind === 'node') {
+      addToList(directNodesByScope, scopeId, el);
+    } else if (el.kind === 'contour') {
+      addToList(directContoursByScope, scopeId, el);
+    } else if (el.kind === 'bus') {
+      scopeId = effectiveParent.get(el.ownerId) ?? scopeId;
+    } else if (el.kind === 'pair') {
+      const begId = ownerOf(el.beginId);
+      const endId = ownerOf(el.endId);
+      const begEl = doc.elements.get(begId);
+      const endEl = doc.elements.get(endId);
+      if (begEl !== undefined && endEl !== undefined && begEl.kind !== 'pair' && endEl.kind !== 'pair') {
+        const beginAnc = ancestorChainFromMap(effectiveParent, begId);
+        const endAnc = new Set(ancestorChainFromMap(effectiveParent, endId));
+        scopeId = beginAnc.find((a) => endAnc.has(a)) ?? NO_PARENT;
+      }
+    }
+    if (scopeId !== NO_PARENT) addToList(descendantsByScope, scopeId, el.id);
+  }
+
+  // Post-order list of scopes (deepest first), ending with NO_PARENT (iterative — LA-C1).
+  const scopeOrder: string[] = [];
+  const visitedScopes = new Set<string>();
+  const visitScope = (rootContourId: string): void => {
+    if (visitedScopes.has(rootContourId)) return;
+    const stack: { readonly id: string; readonly children: readonly ScgContour[]; idx: number }[] = [
+      { id: rootContourId, children: directContoursByScope.get(rootContourId) ?? [], idx: 0 },
+    ];
+    visitedScopes.add(rootContourId);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      if (frame.idx >= frame.children.length) {
+        scopeOrder.push(frame.id);
+        stack.pop();
+        continue;
+      }
+      const child = frame.children[frame.idx++]!;
+      if (!visitedScopes.has(child.id)) {
+        visitedScopes.add(child.id);
+        stack.push({ id: child.id, children: directContoursByScope.get(child.id) ?? [], idx: 0 });
+      }
+    }
+  };
+  for (const topContour of directContoursByScope.get(NO_PARENT) ?? []) {
+    visitScope(topContour.id);
+  }
+  for (const cid of contourIds) visitScope(cid);
+  scopeOrder.push(NO_PARENT);
+
   const incidentPairs = new Map<string, ScgPair[]>();
   for (const el of doc.elements.values()) {
     if (el.kind !== 'pair') continue;
@@ -216,44 +259,54 @@ export function translateSubtree(
   dy: number,
   moved = new Set<string>(),
 ): void {
-  if ((dx === 0 && dy === 0) || moved.has(elementId)) return;
-  moved.add(elementId);
-  const el = ctx.doc.elements.get(elementId);
-  if (el === undefined) return;
+  if (dx === 0 && dy === 0) return;
+  const stack: string[] = [elementId];
   const { nodePositions, pairShapes, busPoints, contourPoints } = ctx.positions;
-  if (el.kind === 'node') {
-    const p = nodePositions.get(el.id);
-    if (p !== undefined) nodePositions.set(el.id, { x: p.x + dx, y: p.y + dy });
-  } else if (el.kind === 'pair') {
-    const shape = pairShapes.get(el.id);
-    if (shape !== undefined) {
-      shape.points = shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
-    }
-  } else if (el.kind === 'bus') {
-    const pts = busPoints.get(el.id);
-    if (pts !== undefined)
-      busPoints.set(
-        el.id,
-        pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
-      );
-  } else {
-    const pts = contourPoints.get(el.id);
-    if (pts !== undefined)
-      contourPoints.set(
-        el.id,
-        pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
-      );
-    const box = ctx.contourBoxes.get(el.id);
-    if (box !== undefined) {
-      ctx.contourBoxes.set(el.id, {
-        minX: box.minX + dx,
-        minY: box.minY + dy,
-        maxX: box.maxX + dx,
-        maxY: box.maxY + dy,
-      });
-    }
-    for (const childId of ctx.descendantsByScope.get(el.id) ?? []) {
-      translateSubtree(ctx, childId, dx, dy, moved);
+  while (stack.length > 0) {
+    const currentId = stack.pop()!;
+    if (moved.has(currentId)) continue;
+    moved.add(currentId);
+    const el = ctx.doc.elements.get(currentId);
+    if (el === undefined) continue;
+    if (el.kind === 'node') {
+      const p = nodePositions.get(el.id);
+      if (p !== undefined) nodePositions.set(el.id, { x: p.x + dx, y: p.y + dy });
+    } else if (el.kind === 'pair') {
+      const shape = pairShapes.get(el.id);
+      if (shape !== undefined) {
+        shape.points = shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+      }
+    } else if (el.kind === 'bus') {
+      const pts = busPoints.get(el.id);
+      if (pts !== undefined) {
+        busPoints.set(
+          el.id,
+          pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+        );
+      }
+    } else {
+      const pts = contourPoints.get(el.id);
+      if (pts !== undefined) {
+        contourPoints.set(
+          el.id,
+          pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+        );
+      }
+      const box = ctx.contourBoxes.get(el.id);
+      if (box !== undefined) {
+        ctx.contourBoxes.set(el.id, {
+          minX: box.minX + dx,
+          minY: box.minY + dy,
+          maxX: box.maxX + dx,
+          maxY: box.maxY + dy,
+        });
+      }
+      const children = ctx.descendantsByScope.get(el.id);
+      if (children !== undefined) {
+        for (let i = children.length - 1; i >= 0; i--) {
+          stack.push(children[i]!);
+        }
+      }
     }
   }
 }
