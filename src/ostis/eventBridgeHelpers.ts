@@ -381,6 +381,38 @@ export function reconcileHydratedEventDelta(options: {
     }
   }
 
+  // Detach surviving children of live-deleted contours even when `sc-machine` drops the contour's
+  // subscriptions on `BeforeEraseElement` before cascading `BeforeEraseOutgoingArc`, keeping
+  // multi-contour children promoted to their remaining contour and preventing dangling `parentId`s.
+  const actuallyDeletedContours = new Set<string>();
+  for (const id of outputDeletedIds) {
+    if (!promotedContourIds.has(id) && trackedElementsById.get(id)?.kind === 'contour') {
+      actuallyDeletedContours.add(id);
+    }
+  }
+  if (actuallyDeletedContours.size > 0) {
+    const emittedIds = new Set<string>([...created.map((e) => e.id), ...updated.map((e) => e.id)]);
+    for (const [id, el] of trackedElementsById) {
+      if (outputDeletedIds.has(id) || emittedIds.has(id)) continue;
+      const parentDeleted = el.parentId !== NO_PARENT && actuallyDeletedContours.has(el.parentId);
+      const hasDeletedMember = el.memberContourIds?.some((cid) => actuallyDeletedContours.has(cid)) === true;
+      if (!parentDeleted && !hasDeletedMember) continue;
+      const nextContours = el.memberContourIds?.filter((cid) => !actuallyDeletedContours.has(cid));
+      const nextParentId = parentDeleted
+        ? nextContours !== undefined && nextContours.length > 0
+          ? nextContours[0]!
+          : NO_PARENT
+        : el.parentId;
+      const { memberContourIds: _dropped, ...rest } = el;
+      void _dropped;
+      updated.push({
+        ...rest,
+        parentId: nextParentId,
+        ...(nextContours !== undefined && nextContours.length > 0 ? { memberContourIds: nextContours } : {}),
+      });
+    }
+  }
+
   return {
     created,
     updated,
@@ -423,4 +455,36 @@ function shouldEmitUpdated(
     (classified.addedContourMembers.get(addr)?.size ?? 0) > 0 ||
     (classified.removedContourMembers.get(addr)?.size ?? 0) > 0
   );
+}
+
+/** True when `connectorAddr` is already recorded as a shared `nrel_main_idtf` arc for `ownerAddr` (M3). */
+export function isSharedMainIdtfArc(
+  ledger: AuxAddrLedger,
+  existingIdByAddr: ReadonlyMap<ScAddr, string>,
+  ownerAddr: ScAddr,
+  connectorAddr: ScAddr,
+): boolean {
+  const ownerId = existingIdByAddr.get(ownerAddr);
+  if (ownerId === undefined) return false;
+  for (const rec of ledger.getSharedMainIdtfRecordsForElement(ownerId).values()) {
+    if (rec.commonArcAddr === connectorAddr || rec.nrelArcAddr === connectorAddr) return true;
+  }
+  return false;
+}
+
+/** Merges secondary deferred hydration elements into a primary hydrated projection without overwriting primaries. */
+export function mergeHydratedProjections(
+  primary: SemanticDocumentProjection | null,
+  extra: SemanticDocumentProjection,
+): SemanticDocumentProjection {
+  if (primary === null) return extra;
+  const elements = new Map(primary.elements);
+  const canonicalIdByElementId = new Map(primary.canonicalIdByElementId);
+  for (const [id, el] of extra.elements) {
+    if (!elements.has(id)) {
+      elements.set(id, el);
+      canonicalIdByElementId.set(id, id);
+    }
+  }
+  return { elements, canonicalIdByElementId, busOwnerByBusId: primary.busOwnerByBusId };
 }

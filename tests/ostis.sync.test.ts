@@ -1890,31 +1890,88 @@ test('Regression C4 + O1 + O3 + m1 + m2: EchoSuppressor 2000-connector batch, O(
   engine.eventBridge.enqueueReleasedEvents(burst);
   assert.equal(engine.eventBridge.pendingEventCount, 4_096, 'O3/Rule 2: pendingEvents must clamp at default 4096');
 
-  // 5. m2: All-echo mutation cleans retiredSubSnapshotByEventId immediately on endMutation (without needing a non-empty flush)
+  // 5. m2: Retiring a subscription while staged events exist preserves retired snapshot, then all-echo endMutation prunes it to 0!
   await engine.flushPendingEvents();
-  const doc = createDocument();
-  const nTemp = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'm2_temp' });
-  const rep = await engine.pushProjection(projectDocumentSemantics(doc));
-  nTemp.scAddr = rep.assignedAddrs.get(nTemp.id);
-  await advanceAndSettle(scheduler, 200, engine);
-  const prevP = projectDocumentSemantics(doc);
-  doc.elements.delete(nTemp.id);
-  const nextP = projectDocumentSemantics(doc);
-  await engine.applyDelta(computeSemanticDelta(prevP, nextP, { ignoreScAddr: true }), {
-    projection: nextP,
-    previousProjection: prevP,
-  });
-  assert.equal(engine.eventBridge.pendingEventCount, 0);
+  const sM2 = mem.seedKeynode('m2_retired_struct', ScType.ConstNodeStructure);
+  await engine.watchStructure(sM2);
+  const m2Tok = engine.echoSuppressor.beginMutation();
+  const m2Node = mem.seedNode(ScType.ConstNode);
+  const m2Arc = mem.emitExternalCreateEdge(ScType.ConstPermPosArc, wsAddr, m2Node);
+  engine.echoSuppressor.registerCreatedConnectors([
+    { connectorAddr: m2Arc, srcAddr: wsAddr, trgAddr: m2Node, scType: ScType.ConstPermPosArc.value },
+  ]);
+  assert.ok(engine.echoSuppressor.getStats().stagedCount > 0, 'm2 setup: echo event must be staged');
+  await engine.unwatchStructure(sM2);
+  assert.equal(
+    engine.eventBridge.retiredSubscriptionCount,
+    3,
+    'm2 setup: retired snapshots must be retained while staged events exist',
+  );
+  const releasedM2 = engine.echoSuppressor.endMutation(m2Tok);
+  assert.equal(releasedM2.length, 0, 'm2: staged event was our own echo');
+  engine.eventBridge.pruneRetiredSubscriptionsIfIdle();
+  assert.equal(
+    engine.eventBridge.retiredSubscriptionCount,
+    0,
+    'm2: retiredSubSnapshotByEventId must be pruned to 0 immediately once idle',
+  );
 
   await engine.dispose();
   assert.equal(mem.activeEvents.size, 0);
   assert.equal(scheduler.pendingCount, 0);
 });
 
-test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watches), and M10 (dead extraWatchedStructures pruned)', async () => {
-  const { mem, scheduler, engine, errors } = createHarness();
+test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watches), and M10 (dead/recycled extraWatchedStructures & workspace pruned)', async () => {
+  const mem = new MockScMemory();
+  const scheduler = new FakeScheduler();
   const wsAddr = mem.seedKeynode('ostis_studio_workspace', ScType.ConstNodeStructure);
   const extraStruct = mem.seedKeynode('extra_struct_m10', ScType.ConstNodeStructure);
+
+  let holdNextCheckElements = false;
+  let failNextDestroyEvents = false;
+  const heldChecks: Array<() => void> = [];
+  const errors: ScServerError[] = [];
+  const engine = new OstisSyncEngine({
+    webSocketFactory: mem.createWebSocketFactory({
+      onSocket: (ws) => {
+        const origOnSend = ws.onSend;
+        ws.onSend = (raw, frame, sock) => {
+          if (holdNextCheckElements && !failNextDestroyEvents && frame.type === 'check_elements') {
+            holdNextCheckElements = false;
+            heldChecks.push(() => origOnSend?.(raw, frame, sock));
+            return;
+          }
+          if (
+            failNextDestroyEvents &&
+            frame.type === 'events' &&
+            typeof frame.payload === 'object' &&
+            frame.payload !== null &&
+            'delete' in frame.payload
+          ) {
+            failNextDestroyEvents = false;
+            sock.simulateJsonMessage({
+              id: frame.id,
+              status: 0,
+              event: 0,
+              payload: null,
+              errors: 'Simulated transient destroyEvents failure on Drop 1',
+            });
+            return;
+          }
+          origOnSend?.(raw, frame, sock);
+        };
+      },
+    }),
+    scheduler,
+    transportOptions: {
+      reconnectBaseDelayMs: 200,
+      reconnectMaxDelayMs: 800,
+      reconnectJitterRatio: 0,
+      handshakeTimeoutMs: 500,
+      requestTimeoutMs: 2_000,
+    },
+    onProtocolError: (e) => errors.push(e),
+  });
   const deltas: ScMemoryDelta[] = [];
   engine.subscribeDelta((d) => deltas.push(d));
 
@@ -1923,30 +1980,18 @@ test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watc
   const initialSubs = engine.eventBridge.activeSubscriptionCount;
   assert.equal(initialSubs, 6, '3 workspace + 3 extraStruct subscriptions');
 
-  // 1. C5: Double drop BEFORE first reconnect reconciliation finishes!
-  let holdCheckElements = true;
-  const heldChecks: Array<() => void> = [];
-  const origFactory = mem.createWebSocketFactory({
-    onSocket: (ws) => {
-      const origOnSend = ws.onSend;
-      ws.onSend = (raw, frame, sock) => {
-        if (holdCheckElements && frame.type === 'check_elements') {
-          holdCheckElements = false;
-          heldChecks.push(() => origOnSend?.(raw, frame, sock));
-          return;
-        }
-        origOnSend?.(raw, frame, sock);
-      };
-    },
-  });
-  void origFactory;
-
-  // Trigger Drop 1 -> reconnect -> Drop 2 immediately -> reconnect -> verify 0 leaked server subs!
+  // 1. C5: Double drop BEFORE first reconnect reconciliation finishes (with Drop 1 destroyEvents failing & check_elements paused mid-flight!)
+  failNextDestroyEvents = true;
+  holdNextCheckElements = true;
   mem.simulateNetworkDrop();
   await scheduler.advanceBy(250);
-  await flushMicrotasks(2);
-  // Drop 2 while Drop 1's reconnect reconciliation is mid-flight!
+  await flushMicrotasks(24);
+  assert.equal(heldChecks.length, 1, 'C5: Drop 1 reconnect must genuinely pause mid-flight on check_elements');
+  assert.equal(failNextDestroyEvents, false, 'C5: Drop 1 destroyEvents failure must have fired and restored stale IDs');
+
+  // Drop 2 while Drop 1's reconnect reconciliation is genuinely paused mid-flight!
   mem.simulateNetworkDrop();
+  heldChecks.shift()!();
   await scheduler.advanceBy(250);
   await flushMicrotasks(32);
   await engine.whenReady();
@@ -1981,12 +2026,18 @@ test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watc
     initialSubs,
     'M5: watches must be restored even after transient checkElements failure',
   );
+  assert.equal(
+    mem.activeEvents.size,
+    initialSubs,
+    'M5: pre-drop stale subscriptions must also be cleaned up in fallback',
+  );
   const liveAfterM5 = mem.seedKeynode('live_after_m5', ScType.ConstNode);
   mem.emitExternalCreateEdge(ScType.ConstPermPosArc, wsAddr, liveAfterM5);
   await advanceAndSettle(scheduler, 200, engine);
   assert.ok(deltas.some((d) => d.created.some((e) => e.scAddr === liveAfterM5)));
 
-  // 3. M10: Offline deletion of `extraStruct` + immediate recycle -> MUST be pruned on reconnect so recycled node is NOT watched as structure!
+  // 3. M10: Offline deletion of `extraStruct` + immediate LIFO recycle as plain `ConstNode` -> MUST be pruned on reconnect!
+  const subsBeforeRecycle = engine.eventBridge.activeSubscriptionCount;
   mem.simulateNetworkDrop();
   await mem.deleteElements([extraStruct]);
   let recycledAsPlain = 0;
@@ -1994,13 +2045,36 @@ test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watc
     recycledAsPlain = mem.seedNode(ScType.ConstNode);
   }
   assert.equal(recycledAsPlain, extraStruct);
-  // Also test offline deletion when NOT recycled (dead addr): use another extra struct
-  const deadExtra = mem.seedKeynode('dead_extra_m10', ScType.ConstNodeStructure);
   await scheduler.advanceBy(250);
   await flushMicrotasks(32);
   await engine.whenReady();
+  assert.equal(
+    engine.eventBridge.activeSubscriptionCount,
+    subsBeforeRecycle - 3,
+    'M10: extraStruct recycled into plain ConstNode while offline MUST be pruned on reconnect',
+  );
 
-  // Watch `deadExtra`, drop, delete `deadExtra` offline (do NOT recycle it), reconnect -> pruned to 3 workspace subs!
+  // Also verify offline deletion of `workspaceAddr` recycled into plain `ConstNode` triggers workspace refresh!
+  mem.simulateNetworkDrop();
+  await mem.deleteElements([wsAddr]);
+  let recycledWsAsPlain = 0;
+  for (let i = 0; i < 8 && recycledWsAsPlain !== wsAddr; i++) {
+    recycledWsAsPlain = mem.seedNode(ScType.ConstNode);
+  }
+  assert.equal(recycledWsAsPlain, wsAddr);
+  const freshWsAddr = mem.seedKeynode('ostis_studio_workspace', ScType.ConstNodeStructure);
+  assert.notEqual(freshWsAddr, wsAddr);
+  await scheduler.advanceBy(250);
+  await flushMicrotasks(32);
+  await engine.whenReady();
+  assert.equal(
+    engine.workspaceAddr,
+    freshWsAddr,
+    'M10/C8: workspaceAddr recycled into plain ConstNode while offline must re-resolve to fresh workspace',
+  );
+
+  // Also test offline deletion when NOT recycled (dead addr): use another extra struct
+  const deadExtra = mem.seedKeynode('dead_extra_m10', ScType.ConstNodeStructure);
   await engine.watchStructure(deadExtra);
   const subsWithDeadExtra = engine.eventBridge.activeSubscriptionCount;
   mem.simulateNetworkDrop();
@@ -2014,7 +2088,7 @@ test('Regression C5 (double drop 0 leaks), M5 (checkElements error restores watc
     'M10: dead extraWatchedStructures must be pruned on reconnect',
   );
 
-  // Live deletion of `extraStruct` (C8 + M10) also prunes it immediately!
+  // Live deletion of `liveExtra` (C8 + M10) also prunes it immediately!
   const liveExtra = mem.seedKeynode('live_extra_m10', ScType.ConstNodeStructure);
   await engine.watchStructure(liveExtra);
   const subsWithLiveExtra = engine.eventBridge.activeSubscriptionCount;
@@ -2094,9 +2168,21 @@ test('Regression C6 (pullStructure numericAddr), C7 (failed endpoint switch), C8
   assert.equal(engine.workspaceAddr, wsAddr, 'M1: both concurrent connect() callers must observe ready workspaceAddr');
   assert.ok(engine.keynodes.size > 0);
 
-  // 2. C6: pullStructure(numericAddr, { watch: false }) must NOT hijack workspaceAddr or write fake workspace ledger arcs!
+  // 2. C6: pullStructure(numericAddr, { watch: false }) must NOT hijack workspaceAddr, add watches, or write fake workspace ledger arcs!
+  const subsBeforeC6 = engine.eventBridge.activeSubscriptionCount;
+  const c6Deltas: ScMemoryDelta[] = [];
+  const unsubC6 = engine.subscribeDelta((d) => c6Deltas.push(d));
   const pulledOther = await engine.pullStructure(otherStruct, { watch: false });
   assert.equal(engine.workspaceAddr, wsAddr, 'C6: pullStructure(numericAddr) must NOT overwrite workspaceAddr');
+  assert.equal(
+    engine.eventBridge.activeSubscriptionCount,
+    subsBeforeC6,
+    'C6: pullStructure(..., { watch: false }) must NOT add subscriptions for otherStruct',
+  );
+  mem.emitExternalCreateEdge(ScType.ConstPermPosArc, otherStruct, mem.seedNode(ScType.ConstNode));
+  await advanceAndSettle(scheduler, 200, engine);
+  assert.equal(c6Deltas.length, 0, 'C6: watch: false must NOT deliver live events for otherStruct');
+  unsubC6();
   const pulledItemId = [...pulledOther.projection.elements.values()].find((e) => e.scAddr === otherItem)!.id;
   assert.equal(
     engine.ledger.getWorkspaceMembershipArc('ostis_studio_workspace', pulledItemId),
@@ -2394,6 +2480,292 @@ test('MockScMemory parity (Rule 3) & deterministic 50-round burst LIFO node<->pa
   assert.equal(errors.length, 0);
 
   await engine.dispose();
+  assert.equal(mem.activeEvents.size, 0);
+  assert.equal(scheduler.pendingCount, 0);
+});
+
+test('Deep review regressions: C3 nested-contour recycle & foreign-link isolation, live contour delete child survival, M2 watched_structure exactness, M3 shared mainIdtf, nested empty contours, and C8 autoWatch:false', async () => {
+  const mem = new MockScMemory();
+  const scheduler = new FakeScheduler();
+  const wsAddr = mem.seedKeynode('ostis_studio_workspace', ScType.ConstNodeStructure);
+
+  // 1. C3 nested-contour recycle + foreign link recycle isolation
+  {
+    const { engine, errors } = createHarness({ mem, scheduler });
+    const doc = createDocument();
+    const ctrl = new EditorController(doc);
+    const nVictim = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'c3_nested_victim' });
+    const lVictim = createNode(doc, {
+      scType: ScType.ConstNodeLink.value,
+      content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'v1' },
+    });
+    const deltas: ScMemoryDelta[] = [];
+    engine.subscribeDelta((d) => {
+      deltas.push(d);
+      const res = ctrl.applyExternalDelta(d, { recordInHistory: false });
+      assert.deepEqual(res.warnings, []);
+    });
+
+    await engine.connect('ws://127.0.0.1:8090');
+    const rep = await engine.pushProjection(projectDocumentSemantics(doc));
+    ctrl.bindScAddrs(rep.assignedAddrs);
+    const victimAddr = rep.assignedAddrs.get(nVictim.id)!;
+    const linkVictimAddr = rep.assignedAddrs.get(lVictim.id)!;
+    await advanceAndSettle(scheduler, 200, engine);
+
+    // 1a. Delete nVictim and recycle its exact ScAddr ONLY inside a brand-new contour cNew (no direct ws -> nNew arc!)
+    mem.emitExternalDelete([victimAddr]);
+    let recycledInsideContour = 0;
+    for (let i = 0; i < 8 && recycledInsideContour !== victimAddr; i++) {
+      recycledInsideContour = mem.seedNode(ScType.ConstNodeClass);
+    }
+    assert.equal(recycledInsideContour, victimAddr);
+    const cNewAddr = mem.seedKeynode('c3_new_parent_contour', ScType.ConstNodeStructure);
+    mem.seedEdge(ScType.ConstPermPosArc, cNewAddr, recycledInsideContour);
+    mem.emitExternalCreateEdge(ScType.ConstPermPosArc, wsAddr, cNewAddr);
+    await advanceAndSettle(scheduler, 200, engine);
+
+    assert.deepEqual(validateDocument(doc), []);
+    assert.equal(doc.elements.has(nVictim.id), false, 'Old nVictim must be deleted');
+    const projAfter1a = projectDocumentSemantics(doc);
+    const bCNew = [...projAfter1a.elements.values()].find((e) => e.scAddr === cNewAddr);
+    const bRecycled = [...projAfter1a.elements.values()].find((e) => e.scAddr === victimAddr);
+    assert.ok(bCNew !== undefined && bCNew.kind === 'contour');
+    assert.ok(
+      bRecycled !== undefined && bRecycled.parentId === bCNew.id && bRecycled.scType === ScType.ConstNodeClass.value,
+      'C3: recycled child inside newly expanded contour must NOT be dropped',
+    );
+
+    // 1b. Same-batch BeforeChangeLinkContent + BeforeEraseElement + foreign recycle outside workspace -> 0 foreign hydration / ledger pollution
+    const mainIdtfsBefore = engine.ledger.getStats().mainIdtfRecords;
+    mem.emitExternalSetLinkContent(linkVictimAddr, 'transient', 'string');
+    mem.emitExternalDelete([linkVictimAddr]);
+    let foreignRecycled = 0;
+    for (let i = 0; i < 8 && foreignRecycled !== linkVictimAddr; i++) {
+      foreignRecycled = mem.seedNode(ScType.ConstNode);
+    }
+    assert.equal(foreignRecycled, linkVictimAddr);
+    mem.seedMainIdtf(foreignRecycled, 'lang_ru', 'Чужой узел агента');
+    await advanceAndSettle(scheduler, 200, engine);
+
+    assert.equal(doc.elements.has(lVictim.id), false);
+    assert.equal(
+      [...doc.elements.values()].some((e) => e.scAddr === foreignRecycled),
+      false,
+      'Foreign node recycling deleted link outside workspace must NOT appear on canvas',
+    );
+    assert.equal(
+      engine.ledger.getStats().mainIdtfRecords,
+      mainIdtfsBefore,
+      'Foreign recycled node must NOT pollute AuxAddrLedger',
+    );
+    assert.equal(errors.length, 0);
+    await engine.dispose();
+  }
+
+  // 2. Live contour deletion detaches surviving child & promotes multi-contour child cleanly on EditorController
+  {
+    const { engine, errors } = createHarness({ mem, scheduler });
+    const doc = createDocument();
+    const ctrl = new EditorController(doc);
+    const c1 = createContour(doc, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ],
+      systemIdtf: 'live_del_c1',
+    });
+    const c2 = createContour(doc, {
+      points: [
+        { x: 140, y: 0 },
+        { x: 240, y: 0 },
+        { x: 240, y: 100 },
+        { x: 140, y: 100 },
+      ],
+      systemIdtf: 'live_del_c2',
+    });
+    const nShared = createNode(doc, { parentId: c1.id, scType: ScType.ConstNode.value, systemIdtf: 'shared_child' });
+    createNode(doc, { parentId: c2.id, scType: ScType.ConstNode.value, visualAliasOfId: nShared.id });
+
+    engine.subscribeDelta((d) => {
+      const res = ctrl.applyExternalDelta(d, { recordInHistory: false });
+      assert.deepEqual(res.warnings, [], `Live contour delete warnings: ${res.warnings.join('; ')}`);
+    });
+
+    await engine.connect('ws://127.0.0.1:8090');
+    const rep = await engine.pushProjection(projectDocumentSemantics(doc));
+    ctrl.bindScAddrs(rep.assignedAddrs);
+    const c1Addr = rep.assignedAddrs.get(c1.id)!;
+    await advanceAndSettle(scheduler, 200, engine);
+
+    mem.emitExternalDelete([c1Addr]);
+    await advanceAndSettle(scheduler, 200, engine);
+
+    assert.deepEqual(validateDocument(doc), []);
+    assert.equal(doc.elements.has(c1.id), false);
+    const projAfter = projectDocumentSemantics(doc);
+    const surviving = projAfter.elements.get(nShared.id)!;
+    assert.equal(surviving.parentId, c2.id, 'Surviving multi-contour child must promote to c2 on live c1 delete');
+    assert.deepEqual(surviving.memberContourIds, [c2.id]);
+    assert.equal(errors.length, 0);
+    await engine.dispose();
+  }
+
+  // 3. M2 exact watched_structure membership (non-membership CommonArc erase + multi-structure survival) + C8 under autoWatch:false
+  {
+    const { engine, errors } = createHarness({ mem, scheduler, autoWatch: false });
+    const deltas: ScMemoryDelta[] = [];
+    engine.subscribeDelta((d) => deltas.push(d));
+    await engine.connect('ws://127.0.0.1:8090');
+
+    const extra1 = mem.seedKeynode('m2_exact_extra_1', ScType.ConstNodeStructure);
+    const extra2 = mem.seedKeynode('m2_exact_extra_2', ScType.ConstNodeStructure);
+    await engine.watchStructure(extra1);
+    await engine.watchStructure(extra2);
+
+    const mNode = mem.seedKeynode('m2_dual_member', ScType.ConstNode);
+    const arc1 = mem.emitExternalCreateEdge(ScType.ConstPermPosArc, extra1, mNode);
+    const arc2 = mem.emitExternalCreateEdge(ScType.ConstPermPosArc, extra2, mNode);
+    await advanceAndSettle(scheduler, 200, engine);
+    assert.equal(deltas.length, 1);
+    assert.equal(deltas[0]!.created[0]!.scAddr, mNode);
+
+    // Non-membership CommonArc extra1 => mNode created & erased MUST NOT delete mNode!
+    const badArc = mem.emitExternalCreateEdge(ScType.ConstCommonArc, extra1, mNode);
+    mem.emitExternalDelete([badArc]);
+    await advanceAndSettle(scheduler, 200, engine);
+    assert.equal(deltas.length, 1, 'M2: non-membership CommonArc erase on watched_structure must NOT delete member');
+
+    // Detach from extra1 only -> mNode MUST survive because extra2 -> mNode is still live!
+    mem.emitExternalDelete([arc1]);
+    await advanceAndSettle(scheduler, 200, engine);
+    assert.equal(deltas.length, 1, 'M2: detaching from 1 of 2 watched structures must keep member alive');
+
+    // Detach from extra2 -> now mNode is removed from canvas!
+    mem.emitExternalDelete([arc2]);
+    await advanceAndSettle(scheduler, 200, engine);
+    assert.equal(deltas.length, 2);
+    assert.equal(deltas[1]!.deletedIds.length, 1);
+
+    // C8 under autoWatch: false -> live erase of extra1 & extra2 still drains subscriptions to 0!
+    mem.emitExternalDelete([extra1, extra2]);
+    await advanceAndSettle(scheduler, 200, engine);
+    await engine.whenReady();
+    assert.equal(engine.eventBridge.activeSubscriptionCount, 0);
+    assert.equal(mem.activeEvents.size, 0, 'C8: live erase under autoWatch:false must drain orphaned server subs');
+    assert.equal(errors.length, 0);
+    await engine.dispose();
+  }
+
+  // 4. M3 shared multi-language nrel_main_idtf link under watchElementConnectors: true folds with 0 raw leaks
+  {
+    const errors: ScServerError[] = [];
+    const engine = new OstisSyncEngine({
+      webSocketFactory: mem.createWebSocketFactory(),
+      scheduler,
+      watchElementConnectors: true,
+      onProtocolError: (e) => errors.push(e),
+    });
+    const deltas: ScMemoryDelta[] = [];
+    engine.subscribeDelta((d) => deltas.push(d));
+    await engine.connect('ws://127.0.0.1:8090');
+
+    const doc = createDocument();
+    const nTarget = createNode(doc, { scType: ScType.ConstNode.value, systemIdtf: 'm3_shared_target' });
+    const rep = await engine.pushProjection(projectDocumentSemantics(doc));
+    const nTargetAddr = rep.assignedAddrs.get(nTarget.id)!;
+    await advanceAndSettle(scheduler, 200, engine);
+    assert.equal(deltas.length, 0);
+
+    const nrelMain = mem.seedKeynode('nrel_main_idtf', ScType.ConstNodeNonRole);
+    const langRu = mem.seedKeynode('lang_ru', ScType.ConstNodeClass);
+    const langEn = mem.seedKeynode('lang_en', ScType.ConstNodeClass);
+    const sharedLink = mem.seedLink(ScType.ConstNodeLink, 'OSTIS', 'string');
+    const sharedArc = mem.emitExternalCreateEdge(ScType.ConstCommonArc, nTargetAddr, sharedLink);
+    mem.seedEdge(ScType.ConstPermPosArc, nrelMain, sharedArc);
+    mem.seedEdge(ScType.ConstPermPosArc, langRu, sharedLink);
+    mem.seedEdge(ScType.ConstPermPosArc, langEn, sharedLink);
+    await advanceAndSettle(scheduler, 200, engine);
+
+    assert.equal(deltas.length, 1);
+    assert.equal(deltas[0]!.created.length, 0, 'M3: shared multi-lang nrel_main_idtf must NOT leak raw link/pair');
+    assert.deepEqual(deltas[0]!.updated.find((e) => e.id === nTarget.id)?.mainIdtfs, {
+      lang_ru: 'OSTIS',
+      lang_en: 'OSTIS',
+    });
+    assert.equal(errors.length, 0);
+    await engine.dispose();
+  }
+
+  // 5. Multi-level nested empty contours (`cOuter` -> `cInner` -> `n1`) promoted atomically in ONE batch
+  {
+    const a = createHarness({ mem, scheduler });
+    const b = createHarness({ mem, scheduler });
+    const docA = createDocument();
+    const ctrlA = new EditorController(docA);
+    const ctrlB = new EditorController(createDocument());
+    b.engine.subscribeDelta((d) => {
+      const res = ctrlB.applyExternalDelta(d, { recordInHistory: false });
+      assert.deepEqual(res.warnings, [], `Nested empty contour warnings: ${res.warnings.join('; ')}`);
+    });
+    await a.engine.connect('ws://127.0.0.1:8090');
+    await b.engine.connect('ws://127.0.0.1:8090');
+
+    const cOuter = createContour(docA, {
+      points: [
+        { x: 0, y: 0 },
+        { x: 240, y: 0 },
+        { x: 240, y: 180 },
+        { x: 0, y: 180 },
+      ],
+      systemIdtf: 'nested_empty_outer',
+    });
+    const cInner = createContour(docA, {
+      points: [
+        { x: 20, y: 20 },
+        { x: 160, y: 20 },
+        { x: 160, y: 120 },
+        { x: 20, y: 120 },
+      ],
+      systemIdtf: 'nested_empty_inner',
+    });
+    const nLeaf = createNode(docA, { scType: ScType.ConstNode.value, systemIdtf: 'nested_empty_leaf' });
+
+    const rep0 = await a.engine.pushProjection(projectDocumentSemantics(docA));
+    ctrlA.bindScAddrs(rep0.assignedAddrs);
+    const outerAddr = rep0.assignedAddrs.get(cOuter.id)!;
+    const innerAddr = rep0.assignedAddrs.get(cInner.id)!;
+    const leafAddr = rep0.assignedAddrs.get(nLeaf.id)!;
+    await advanceAndSettle(scheduler, 250, a.engine, b.engine);
+
+    const prevA = projectDocumentSemantics(docA);
+    cInner.parentId = cOuter.id;
+    nLeaf.parentId = cInner.id;
+    const nextA = projectDocumentSemantics(docA);
+    await a.engine.applyDelta(computeSemanticDelta(prevA, nextA, { ignoreScAddr: true }), {
+      projection: nextA,
+      previousProjection: prevA,
+    });
+    await advanceAndSettle(scheduler, 250, a.engine, b.engine);
+
+    const docB = ctrlB.getDocument();
+    assert.deepEqual(validateDocument(docB), []);
+    const projB = projectDocumentSemantics(docB);
+    const bOuter = [...projB.elements.values()].find((e) => e.scAddr === outerAddr)!;
+    const bInner = [...projB.elements.values()].find((e) => e.scAddr === innerAddr)!;
+    const bLeaf = [...projB.elements.values()].find((e) => e.scAddr === leafAddr)!;
+    assert.equal(bOuter.kind, 'contour');
+    assert.equal(bInner.kind, 'contour');
+    assert.equal(bInner.parentId, bOuter.id);
+    assert.equal(bLeaf.parentId, bInner.id);
+    assert.equal(a.errors.length, 0);
+    assert.equal(b.errors.length, 0);
+    await a.engine.dispose();
+    await b.engine.dispose();
+  }
+
   assert.equal(mem.activeEvents.size, 0);
   assert.equal(scheduler.pendingCount, 0);
 });

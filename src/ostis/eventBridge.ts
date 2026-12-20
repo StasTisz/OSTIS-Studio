@@ -17,8 +17,11 @@ import {
   clampBridgeInt,
   collectMissingWatchSpecs,
   createSubscriptionsChunked,
+  destroyEventIdsWithOrphanTracking,
   diffActiveWatches,
   emptyTrackedContext,
+  pruneWatchedStructureArcsByStructures,
+  recordWatchedStructureArc,
   rememberRetiredSub,
   retireSubscriptionsForErasedAddrs,
   type ActiveEventSubscription,
@@ -27,6 +30,7 @@ import {
   type EventBridgeTrackedContext,
   type ScEventBridgePort,
   type ScEventHydrationPort,
+  type WatchedStructureArcMap,
 } from './eventBridgeWatches.ts';
 import { createDefaultScheduler, notifyListeners } from './transportHelpers.ts';
 import {
@@ -68,6 +72,7 @@ export class EventBridge {
   private readonly activeByEventId = new Map<number, ActiveEventSubscription>();
   private readonly retiredSubSnapshotByEventId = new Map<number, ActiveEventSubscription>();
   private readonly orphanedEventIdsToDestroy = new Set<number>();
+  private readonly watchedStructureArcs: WatchedStructureArcMap = new Map();
 
   private pendingEvents: ObservedScEvent[] = [];
   private pendingHead = 0;
@@ -118,6 +123,24 @@ export class EventBridge {
     return this.pendingEvents.length - this.pendingHead;
   }
 
+  /** Number of retired subscription snapshots retained while staged/pending events drain. */
+  get retiredSubscriptionCount(): number {
+    return this.retiredSubSnapshotByEventId.size;
+  }
+
+  /** Seeds known `structAddr -> memberAddr` membership arcs for an extra watched structure. */
+  recordWatchedStructureArcs(structAddr: ScAddr, arcByMemberAddr: ReadonlyMap<ScAddr, ScAddr> | undefined): void {
+    if (arcByMemberAddr === undefined) return;
+    for (const [memberAddr, arcAddr] of arcByMemberAddr) {
+      recordWatchedStructureArc(this.watchedStructureArcs, structAddr, memberAddr, arcAddr);
+    }
+  }
+
+  /** Prunes cached extra-structure membership arcs for unwatched or erased structures. */
+  clearWatchedStructures(structAddrs: readonly ScAddr[]): void {
+    pruneWatchedStructureArcsByStructures(this.watchedStructureArcs, structAddrs);
+  }
+
   /** Snapshot of all currently active server subscription IDs (`0` included). */
   getActiveEventIds(): number[] {
     return [...this.activeByEventId.keys()];
@@ -160,14 +183,13 @@ export class EventBridge {
         }
       }
       if (allDeleteIds.size > 0) {
-        const deleteList = [...allDeleteIds];
-        try {
-          await this.client.destroyEvents(deleteList, options);
-          for (const id of deleteList) this.orphanedEventIdsToDestroy.delete(id);
-        } catch (err) {
-          for (const id of deleteList) this.orphanedEventIdsToDestroy.add(id);
-          this.reportError('RPC_ERROR', 'Failed to destroy obsolete ScEvent subscriptions', err);
-        }
+        await destroyEventIdsWithOrphanTracking(
+          this.client,
+          [...allDeleteIds],
+          this.orphanedEventIdsToDestroy,
+          options,
+          (err) => this.reportError('RPC_ERROR', 'Failed to destroy obsolete ScEvent subscriptions', err),
+        );
       }
 
       if (this.lifecycleEpoch !== startEpoch || seq !== this.reconcileSeq) return;
@@ -216,15 +238,9 @@ export class EventBridge {
    */
   onTransportLost(): number[] {
     this.lifecycleEpoch++;
-    this.clearBatchTimer();
-    this.pendingEvents.length = 0;
-    this.pendingHead = 0;
-    this.batchStartedAt = null;
+    this.clearPendingState();
     const staleIds = new Set<number>([...this.activeByEventId.keys(), ...this.orphanedEventIdsToDestroy]);
-    this.activeByKey.clear();
-    this.activeByEventId.clear();
-    this.orphanedEventIdsToDestroy.clear();
-    this.retiredSubSnapshotByEventId.clear();
+    this.clearSubscriptionTables(true);
     return [...staleIds];
   }
 
@@ -242,15 +258,9 @@ export class EventBridge {
   /** Cancels timers/buffers and clears all desired & active subscriptions locally without sending RPCs. */
   resetLocalState(): void {
     this.lifecycleEpoch++;
-    this.clearBatchTimer();
-    this.pendingEvents.length = 0;
-    this.pendingHead = 0;
-    this.batchStartedAt = null;
+    this.clearPendingState();
     this.desiredWatches.clear();
-    this.activeByKey.clear();
-    this.activeByEventId.clear();
-    this.orphanedEventIdsToDestroy.clear();
-    this.retiredSubSnapshotByEventId.clear();
+    this.clearSubscriptionTables(true);
   }
 
   /**
@@ -259,25 +269,16 @@ export class EventBridge {
    */
   destroyAll(options?: ScRpcCallOptions): Promise<void> {
     this.lifecycleEpoch++;
-    this.clearBatchTimer();
-    this.pendingEvents.length = 0;
-    this.pendingHead = 0;
-    this.batchStartedAt = null;
+    this.clearPendingState();
     this.desiredWatches.clear();
+    this.watchedStructureArcs.clear();
 
     return this.enqueueSubOp(async () => {
       const ids = [...new Set<number>([...this.activeByEventId.keys(), ...this.orphanedEventIdsToDestroy])];
-      this.activeByKey.clear();
-      this.activeByEventId.clear();
-      this.retiredSubSnapshotByEventId.clear();
-      if (ids.length === 0) return;
-      try {
-        await this.client.destroyEvents(ids, options);
-        for (const id of ids) this.orphanedEventIdsToDestroy.delete(id);
-      } catch (err) {
-        for (const id of ids) this.orphanedEventIdsToDestroy.add(id);
-        this.reportError('RPC_ERROR', 'Best-effort destroyEvents failed during EventBridge.destroyAll', err);
-      }
+      this.clearSubscriptionTables(false);
+      await destroyEventIdsWithOrphanTracking(this.client, ids, this.orphanedEventIdsToDestroy, options, (err) =>
+        this.reportError('RPC_ERROR', 'Best-effort destroyEvents failed during EventBridge.destroyAll', err),
+      );
     });
   }
 
@@ -355,6 +356,21 @@ export class EventBridge {
     }, delayMs);
   }
 
+  private clearSubscriptionTables(clearOrphans: boolean): void {
+    this.activeByKey.clear();
+    this.activeByEventId.clear();
+    this.retiredSubSnapshotByEventId.clear();
+    this.watchedStructureArcs.clear();
+    if (clearOrphans) this.orphanedEventIdsToDestroy.clear();
+  }
+
+  private clearPendingState(): void {
+    this.clearBatchTimer();
+    this.pendingEvents.length = 0;
+    this.pendingHead = 0;
+    this.batchStartedAt = null;
+  }
+
   private clearBatchTimer(): void {
     if (this.batchTimer !== null) {
       this.scheduler.clearTimeout(this.batchTimer);
@@ -391,6 +407,7 @@ export class EventBridge {
             puller: this.puller,
             ledger: this.ledger,
             isStale: () => this.lifecycleEpoch !== startEpoch,
+            watchedStructureArcs: this.watchedStructureArcs,
             onErasedAddrs: (addrs) =>
               retireSubscriptionsForErasedAddrs({
                 erasedAddrs: addrs,
@@ -454,15 +471,8 @@ export class EventBridge {
         this.activeByKey.set(spec.key, record);
         this.activeByEventId.set(eventId, record);
       },
-      rollbackIds: async (ids) => {
-        if (ids.length === 0) return;
-        try {
-          await this.client.destroyEvents(ids, options);
-        } catch (rollbackErr) {
-          for (const id of ids) this.orphanedEventIdsToDestroy.add(id);
-          void rollbackErr;
-        }
-      },
+      rollbackIds: (ids) =>
+        destroyEventIdsWithOrphanTracking(this.client, ids, this.orphanedEventIdsToDestroy, options),
       options,
     });
   }

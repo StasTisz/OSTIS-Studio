@@ -81,6 +81,7 @@ export interface PullResult {
   readonly rootAddr: ScAddr;
   readonly truncated: boolean;
   readonly totalEdgeCount?: number;
+  readonly rootMembershipArcByAddr?: ReadonlyMap<ScAddr, ScAddr>;
   readonly warnings: readonly string[];
 }
 

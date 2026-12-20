@@ -34,7 +34,7 @@ export interface ObservedScEvent {
 export interface EchoSuppressorOptions {
   /** Lifetime in ms for registered echo signatures (default `5_000`). */
   readonly ttlMs?: number;
-  /** Maximum tracked exact/erase signatures before FIFO eviction (default `4_096`). */
+  /** Maximum tracked exact/erase signatures before FIFO eviction (default `65_536`). */
   readonly maxSignatures?: number;
   /** Maximum events buffered while mutations are in-flight before oldest-drop protection (default `4_096`). */
   readonly maxStagedEvents?: number;

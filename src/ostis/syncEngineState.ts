@@ -347,6 +347,9 @@ export function collectInvalidatedSystemIdtfs(
     const prev = trackedElementsById.get(delId);
     if (prev !== undefined && prev.systemIdtf.length > 0) out.push(prev.systemIdtf);
   }
+  for (const createdEl of delta.created) {
+    if (createdEl.systemIdtf.length > 0) out.push(createdEl.systemIdtf);
+  }
   for (const nextEl of delta.updated) {
     const prev = trackedElementsById.get(nextEl.id);
     if (prev !== undefined && prev.systemIdtf !== nextEl.systemIdtf) {

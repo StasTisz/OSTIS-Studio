@@ -122,11 +122,19 @@ export class GraphPuller {
       ledger: options?.ledger,
     });
 
+    const rootMembershipArcByAddr = new Map<ScAddr, ScAddr>();
+    for (const raw of rawElements.values()) {
+      if (raw.rootMembershipArcAddr !== undefined && raw.rootMembershipArcAddr > 0) {
+        rootMembershipArcByAddr.set(raw.addr, raw.rootMembershipArcAddr);
+      }
+    }
+
     return {
       projection: assembled.projection,
       delta: assembled.delta,
       rootAddr,
       truncated,
+      rootMembershipArcByAddr,
       warnings: [...warnings, ...assembled.warnings],
     };
   }

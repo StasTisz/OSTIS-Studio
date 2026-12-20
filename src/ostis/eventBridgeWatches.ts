@@ -393,3 +393,61 @@ export function collectMissingWatchSpecs(
   }
   return missing;
 }
+
+/** Tracks observed `extraWatchedStructure -> member` membership arcs (`memberAddr -> Map<structAddr, arcAddr>`). */
+export type WatchedStructureArcMap = Map<ScAddr, Map<ScAddr, ScAddr>>;
+
+/** Records a confirmed `ConstPermPosArc` attaching `memberAddr` to an extra watched structure `structAddr`. */
+export function recordWatchedStructureArc(
+  map: WatchedStructureArcMap,
+  structAddr: ScAddr,
+  memberAddr: ScAddr,
+  arcAddr: ScAddr,
+): void {
+  if (!isValidScAddr(structAddr, false) || !isValidScAddr(memberAddr, false) || !isValidScAddr(arcAddr, false)) return;
+  let structs = map.get(memberAddr);
+  if (structs === undefined) {
+    structs = new Map<ScAddr, ScAddr>();
+    map.set(memberAddr, structs);
+  }
+  structs.set(structAddr, arcAddr);
+}
+
+/** Removes a recorded `(structAddr, memberAddr)` extra-structure membership arc. */
+export function removeWatchedStructureArc(map: WatchedStructureArcMap, structAddr: ScAddr, memberAddr: ScAddr): void {
+  const structs = map.get(memberAddr);
+  if (structs === undefined) return;
+  structs.delete(structAddr);
+  if (structs.size === 0) map.delete(memberAddr);
+}
+
+/** Prunes all tracked membership arcs belonging to unwatched or erased extra structures. */
+export function pruneWatchedStructureArcsByStructures(
+  map: WatchedStructureArcMap,
+  structAddrs: readonly ScAddr[],
+): void {
+  if (structAddrs.length === 0 || map.size === 0) return;
+  const targets = new Set<ScAddr>(structAddrs);
+  for (const [memberAddr, structs] of [...map]) {
+    for (const sAddr of targets) structs.delete(sAddr);
+    if (structs.size === 0) map.delete(memberAddr);
+  }
+}
+
+/** Best-effort destroys `ids`, removing successes from `orphaned` and retaining failures for retry (M8). */
+export async function destroyEventIdsWithOrphanTracking(
+  client: Pick<ScEventBridgePort, 'destroyEvents'>,
+  ids: readonly number[],
+  orphaned: Set<number>,
+  options?: ScRpcCallOptions,
+  onError?: (err: unknown) => void,
+): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    await client.destroyEvents(ids, options);
+    for (const id of ids) orphaned.delete(id);
+  } catch (err) {
+    for (const id of ids) orphaned.add(id);
+    onError?.(err);
+  }
+}

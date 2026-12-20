@@ -224,16 +224,20 @@ export async function runReconnectReconciliation(ctx: ReconnectReconcileContext)
       }
     }
 
-    if (wsCheckIdx >= 0 && types[wsCheckIdx]!.value === 0) {
+    const wsType = wsCheckIdx >= 0 ? types[wsCheckIdx] : undefined;
+    if (wsCheckIdx >= 0 && (wsType === undefined || !wsType.isStructure() || !wsType.isConst())) {
       if (ctx.workspaceIdtf.length > 0) ctx.keynodes.invalidate(ctx.workspaceIdtf);
       ctx.onWorkspaceAddrDead();
       needsWorkspaceRefresh = true;
     }
 
-    // M10: Prune extra watched structures that vanished while offline.
+    // M10: Prune extra watched structures that vanished or were recycled into non-structures while offline.
     const deadExtra: ScAddr[] = [];
     for (let i = extraCheckStart; i < checkAddrs.length; i++) {
-      if (types[i]!.value === 0) deadExtra.push(checkAddrs[i]!);
+      const extraType = types[i];
+      if (extraType === undefined || !extraType.isStructure() || !extraType.isConst()) {
+        deadExtra.push(checkAddrs[i]!);
+      }
     }
     if (deadExtra.length > 0) ctx.onExtraStructuresDead(deadExtra);
 
@@ -441,6 +445,7 @@ export class SyncReconnectCoordinator {
         onWorkspaceAddrDead: this.host.onResetWorkspace,
         onExtraStructuresDead: (deadAddrs) => {
           for (const addr of deadAddrs) this.host.extraWatchedStructures.delete(addr);
+          this.host.eventBridge.clearWatchedStructures(deadAddrs);
         },
         onOfflineDelta: (delta) => this.host.hub.emitDelta(delta),
         refreshWorkspaceWatch: this.host.refreshWorkspaceWatch,
@@ -449,8 +454,18 @@ export class SyncReconnectCoordinator {
     } catch (err) {
       if (isStale()) return;
       this.host.hub.emitWrappedError('Reconnect reconciliation', err);
-      // M5: Best-effort restore watches so transient RPC failures never leave live sync silently dead.
+      // M5: Best-effort destroy pre-drop stale event IDs and restore watches so transient RPC failures
+      // never leak server subscriptions or leave live sync silently dead.
       if (this.host.transport.status === 'connected') {
+        const remainingStale = this.takeStaleEventIds();
+        if (remainingStale.length > 0) {
+          try {
+            await this.host.client.destroyEvents(remainingStale);
+          } catch (cleanupErr) {
+            this.restoreStaleEventIds(remainingStale);
+            void cleanupErr;
+          }
+        }
         try {
           if (this.host.autoWatch) await this.host.reconcileWatches();
           else await this.host.eventBridge.resubscribeAll();

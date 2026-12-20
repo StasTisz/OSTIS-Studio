@@ -8,8 +8,21 @@ import type { ScAddr, ScMemoryDelta } from '../core/ostisBoundary.ts';
 import type { ScType } from '../core/scType.ts';
 import type { AuxAddrLedger } from './auxAddrLedger.ts';
 import type { ObservedScEvent } from './echoSuppressor.ts';
-import { classifyEventBatch, reconcileHydratedEventDelta, type ClassifiedEventBatch } from './eventBridgeHelpers.ts';
-import type { ActiveEventSubscription, EventBridgeTrackedContext, ScEventHydrationPort } from './eventBridgeWatches.ts';
+import {
+  classifyEventBatch,
+  isSharedMainIdtfArc,
+  mergeHydratedProjections,
+  reconcileHydratedEventDelta,
+  type ClassifiedEventBatch,
+} from './eventBridgeHelpers.ts';
+import {
+  recordWatchedStructureArc,
+  removeWatchedStructureArc,
+  type ActiveEventSubscription,
+  type EventBridgeTrackedContext,
+  type ScEventHydrationPort,
+  type WatchedStructureArcMap,
+} from './eventBridgeWatches.ts';
 import type { ScRpcCallOptions } from './types.ts';
 
 function isStructureMembershipArcType(scType: ScType | undefined): boolean {
@@ -17,6 +30,7 @@ function isStructureMembershipArcType(scType: ScType | undefined): boolean {
 }
 
 interface DeferredAuxConnectorCandidate {
+  readonly subscribedAddr: ScAddr;
   readonly connectorAddr: ScAddr;
   readonly otherAddr: ScAddr;
 }
@@ -26,6 +40,7 @@ function resolveObservedStructureAndConnectorOps(
   liveTypeByAddr: ReadonlyMap<ScAddr, ScType>,
   ctx: EventBridgeTrackedContext,
   ledger: AuxAddrLedger,
+  watchedStructureArcs: WatchedStructureArcMap,
 ): DeferredAuxConnectorCandidate[] {
   for (const op of classified.structureArcOps) {
     if (op.kind === 'add') {
@@ -90,7 +105,10 @@ function resolveObservedStructureAndConnectorOps(
         if (addedStructs.size === 0) classified.addedWatchedStructureMembers.delete(op.memberAddr);
         continue;
       }
-      if (ctx.existingIdByAddr.has(op.memberAddr) && !ledger.isAuxAddr(op.connectorAddr)) {
+      // M2/M4 parity: require an exact recorded watched-structure membership arc match so non-membership
+      // `watchedStruct => member` CommonArcs never falsely delete elements from the canvas.
+      const knownArc = watchedStructureArcs.get(op.memberAddr)?.get(op.structureAddr);
+      if (ctx.existingIdByAddr.has(op.memberAddr) && knownArc !== undefined && knownArc === op.connectorAddr) {
         let removed = classified.removedWatchedStructureMembers.get(op.memberAddr);
         if (removed === undefined) {
           removed = new Set<ScAddr>();
@@ -169,7 +187,11 @@ function resolveObservedStructureAndConnectorOps(
       add.subscribedAddr > 0
     ) {
       classified.directlyChangedAddrs.add(add.subscribedAddr);
-      deferredAuxCandidates.push({ connectorAddr: add.connectorAddr, otherAddr: add.otherAddr });
+      deferredAuxCandidates.push({
+        subscribedAddr: add.subscribedAddr,
+        connectorAddr: add.connectorAddr,
+        otherAddr: add.otherAddr,
+      });
       continue;
     }
     if (add.connectorAddr > 0) classified.generatedAddrs.add(add.connectorAddr);
@@ -195,6 +217,7 @@ export async function hydrateObservedEventBatch(params: {
   readonly puller: ScEventHydrationPort;
   readonly ledger: AuxAddrLedger;
   readonly isStale: () => boolean;
+  readonly watchedStructureArcs?: WatchedStructureArcMap;
   readonly onErasedAddrs?: (erasedAddrs: readonly ScAddr[]) => void;
   readonly onWatchedStructureErased?: (erasedStructureAddrs: readonly ScAddr[]) => void;
 }): Promise<ScMemoryDelta | null> {
@@ -209,6 +232,7 @@ export async function hydrateObservedEventBatch(params: {
     onErasedAddrs,
     onWatchedStructureErased,
   } = params;
+  const watchedStructureArcs: WatchedStructureArcMap = params.watchedStructureArcs ?? new Map();
   const classified = classifyEventBatch(batch, getSubscription);
   const ctx = getTrackedContext();
 
@@ -237,7 +261,18 @@ export async function hydrateObservedEventBatch(params: {
     }
   }
 
-  const deferredAuxCandidates = resolveObservedStructureAndConnectorOps(classified, liveTypeByAddr, ctx, ledger);
+  const deferredAuxCandidates = resolveObservedStructureAndConnectorOps(
+    classified,
+    liveTypeByAddr,
+    ctx,
+    ledger,
+    watchedStructureArcs,
+  );
+  for (const [memberAddr, structs] of classified.addedWatchedStructureMembers) {
+    for (const [structAddr, arcAddr] of structs) {
+      recordWatchedStructureArc(watchedStructureArcs, structAddr, memberAddr, arcAddr);
+    }
+  }
 
   // Retire local subscription records for any element that received `BeforeEraseElement`:
   // `sc-machine` unregisters subscriptions on erased elements, so recycled `ScAddr`s MUST be re-subscribed!
@@ -261,10 +296,11 @@ export async function hydrateObservedEventBatch(params: {
 
   const deletedIds = new Set<string>();
   const deadAddrs: ScAddr[] = [];
-  const recycledReaddedAddrs = new Set<ScAddr>();
+  const recycledLiveAddrs = new Set<ScAddr>();
 
   const markDeadAddr = (addr: ScAddr): void => {
     deadAddrs.push(addr);
+    watchedStructureArcs.delete(addr);
     const localId = ctx.existingIdByAddr.get(addr);
     if (localId !== undefined) {
       deletedIds.add(localId);
@@ -274,17 +310,19 @@ export async function hydrateObservedEventBatch(params: {
   };
 
   // C3: `BeforeEraseElement` ALWAYS marks the previous element dead even if `sc-machine` immediately
-  // recycled `addr` from its LIFO free-list within the same debounce window. If the recycled `addr` was
-  // re-added to a watched structure, track it in `recycledReaddedAddrs` so it hydrates as a brand-new element.
+  // recycled `addr` from its LIFO free-list within the same debounce window.
+  // - Drop obsolete `directlyChangedAddrs` for erased addrs (unless re-added via `generatedAddrs`) so an
+  //   unrelated foreign element recycling `addr` outside our workspace is never hydrated into `ledger`.
+  // - Track all live erased addrs in `recycledLiveAddrs` so any recycled element legitimately discovered
+  //   via `generatedAddrs` OR `expandStructures` (e.g. child of a newly created contour) hydrates as fresh!
   for (const addr of classified.erasedAddrs) {
     markDeadAddr(addr);
-    const readdedToWatched =
-      classified.addedWorkspaceMembers.has(addr) ||
-      (classified.addedWatchedStructureMembers.get(addr)?.size ?? 0) > 0 ||
-      (classified.addedContourMembers.get(addr)?.size ?? 0) > 0;
+    if (!classified.generatedAddrs.has(addr)) {
+      classified.directlyChangedAddrs.delete(addr);
+    }
     const t = liveTypeByAddr.get(addr);
-    if (readdedToWatched && t !== undefined && t.value > 0) {
-      recycledReaddedAddrs.add(addr);
+    if (t !== undefined && t.value > 0) {
+      recycledLiveAddrs.add(addr);
     }
   }
 
@@ -323,7 +361,8 @@ export async function hydrateObservedEventBatch(params: {
         (classified.addedContourMembers.get(memberAddr)?.size ?? 0) > 0;
       const readdedElsewhere =
         classified.addedWorkspaceMembers.has(memberAddr) ||
-        (classified.addedWatchedStructureMembers.get(memberAddr)?.size ?? 0) > 0;
+        (classified.addedWatchedStructureMembers.get(memberAddr)?.size ?? 0) > 0 ||
+        (watchedStructureArcs.get(memberAddr)?.size ?? 0) > 0;
       if (!hasRemainingContour && !readdedElsewhere) {
         deletedIds.add(memberId);
         ledger.removeElement(memberId);
@@ -334,7 +373,10 @@ export async function hydrateObservedEventBatch(params: {
   }
 
   // M2: Detaching from an extra watched structure removes the element from view unless still attached elsewhere.
-  for (const memberAddr of classified.removedWatchedStructureMembers.keys()) {
+  for (const [memberAddr, removedStructs] of classified.removedWatchedStructureMembers) {
+    for (const structAddr of removedStructs) {
+      removeWatchedStructureArc(watchedStructureArcs, structAddr, memberAddr);
+    }
     const t = liveTypeByAddr.get(memberAddr);
     if (t === undefined || t.value === 0) {
       markDeadAddr(memberAddr);
@@ -348,8 +390,10 @@ export async function hydrateObservedEventBatch(params: {
       const hasRemainingContour =
         ledger.getContourMembershipsForMember(memberId).size > 0 ||
         (classified.addedContourMembers.get(memberAddr)?.size ?? 0) > 0;
-      const readdedWatched = (classified.addedWatchedStructureMembers.get(memberAddr)?.size ?? 0) > 0;
-      if (!hasWorkspaceArc && !hasRemainingContour && !readdedWatched) {
+      const hasOtherWatched =
+        (watchedStructureArcs.get(memberAddr)?.size ?? 0) > 0 ||
+        (classified.addedWatchedStructureMembers.get(memberAddr)?.size ?? 0) > 0;
+      if (!hasWorkspaceArc && !hasRemainingContour && !hasOtherWatched) {
         deletedIds.add(memberId);
         ledger.removeElement(memberId);
       }
@@ -376,7 +420,7 @@ export async function hydrateObservedEventBatch(params: {
   const canHydrateAddr = (addr: ScAddr): boolean =>
     (liveTypeByAddr.get(addr)?.value ?? 0) > 0 &&
     addr !== ctx.workspaceAddr &&
-    (!ledger.isAuxAddr(addr) || recycledReaddedAddrs.has(addr) || ctx.existingIdByAddr.has(addr));
+    (!ledger.isAuxAddr(addr) || recycledLiveAddrs.has(addr) || ctx.existingIdByAddr.has(addr));
   for (const addr of classified.generatedAddrs) {
     if (canHydrateAddr(addr)) hydrateSet.add(addr);
   }
@@ -385,9 +429,9 @@ export async function hydrateObservedEventBatch(params: {
   }
 
   let effectiveExistingIdByAddr = ctx.existingIdByAddr;
-  if (recycledReaddedAddrs.size > 0) {
+  if (classified.erasedAddrs.size > 0) {
     const stripped = new Map<ScAddr, string>(ctx.existingIdByAddr);
-    for (const addr of recycledReaddedAddrs) stripped.delete(addr);
+    for (const addr of classified.erasedAddrs) stripped.delete(addr);
     effectiveExistingIdByAddr = stripped;
   }
   const excludeAddrs = ctx.workspaceAddr !== null && ctx.workspaceAddr > 0 ? new Set([ctx.workspaceAddr]) : undefined;
@@ -409,7 +453,12 @@ export async function hydrateObservedEventBatch(params: {
   if (deferredAuxCandidates.length > 0) {
     const extraHydrate = new Set<ScAddr>();
     for (const cand of deferredAuxCandidates) {
-      if (ledger.isAuxAddr(cand.connectorAddr)) continue;
+      if (
+        ledger.isAuxAddr(cand.connectorAddr) ||
+        isSharedMainIdtfArc(ledger, effectiveExistingIdByAddr, cand.subscribedAddr, cand.connectorAddr)
+      ) {
+        continue;
+      }
       if (canHydrateAddr(cand.connectorAddr)) extraHydrate.add(cand.connectorAddr);
       if (canHydrateAddr(cand.otherAddr)) extraHydrate.add(cand.otherAddr);
     }
@@ -421,23 +470,7 @@ export async function hydrateObservedEventBatch(params: {
         excludeAddrs,
       });
       if (isStale()) return null;
-      if (hydratedProjection === null) {
-        hydratedProjection = extraPulled.projection;
-      } else {
-        const mergedElements = new Map(hydratedProjection.elements);
-        const mergedCanonical = new Map(hydratedProjection.canonicalIdByElementId);
-        for (const [id, el] of extraPulled.projection.elements) {
-          if (!mergedElements.has(id)) {
-            mergedElements.set(id, el);
-            mergedCanonical.set(id, id);
-          }
-        }
-        hydratedProjection = {
-          elements: mergedElements,
-          canonicalIdByElementId: mergedCanonical,
-          busOwnerByBusId: hydratedProjection.busOwnerByBusId,
-        };
-      }
+      hydratedProjection = mergeHydratedProjections(hydratedProjection, extraPulled.projection);
     }
   }
 
@@ -445,7 +478,7 @@ export async function hydrateObservedEventBatch(params: {
     hydratedProjection,
     classified,
     deletedIds,
-    recycledAddrs: recycledReaddedAddrs,
+    recycledAddrs: recycledLiveAddrs,
     workspaceAddr: ctx.workspaceAddr,
     workspaceIdtf: ctx.workspaceIdtf,
     existingIdByAddr: effectiveExistingIdByAddr,

@@ -313,6 +313,7 @@ export class OstisSyncEngine implements ScMemorySyncPort {
           this._workspaceAddr = result.rootAddr;
         } else if (action === 'watch_extra') {
           this.extraWatchedStructures.add(result.rootAddr);
+          this.eventBridge.recordWatchedStructureArcs(result.rootAddr, result.rootMembershipArcByAddr);
         }
       },
     );
@@ -353,6 +354,7 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   /** Removes a structure `ScAddr` from explicit watching and destroys obsolete subscriptions. */
   async unwatchStructure(structAddr: ScAddr, options?: ScRpcCallOptions): Promise<void> {
     this.extraWatchedStructures.delete(structAddr);
+    this.eventBridge.clearWatchedStructures([structAddr]);
     if (this.transport.status === 'connected') await this.reconcileWatches(options);
   }
 
@@ -470,13 +472,14 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   }
 
   private handleWatchedStructureErased(erasedAddrs: readonly ScAddr[]): void {
+    this.eventBridge.clearWatchedStructures(erasedAddrs);
     const res = pruneErasedWatchedStructures(erasedAddrs, this._workspaceAddr, this.extraWatchedStructures);
     if (res.workspaceErased) {
       if (this._workspaceIdtf.length > 0) this.keynodes.invalidate(this._workspaceIdtf);
       this.workspaceSeq++;
       this._workspaceAddr = null;
     }
-    if (res.anyChanged) this.triggerBackgroundReconcile();
+    if (res.anyChanged) this.triggerBackgroundReconcile(true);
   }
 
   private handleIncomingDeltaCommitted(delta: ScMemoryDelta): void {
@@ -486,8 +489,8 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     if (this.tracked.applyIncomingDelta(delta)) this.triggerBackgroundReconcile();
   }
 
-  private triggerBackgroundReconcile(): void {
-    if (this.autoWatch && this.transport.status === 'connected') {
+  private triggerBackgroundReconcile(force = false): void {
+    if ((force || this.autoWatch) && this.transport.status === 'connected') {
       void this.reconcileWatches().catch((err) => this.hub.emitWrappedError('reconcileWatches', err));
     }
   }
