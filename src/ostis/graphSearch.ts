@@ -8,7 +8,8 @@
  */
 
 import type { ScAddr } from '../core/ostisBoundary.ts';
-import type { KbSearchHit, KbSearchOptions, RawPulledElement } from './graphPullHelpers.ts';
+import { ScType } from '../core/scType.ts';
+import type { KbSearchHit, KbSearchOptions, PullOptions, RawPulledElement } from './graphPullHelpers.ts';
 import {
   clampFiniteInt,
   getAliasAddr,
@@ -18,6 +19,7 @@ import {
   makeRawElement,
   makeReverseAnyRelationTemplate,
   mapWithConcurrency,
+  triplesTemplate,
   type ScGraphPullPort,
 } from './graphPullHydration.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
@@ -187,4 +189,94 @@ export async function searchKbByText(
       a.addr - b.addr,
   );
   return hits;
+}
+
+/**
+ * Shared BFS expansion of `ConstNodeStructure` contours into `rawElements` (used by both
+ * `GraphPuller.pullStructure` and `GraphPuller.hydrateAddrs` with `expandStructures: true`).
+ * Returns `true` when expansion hit `maxElements` truncation.
+ */
+export async function expandStructuresBfs(
+  client: ScGraphPullPort,
+  rawElements: Map<ScAddr, RawPulledElement>,
+  queue: Array<{ readonly structAddr: ScAddr; readonly depth: number }>,
+  visitedStructures: Set<ScAddr>,
+  cfg: {
+    readonly rootAddr: ScAddr;
+    readonly includeRootAsContour: boolean;
+    readonly includeNested: boolean;
+    readonly maxDepth: number;
+    readonly maxElements: number;
+    readonly options?: PullOptions;
+  },
+): Promise<boolean> {
+  const excludeAddrs = cfg.options?.excludeAddrs;
+  let truncated = false;
+  while (queue.length > 0 && !truncated) {
+    const current = queue.shift()!;
+    // `VarPermPosArc` matches `ConstPermPosArc`; `ScType.Unknown (0)` avoids `UpConstType()` skipping variables.
+    const matches = await client.searchByTemplate(
+      triplesTemplate([
+        [
+          { type: 'addr', value: current.structAddr },
+          { type: 'type', value: ScType.VarPermPosArc, alias: '_arc' },
+          { type: 'type', value: ScType.Unknown, alias: '_el' },
+        ],
+      ]),
+      undefined,
+      cfg.options,
+    );
+
+    const discovered: Array<{ readonly memberAddr: ScAddr; readonly arcAddr: ScAddr }> = [];
+    const newAddrs: ScAddr[] = [];
+    const seenNew = new Set<ScAddr>();
+    for (const m of matches) {
+      const arcAddr = getAliasAddr(m, '_arc', 1);
+      const memberAddr = getAliasAddr(m, '_el', 2);
+      if (memberAddr <= 0 || excludeAddrs?.has(memberAddr)) continue;
+      discovered.push({ memberAddr, arcAddr });
+      if (!rawElements.has(memberAddr) && !seenNew.has(memberAddr)) {
+        seenNew.add(memberAddr);
+        newAddrs.push(memberAddr);
+      }
+    }
+
+    const remaining = Math.max(0, cfg.maxElements - rawElements.size);
+    let addrsToCheck = newAddrs;
+    if (newAddrs.length > remaining) {
+      truncated = true;
+      addrsToCheck = [...newAddrs].sort((a, b) => a - b).slice(0, remaining);
+    }
+    if (addrsToCheck.length > 0) {
+      const types = await client.checkElements(addrsToCheck, cfg.options);
+      for (let i = 0; i < addrsToCheck.length; i++) {
+        if (types[i]!.value > 0) rawElements.set(addrsToCheck[i]!, makeRawElement(addrsToCheck[i]!, types[i]!));
+      }
+    }
+
+    for (const { memberAddr, arcAddr } of discovered) {
+      const el = rawElements.get(memberAddr);
+      if (el === undefined) continue;
+      if (cfg.rootAddr > 0 && current.structAddr === cfg.rootAddr) {
+        el.isRootMember = true;
+        if (arcAddr > 0 && el.rootMembershipArcAddr === undefined) el.rootMembershipArcAddr = arcAddr;
+        if (cfg.includeRootAsContour && arcAddr > 0) el.memberOfContours.set(cfg.rootAddr, arcAddr);
+      } else if (arcAddr > 0) {
+        el.memberOfContours.set(current.structAddr, arcAddr);
+      }
+      if (
+        !truncated &&
+        rawElements.size < cfg.maxElements &&
+        cfg.includeNested &&
+        el.scType.isStructure() &&
+        el.scType.isConst() &&
+        current.depth < cfg.maxDepth &&
+        !visitedStructures.has(memberAddr)
+      ) {
+        visitedStructures.add(memberAddr);
+        queue.push({ structAddr: memberAddr, depth: current.depth + 1 });
+      }
+    }
+  }
+  return truncated;
 }

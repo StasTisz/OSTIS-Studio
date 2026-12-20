@@ -15,8 +15,10 @@ import type { ScGraphPullPort } from '../../src/ostis/graphPuller.ts';
 import type { ScGraphPushPort } from '../../src/ostis/graphPusher.ts';
 import type { ScKeynodeQueryPort } from '../../src/ostis/keynodeCache.ts';
 import {
+  SC_EVENT_TYPE,
   SC_LINK_CONTENT_TYPE,
   ScServerError,
+  WS_READY_STATE,
   type ScBatchItemOutcome,
   type ScConstructionItem,
   type ScKeynodeRequest,
@@ -25,7 +27,9 @@ import {
   type ScSetLinkContentItem,
   type ScTemplateInput,
   type ScTemplateMatch,
+  type ScTemplateTriple,
   type ScTemplateTripleItem,
+  type WebSocketFactory,
 } from '../../src/ostis/types.ts';
 import { toLinkContentTypeCode, unwrapScTypeBits } from '../../src/ostis/wireCodec.ts';
 import {
@@ -35,7 +39,7 @@ import {
   assertSearchNumericValue,
   isValidWireSystemIdtf,
 } from '../../src/ostis/wireValidation.ts';
-import type { CapturedWireFrame, MockWebSocket } from './mockScSocket.ts';
+import { MockWebSocket, type CapturedWireFrame, type FakeScheduler } from './mockScSocket.ts';
 
 interface StoredElement {
   readonly addr: ScAddr;
@@ -69,7 +73,18 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
   private nextEventId = 0;
   private readonly freeAddrs: ScAddr[] = [];
   private readonly elements = new Map<ScAddr, StoredElement>();
-  readonly activeEvents = new Map<number, { readonly type: string; readonly addr: ScAddr }>();
+  readonly activeEvents = new Map<
+    number,
+    { readonly type: string; readonly addr: ScAddr; readonly socket?: MockWebSocket }
+  >();
+  private readonly attachedSockets = new Set<MockWebSocket>();
+
+  /** Controls whether server-pushed `ScEvent` frames arrive before/after RPC replies or manually. */
+  eventDeliveryMode: 'before-response' | 'after-response' | 'manual' = 'after-response';
+  readonly queuedServerEventFrames: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> =
+    [];
+  /** Optional hook invoked during `handleWireFrame` right before replying (to inject parallel agent mutations). */
+  onBeforeWireReply?: (frame: CapturedWireFrame, socket: MockWebSocket) => void;
 
   readonly rpcCounts = {
     checkElements: 0,
@@ -91,6 +106,10 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
   readonly unreadableLinkAddrs = new Set<ScAddr>();
 
   constructor() {
+    this.bootstrapCoreKeynodes();
+  }
+
+  private bootstrapCoreKeynodes(): void {
     // Bootstrap core system keynodes matching live `ostis/sc-machine:0.10.2`.
     const nrelSys = this.allocElement(ScType.ConstNodeNonRole);
     this.attachSystemIdtfInternal(nrelSys, 'nrel_system_identifier', nrelSys);
@@ -99,6 +118,120 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
     this.seedKeynode('nrel_inclusion', ScType.ConstNodeNonRole);
     this.seedKeynode('lang_ru', ScType.ConstNodeClass);
     this.seedKeynode('lang_en', ScType.ConstNodeClass);
+    this.seedKeynode('action', ScType.ConstNodeClass);
+  }
+
+  /** Attaches a `MockWebSocket` to this `MockScMemory` wire server. */
+  attachSocket(socket: MockWebSocket): void {
+    this.attachedSockets.add(socket);
+    socket.onSend = (_raw, frame, sock) => {
+      this.handleWireFrame(frame, sock);
+    };
+  }
+
+  /** Creates a `WebSocketFactory` producing `MockWebSocket` instances wired to this `MockScMemory`. */
+  createWebSocketFactory(options?: {
+    readonly autoOpen?: boolean;
+    readonly onSocket?: (socket: MockWebSocket) => void;
+  }): WebSocketFactory {
+    const autoOpen = options?.autoOpen !== false;
+    return (url: string) => {
+      const ws = new MockWebSocket(url);
+      this.attachSocket(ws);
+      options?.onSocket?.(ws);
+      if (autoOpen) {
+        queueMicrotask(() => {
+          if (ws.readyState === WS_READY_STATE.CONNECTING) {
+            ws.simulateOpen();
+          }
+        });
+      }
+      return ws;
+    };
+  }
+
+  /** Flushes all buffered server `ScEvent` frames when `eventDeliveryMode === 'manual'`. */
+  flushQueuedServerEvents(): number {
+    const batch = this.queuedServerEventFrames.splice(0, this.queuedServerEventFrames.length);
+    let delivered = 0;
+    for (const item of batch) {
+      if (item.socket.readyState === WS_READY_STATE.OPEN) {
+        item.socket.simulateJsonMessage(item.frame);
+        delivered++;
+      }
+    }
+    return delivered;
+  }
+
+  /** Simulates a transient network drop on all open attached sockets WITHOUT restarting `sc-memory`. */
+  simulateNetworkDrop(code = 1006, reason = 'Simulated network drop'): void {
+    for (const sock of [...this.attachedSockets]) {
+      if (sock.readyState === WS_READY_STATE.OPEN || sock.readyState === WS_READY_STATE.CONNECTING) {
+        sock.simulateRemoteClose(code, reason);
+      }
+    }
+  }
+
+  /**
+   * Simulates a full `docker restart` of `sc-machine:0.10.2`:
+   * wipes all elements/subscriptions/free-list, re-seeds core keynodes (with the SAME built-in
+   * addresses, mirroring real `docker restart` where only the ephemeral `sessionMarker` vanishes!),
+   * and closes all connected sockets with code `1006`.
+   */
+  simulateServerRestart(): void {
+    this.elements.clear();
+    this.freeAddrs.length = 0;
+    this.activeEvents.clear();
+    this.queuedServerEventFrames.length = 0;
+    this.nextAddr = 1;
+    this.nextEventId = 0;
+    this.bootstrapCoreKeynodes();
+    this.simulateNetworkDrop(1006, 'Simulated sc-server restart');
+  }
+
+  /** External-agent helper: creates a connector and dispatches matching `AfterGenerate*` `ScEvent` frames. */
+  emitExternalCreateEdge(type: ScType, src: ScAddr, trg: ScAddr): ScAddr {
+    const addr = this.seedEdge(type, src, trg);
+    const frames = this.collectAfterGenerateFrames(addr, type, src, trg);
+    this.dispatchEventFrames(frames);
+    return addr;
+  }
+
+  /**
+   * External-agent helper: emits `BeforeChangeLinkContent` BEFORE committing the new value
+   * (optionally deferring commit by `deferCommitMs` on `scheduler` to prove micro-batching handles
+   * real `sc-server@0.10.2` `BeforeChangeLinkContent` timing!).
+   */
+  emitExternalSetLinkContent(
+    addr: ScAddr,
+    value: string | number,
+    kind: ScLinkContentKind = 'string',
+    options?: { readonly deferCommitMs?: number; readonly scheduler?: FakeScheduler },
+  ): void {
+    const el = this.elements.get(addr);
+    if (el === undefined || !el.type.isLink()) {
+      throw new Error(`emitExternalSetLinkContent: addr ${addr} is not a live link`);
+    }
+    const frames = this.collectSingleAddrEventFrames(SC_EVENT_TYPE.BeforeChangeLinkContent, addr);
+    this.dispatchEventFrames(frames);
+    const commit = () => {
+      const live = this.elements.get(addr);
+      if (live !== undefined) {
+        live.contentType = kind === 'binary' ? 'string' : kind;
+        live.contentValue = value;
+      }
+    };
+    if (options?.deferCommitMs !== undefined && options.deferCommitMs > 0 && options.scheduler !== undefined) {
+      options.scheduler.setTimeout(commit, options.deferCommitMs);
+    } else {
+      commit();
+    }
+  }
+
+  /** External-agent helper: cascade-erases `addrs` and emits `BeforeErase*` + `BeforeEraseElement` frames. */
+  emitExternalDelete(addrs: readonly ScAddr[]): void {
+    const frames = this.deleteElementsSyncWithEvents(addrs);
+    this.dispatchEventFrames(frames);
   }
 
   /** Number of live elements currently in simulated `sc-memory`. */
@@ -187,11 +320,26 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
   /**
    * Simulates raw `sc-server@0.10.2` wire frames faithfully (including non-atomic `events.create` leaks,
    * unattributed `content` crashes with prefix mutation, `InvalidParams` on deleted `check_elements`,
-   * and `InvalidParams` on invalid `keynodes` system identifiers).
+   * `InvalidParams` on invalid `keynodes` system identifiers, `create_elements`, `delete_elements`,
+   * `search_template`, and multi-threaded `ScEvent` emission before/after RPC replies).
    */
   handleWireFrame(frame: CapturedWireFrame, socket: MockWebSocket): void {
-    const reply = (status: 0 | 1, payload: unknown, errors: unknown = []): void => {
-      socket.simulateJsonMessage({ id: frame.id, status, event: 0, payload, errors });
+    const reply = (
+      status: 0 | 1,
+      payload: unknown,
+      errors: unknown = [],
+      emittedEvents: readonly { readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }[] = [],
+    ): void => {
+      if (emittedEvents.length > 0 && this.eventDeliveryMode === 'before-response') {
+        this.dispatchEventFrames(emittedEvents);
+      }
+      this.onBeforeWireReply?.(frame, socket);
+      if (socket.readyState === WS_READY_STATE.OPEN) {
+        socket.simulateJsonMessage({ id: frame.id, status, event: 0, payload, errors });
+      }
+      if (emittedEvents.length > 0 && this.eventDeliveryMode !== 'before-response') {
+        this.dispatchEventFrames(emittedEvents);
+      }
     };
     if (frame.type === 'check_elements') {
       const addrs = frame.payload as number[];
@@ -211,6 +359,63 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
       reply(1, out);
       return;
     }
+    if (frame.type === 'create_elements') {
+      if (this.failNextCreateElementsError !== null) {
+        const err = this.failNextCreateElementsError;
+        this.failNextCreateElementsError = null;
+        reply(0, null, err.message);
+        return;
+      }
+      const rawItems = frame.payload as Array<Record<string, unknown>>;
+      const created: ScAddr[] = [];
+      const emitted: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> = [];
+      for (let i = 0; i < rawItems.length; i++) {
+        const item = rawItems[i]!;
+        const scType = new ScType(Number(item['type']));
+        if (item['el'] === 'node') {
+          created.push(this.allocElement(scType));
+        } else if (item['el'] === 'link') {
+          const addr = this.allocElement(scType);
+          const stored = this.elements.get(addr)!;
+          const content = item['content'] as string | number;
+          const ct = item['content_type'];
+          stored.contentType =
+            typeof content === 'number'
+              ? ct === SC_LINK_CONTENT_TYPE.Int || Number.isInteger(content)
+                ? 'int'
+                : 'float'
+              : 'string';
+          stored.contentValue = content;
+          created.push(addr);
+        } else if (item['el'] === 'edge') {
+          const srcSpec = item['src'] as { type: 'addr' | 'ref'; value: number };
+          const trgSpec = item['trg'] as { type: 'addr' | 'ref'; value: number };
+          const src = srcSpec.type === 'ref' ? created[srcSpec.value]! : srcSpec.value;
+          const trg = trgSpec.type === 'ref' ? created[trgSpec.value]! : trgSpec.value;
+          if (!this.elements.has(src) || !this.elements.has(trg)) {
+            reply(0, null, `InvalidParams: Missing endpoint (${src} -> ${trg})`);
+            return;
+          }
+          const addr = this.allocElement(scType, src, trg);
+          created.push(addr);
+          emitted.push(...this.collectAfterGenerateFrames(addr, scType, src, trg));
+        }
+      }
+      reply(1, created, [], emitted);
+      return;
+    }
+    if (frame.type === 'delete_elements') {
+      if (this.failNextDeleteElementsError !== null) {
+        const err = this.failNextDeleteElementsError;
+        this.failNextDeleteElementsError = null;
+        reply(0, null, err.message);
+        return;
+      }
+      const addrs = frame.payload as number[];
+      const emitted = this.deleteElementsSyncWithEvents(addrs);
+      reply(1, true, [], emitted);
+      return;
+    }
     if (frame.type === 'content') {
       const items = frame.payload as Array<{ command: string; addr?: number; type?: string; data?: string | number }>;
       if (items[0]?.command === 'get') {
@@ -227,17 +432,54 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
         return;
       }
       if (items[0]?.command === 'set') {
+        if (this.failNextSetLinkContentsError !== null) {
+          const err = this.failNextSetLinkContentsError;
+          this.failNextSetLinkContentsError = null;
+          reply(0, null, err.message);
+          return;
+        }
         const out: number[] = [];
+        const emitted: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> = [];
         for (const item of items) {
           const el = this.elements.get(item.addr!);
           if (el === undefined || !el.type.isLink()) {
-            reply(0, null, 'InvalidParams: Specified sc-element is not a link.\nLine:666');
+            reply(0, null, 'InvalidParams: Specified sc-element is not a link.\nLine:666', emitted);
             return;
           }
+          emitted.push(...this.collectSingleAddrEventFrames(SC_EVENT_TYPE.BeforeChangeLinkContent, el.addr));
           el.contentType = item.type === 'binary' ? 'string' : (item.type as 'int' | 'float' | 'string');
           el.contentValue = item.data;
           out.push(1);
         }
+        reply(1, out, [], emitted);
+        return;
+      }
+      if (items[0]?.command === 'find') {
+        const out = items.map((item) => {
+          const hits: ScAddr[] = [];
+          for (const el of this.elements.values()) {
+            if (el.type.isLink() && el.contentValue === item.data) hits.push(el.addr);
+          }
+          return hits;
+        });
+        reply(1, out);
+        return;
+      }
+      if (items[0]?.command === 'find_links_by_substr') {
+        if (this.disableSubstringSearch) {
+          reply(0, null, 'search_by_substring is disabled');
+          return;
+        }
+        const out = items.map((item) => {
+          const sub = String(item.data ?? '');
+          const hits: ScAddr[] = [];
+          for (const el of this.elements.values()) {
+            if (el.type.isLink() && typeof el.contentValue === 'string' && el.contentValue.includes(sub)) {
+              hits.push(el.addr);
+            }
+          }
+          return hits;
+        });
         reply(1, out);
         return;
       }
@@ -258,6 +500,30 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
       reply(1, out);
       return;
     }
+    if (frame.type === 'search_template') {
+      const raw = frame.payload as { templ?: unknown };
+      if (!Array.isArray(raw.templ)) {
+        reply(1, { aliases: {}, addrs: [] });
+        return;
+      }
+      const triples = (
+        raw.templ as Array<Array<{ type: 'addr' | 'type' | 'alias'; value: unknown; alias?: string }>>
+      ).map(
+        (row) =>
+          row.map((item) => ({ type: item.type, value: item.value, alias: item.alias })) as unknown as ScTemplateTriple,
+      );
+      void this.searchByTemplate({ kind: 'triples', triples }).then(
+        (matches) => {
+          const aliases = matches[0]?.aliases ?? {};
+          const addrs = matches.map((m) => [...m.addrs]);
+          reply(1, { aliases, addrs });
+        },
+        (err: unknown) => {
+          reply(0, null, err instanceof Error ? err.message : String(err));
+        },
+      );
+      return;
+    }
     if (frame.type === 'events') {
       const req = frame.payload as { create?: Array<{ type: string; addr: number }>; delete?: number[] };
       if (req.create) {
@@ -268,7 +534,7 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
             return;
           }
           const id = this.nextEventId++;
-          this.activeEvents.set(id, { type: spec.type, addr: spec.addr });
+          this.activeEvents.set(id, { type: spec.type, addr: spec.addr, socket });
           created.push(id);
         }
         reply(1, created);
@@ -364,6 +630,9 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
       const target = queue.shift()!;
       if (!this.elements.has(target)) continue;
       this.elements.delete(target);
+      for (const [eventId, sub] of [...this.activeEvents]) {
+        if (sub.addr === target) this.activeEvents.delete(eventId);
+      }
       this.freeAddrs.push(target);
       for (const el of this.elements.values()) {
         if (el.src === target || el.trg === target) {
@@ -641,5 +910,127 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
       boundAliases.set(spec.alias, addr);
     }
     return true;
+  }
+
+  private dispatchEventFrames(
+    frames: readonly { readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }[],
+  ): void {
+    if (this.eventDeliveryMode === 'manual') {
+      this.queuedServerEventFrames.push(...frames);
+      return;
+    }
+    for (const item of frames) {
+      if (item.socket.readyState === WS_READY_STATE.OPEN) {
+        item.socket.simulateJsonMessage(item.frame);
+      }
+    }
+  }
+
+  private collectSingleAddrEventFrames(
+    eventType: string,
+    addr: ScAddr,
+  ): Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> {
+    const out: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> = [];
+    for (const [eventId, sub] of this.activeEvents) {
+      if (sub.socket !== undefined && sub.type === eventType && sub.addr === addr) {
+        out.push({
+          socket: sub.socket,
+          frame: { id: eventId, status: 1, event: 1, payload: [addr, 0, 0], errors: [] },
+        });
+      }
+    }
+    return out;
+  }
+
+  private collectAfterGenerateFrames(
+    connectorAddr: ScAddr,
+    scType: ScType,
+    src: ScAddr,
+    trg: ScAddr,
+  ): Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> {
+    const out: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> = [];
+    const isUndirected = scType.isCommonEdge();
+    for (const [eventId, sub] of this.activeEvents) {
+      if (sub.socket === undefined) continue;
+      if (sub.addr === src) {
+        if (
+          sub.type === SC_EVENT_TYPE.AfterGenerateConnector ||
+          (isUndirected && sub.type === SC_EVENT_TYPE.AfterGenerateEdge) ||
+          (!isUndirected && sub.type === SC_EVENT_TYPE.AfterGenerateOutgoingArc)
+        ) {
+          out.push({
+            socket: sub.socket,
+            frame: { id: eventId, status: 1, event: 1, payload: [src, connectorAddr, trg], errors: [] },
+          });
+        }
+      }
+      if (sub.addr === trg && (src !== trg || !isUndirected)) {
+        if (
+          (sub.type === SC_EVENT_TYPE.AfterGenerateConnector && src !== trg) ||
+          (isUndirected && sub.type === SC_EVENT_TYPE.AfterGenerateEdge && src !== trg) ||
+          (!isUndirected && sub.type === SC_EVENT_TYPE.AfterGenerateIncomingArc)
+        ) {
+          out.push({
+            socket: sub.socket,
+            frame: { id: eventId, status: 1, event: 1, payload: [trg, connectorAddr, src], errors: [] },
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  private deleteElementsSyncWithEvents(
+    addrs: readonly ScAddr[],
+  ): Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> {
+    const out: Array<{ readonly socket: MockWebSocket; readonly frame: Record<string, unknown> }> = [];
+    const queue = [...addrs];
+    while (queue.length > 0) {
+      const target = queue.shift()!;
+      const el = this.elements.get(target);
+      if (el === undefined) continue;
+      if (el.type.isConnector() && el.src !== undefined && el.trg !== undefined) {
+        const isUndirected = el.type.isCommonEdge();
+        for (const [eventId, sub] of this.activeEvents) {
+          if (sub.socket === undefined) continue;
+          if (sub.addr === el.src) {
+            if (
+              sub.type === SC_EVENT_TYPE.BeforeEraseConnector ||
+              (isUndirected && sub.type === SC_EVENT_TYPE.BeforeEraseEdge) ||
+              (!isUndirected && sub.type === SC_EVENT_TYPE.BeforeEraseOutgoingArc)
+            ) {
+              out.push({
+                socket: sub.socket,
+                frame: { id: eventId, status: 1, event: 1, payload: [el.src, el.addr, el.trg], errors: [] },
+              });
+            }
+          }
+          if (sub.addr === el.trg && (el.src !== el.trg || !isUndirected)) {
+            if (
+              (sub.type === SC_EVENT_TYPE.BeforeEraseConnector && el.src !== el.trg) ||
+              (isUndirected && sub.type === SC_EVENT_TYPE.BeforeEraseEdge && el.src !== el.trg) ||
+              (!isUndirected && sub.type === SC_EVENT_TYPE.BeforeEraseIncomingArc)
+            ) {
+              out.push({
+                socket: sub.socket,
+                frame: { id: eventId, status: 1, event: 1, payload: [el.trg, el.addr, el.src], errors: [] },
+              });
+            }
+          }
+        }
+      }
+      out.push(...this.collectSingleAddrEventFrames(SC_EVENT_TYPE.BeforeEraseElement, target));
+      this.elements.delete(target);
+      for (const [eventId, sub] of [...this.activeEvents]) {
+        if (sub.addr === target) this.activeEvents.delete(eventId);
+      }
+      this.freeAddrs.push(target);
+      for (const other of this.elements.values()) {
+        if (other.src === target || other.trg === target) {
+          queue.push(other.addr);
+        }
+      }
+    }
+    return out;
   }
 }

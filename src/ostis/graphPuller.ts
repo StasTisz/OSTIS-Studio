@@ -29,7 +29,7 @@ import {
   triplesTemplate,
   type ScGraphPullPort,
 } from './graphPullHydration.ts';
-import { searchKbByText } from './graphSearch.ts';
+import { expandStructuresBfs, searchKbByText } from './graphSearch.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import { ScServerError, type ScTemplateInput, type ScTemplateParams } from './types.ts';
 
@@ -90,83 +90,16 @@ export class GraphPuller {
     }
 
     const visitedStructures = new Set<ScAddr>([rootAddr]);
-    const queue: Array<{ readonly structAddr: ScAddr; readonly depth: number }> = truncated
-      ? []
-      : [{ structAddr: rootAddr, depth: 0 }];
-
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      // `VarPermPosArc` matches `ConstPermPosArc` (`sc_template.cpp:358`); constancy-unspecified
-      // `ScType.Unknown (0)` avoids `UpConstType()` skipping variable members (`_x`, `_->`).
-      const matches = await this.client.searchByTemplate(
-        triplesTemplate([
-          [
-            { type: 'addr', value: current.structAddr },
-            { type: 'type', value: ScType.VarPermPosArc, alias: '_arc' },
-            { type: 'type', value: ScType.Unknown, alias: '_el' },
-          ],
-        ]),
-        undefined,
+    const queue = truncated ? [] : [{ structAddr: rootAddr, depth: 0 }];
+    if (!truncated) {
+      truncated = await expandStructuresBfs(this.client, rawElements, queue, visitedStructures, {
+        rootAddr,
+        includeRootAsContour,
+        includeNested,
+        maxDepth,
+        maxElements,
         options,
-      );
-
-      const discovered: Array<{ readonly memberAddr: ScAddr; readonly arcAddr: ScAddr }> = [];
-      const newAddrsToCheck: ScAddr[] = [];
-      const seenNew = new Set<ScAddr>();
-
-      for (const m of matches) {
-        const arcAddr = getAliasAddr(m, '_arc', 1);
-        const memberAddr = getAliasAddr(m, '_el', 2);
-        if (memberAddr <= 0) continue;
-        discovered.push({ memberAddr, arcAddr });
-        if (!rawElements.has(memberAddr) && !seenNew.has(memberAddr)) {
-          seenNew.add(memberAddr);
-          newAddrsToCheck.push(memberAddr);
-        }
-      }
-
-      const remaining = Math.max(0, maxElements - rawElements.size);
-      let addrsToCheck = newAddrsToCheck;
-      if (newAddrsToCheck.length > remaining) {
-        truncated = true;
-        addrsToCheck = [...newAddrsToCheck].sort((a, b) => a - b).slice(0, remaining);
-      }
-
-      if (addrsToCheck.length > 0) {
-        const types = await this.client.checkElements(addrsToCheck, options);
-        for (let i = 0; i < addrsToCheck.length; i++) {
-          const addr = addrsToCheck[i]!;
-          const scType = types[i]!;
-          if (scType.value > 0) rawElements.set(addr, makeRawElement(addr, scType));
-        }
-      }
-
-      for (const { memberAddr, arcAddr } of discovered) {
-        const el = rawElements.get(memberAddr);
-        if (el === undefined) continue;
-        if (current.structAddr === rootAddr) {
-          el.isRootMember = true;
-          if (arcAddr > 0 && el.rootMembershipArcAddr === undefined) el.rootMembershipArcAddr = arcAddr;
-          if (includeRootAsContour && arcAddr > 0) el.memberOfContours.set(rootAddr, arcAddr);
-        } else if (arcAddr > 0) {
-          el.memberOfContours.set(current.structAddr, arcAddr);
-        }
-
-        if (
-          !truncated &&
-          rawElements.size < maxElements &&
-          includeNested &&
-          el.scType.isStructure() &&
-          el.scType.isConst() &&
-          current.depth < maxDepth &&
-          !visitedStructures.has(memberAddr)
-        ) {
-          visitedStructures.add(memberAddr);
-          queue.push({ structAddr: memberAddr, depth: current.depth + 1 });
-        }
-      }
-
-      if (truncated) break;
+      });
     }
 
     if (truncated) {
@@ -389,13 +322,36 @@ export class GraphPuller {
     ]);
 
     const rawElements = new Map<ScAddr, RawPulledElement>();
+    const expandStructures = options?.expandStructures === true;
     for (let i = 0; i < unique.length; i++) {
       const addr = unique[i]!;
       const scType = types[i]!;
       if (scType.value === 0) continue;
       const raw = makeRawElement(addr, scType);
-      raw.isRootMember = true;
+      raw.isRootMember = !expandStructures;
       rawElements.set(addr, raw);
+    }
+
+    let truncated = false;
+    if (expandStructures && rawElements.size > 0) {
+      const visitedStructures = new Set<ScAddr>();
+      const queue: Array<{ readonly structAddr: ScAddr; readonly depth: number }> = [];
+      for (const raw of rawElements.values()) {
+        if (raw.scType.isStructure() && raw.scType.isConst()) {
+          visitedStructures.add(raw.addr);
+          queue.push({ structAddr: raw.addr, depth: 0 });
+        }
+      }
+      if (queue.length > 0) {
+        truncated = await expandStructuresBfs(this.client, rawElements, queue, visitedStructures, {
+          rootAddr: 0,
+          includeRootAsContour: false,
+          includeNested: options?.includeNestedContours !== false,
+          maxDepth: clampFiniteInt(options?.maxDepth, DEFAULT_MAX_DEPTH, 0),
+          maxElements: clampFiniteInt(options?.maxElements, DEFAULT_MAX_ELEMENTS, 0),
+          options,
+        });
+      }
     }
 
     await hydrateRawPulledGraph(this.client, rawElements, service, this.concurrency, warnings, options);
@@ -412,7 +368,7 @@ export class GraphPuller {
       projection: assembled.projection,
       delta: assembled.delta,
       rootAddr: unique[0] ?? 0,
-      truncated: false,
+      truncated,
       warnings: [...warnings, ...assembled.warnings],
     };
   }

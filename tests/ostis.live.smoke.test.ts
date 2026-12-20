@@ -11,14 +11,23 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createBus, createContour, createDocument, createNode, createPair, NO_PARENT } from '../src/core/document.ts';
+import {
+  createBus,
+  createContour,
+  createDocument,
+  createNode,
+  createPair,
+  NO_PARENT,
+  validateDocument,
+} from '../src/core/document.ts';
 import { topoSort } from '../src/core/graph.ts';
-import { computeSemanticDelta, projectDocumentSemantics } from '../src/core/ostisBoundary.ts';
+import { computeSemanticDelta, projectDocumentSemantics, type ScMemoryDelta } from '../src/core/ostisBoundary.ts';
 import { ScType } from '../src/core/scType.ts';
 import { DocumentSessionStore } from '../src/input/documentSessionStore.ts';
 import { AuxAddrLedger } from '../src/ostis/auxAddrLedger.ts';
 import { GraphPuller } from '../src/ostis/graphPuller.ts';
 import { GraphPusher } from '../src/ostis/graphPusher.ts';
+import { OstisSyncEngine } from '../src/ostis/index.ts';
 import { KeynodeCache, WELL_KNOWN_KEYNODE_TYPES } from '../src/ostis/keynodeCache.ts';
 import { ScProtocolClient } from '../src/ostis/protocolClient.ts';
 import {
@@ -1394,6 +1403,222 @@ test(
         await client.deleteElements([...toCleanup]);
       }
       await transport.disconnect();
+    }
+  },
+);
+
+test(
+  'Live smoke (Phase 2.3 T4): 2-client contour sync, empty-contour move, BeforeChangeLinkContent, aux_link/workspace erase, and 0 leaked subs',
+  { skip: SKIP_REASON },
+  async () => {
+    const stamp = Date.now();
+    const wsIdtf = `ostis_live_p23_ws_${stamp}`;
+    const helperTransport = createLiveTransport();
+    await helperTransport.connect(LIVE_WS_URL);
+    const helperClient = new ScProtocolClient(helperTransport);
+    const helperKeynodes = new KeynodeCache(helperClient);
+    const toCleanup = new Set<number>();
+
+    const errorsA: ScServerError[] = [];
+    const errorsB: ScServerError[] = [];
+    const engineA = new OstisSyncEngine({
+      webSocketFactory: createNodeWebSocket,
+      workspaceIdtf: wsIdtf,
+      eventBatchDelayMs: 120,
+      eventMaxBatchWaitMs: 400,
+      onProtocolError: (e) => errorsA.push(e),
+    });
+    const engineB = new OstisSyncEngine({
+      webSocketFactory: createNodeWebSocket,
+      workspaceIdtf: wsIdtf,
+      eventBatchDelayMs: 120,
+      eventMaxBatchWaitMs: 400,
+      onProtocolError: (e) => errorsB.push(e),
+    });
+
+    const waitUntil = async (cond: () => boolean, label: string, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!cond() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.ok(cond(), `Timed out waiting for live Phase 2.3 condition: ${label}`);
+    };
+
+    try {
+      // Pre-create isolated workspace structure so both live clients watch it from connect()
+      const wsResolved = await helperKeynodes.resolveKeynodes([{ idtf: wsIdtf, elType: ScType.ConstNodeStructure }]);
+      const wsAddr = wsResolved.get(wsIdtf)!;
+      assert.ok(wsAddr > 0);
+      toCleanup.add(wsAddr);
+
+      await Promise.all([engineA.connect(LIVE_WS_URL), engineB.connect(LIVE_WS_URL)]);
+      assert.equal(engineA.workspaceAddr, wsAddr);
+      assert.equal(engineB.workspaceAddr, wsAddr);
+
+      const storeA = new DocumentSessionStore(createDocument());
+      const storeB = new DocumentSessionStore(createDocument());
+      const deltasA: ScMemoryDelta[] = [];
+      const deltasB: ScMemoryDelta[] = [];
+      engineA.subscribeDelta((d) => {
+        deltasA.push(d);
+        const res = storeA.applyExternalDelta(d, { recordInHistory: false });
+        assert.deepEqual(res.warnings, [], `Live A applyExternalDelta warnings: ${res.warnings.join('; ')}`);
+      });
+      engineB.subscribeDelta((d) => {
+        deltasB.push(d);
+        const res = storeB.applyExternalDelta(d, { recordInHistory: false });
+        assert.deepEqual(res.warnings, [], `Live B applyExternalDelta warnings: ${res.warnings.join('; ')}`);
+      });
+
+      // 1. C1: Client A pushes contour `c1` with child `n1`, link `l1`, pair `n1 -> l1`, empty contour `cEmpty`, and `nMove`
+      const docA = storeA.getDocument();
+      const c1 = createContour(docA, {
+        points: [
+          { x: 0, y: 0 },
+          { x: 160, y: 0 },
+          { x: 160, y: 120 },
+          { x: 0, y: 120 },
+        ],
+        systemIdtf: `live_p23_c1_${stamp}`,
+        mainIdtfs: { lang_ru: `Контур ${stamp}` },
+      });
+      const n1 = createNode(docA, {
+        parentId: c1.id,
+        scType: ScType.ConstNodeClass.value,
+        systemIdtf: `live_p23_n1_${stamp}`,
+        mainIdtfs: { lang_ru: `Понятие ${stamp}` },
+      });
+      const l1 = createNode(docA, {
+        scType: ScType.ConstNodeLink.value,
+        content: { kind: 'string', mimeType: 'text/plain', fileName: '', visible: true, data: 'live-p23-v1' },
+      });
+      const p1 = createPair(docA, { scType: ScType.ConstPermPosArc.value, beginId: n1.id, endId: l1.id });
+      const cEmpty = createContour(docA, {
+        points: [
+          { x: 220, y: 0 },
+          { x: 380, y: 0 },
+          { x: 380, y: 120 },
+          { x: 220, y: 120 },
+        ],
+        systemIdtf: `live_p23_empty_${stamp}`,
+      });
+      const nMove = createNode(docA, {
+        scType: ScType.ConstNode.value,
+        systemIdtf: `live_p23_move_${stamp}`,
+        mainIdtfs: { lang_ru: `Переносимый ${stamp}` },
+      });
+
+      const repA = await engineA.pushProjection(projectDocumentSemantics(docA));
+      storeA.bindScAddrs(repA.assignedAddrs);
+      for (const addr of repA.assignedAddrs.values()) toCleanup.add(addr);
+      const c1Addr = repA.assignedAddrs.get(c1.id)!;
+      const n1Addr = repA.assignedAddrs.get(n1.id)!;
+      const l1Addr = repA.assignedAddrs.get(l1.id)!;
+      const p1Addr = repA.assignedAddrs.get(p1.id)!;
+      const cEmptyAddr = repA.assignedAddrs.get(cEmpty.id)!;
+      const nMoveAddr = repA.assignedAddrs.get(nMove.id)!;
+
+      await waitUntil(
+        () => projectDocumentSemantics(storeB.getDocument()).elements.size === 6,
+        'Client B receives all 6 elements including contour child',
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(deltasA.length, 0, 'Client A must receive 0 echo deltas on live push');
+
+      const docB = storeB.getDocument();
+      assert.deepEqual(validateDocument(docB), []);
+      const projB0 = projectDocumentSemantics(docB);
+      const bC1 = [...projB0.elements.values()].find((e) => e.scAddr === c1Addr)!;
+      const bN1 = [...projB0.elements.values()].find((e) => e.scAddr === n1Addr)!;
+      const bL1 = [...projB0.elements.values()].find((e) => e.scAddr === l1Addr)!;
+      const bP1 = [...projB0.elements.values()].find((e) => e.scAddr === p1Addr)!;
+      assert.equal(bC1.kind, 'contour', 'Live C1: c1 must arrive as contour on Client B');
+      assert.equal(bN1.parentId, bC1.id, 'Live C1: child n1 must arrive inside c1 on Client B');
+      assert.deepEqual(bN1.memberContourIds, [bC1.id]);
+      assert.equal(bL1.content?.data, 'live-p23-v1');
+      assert.equal(bP1.kind, 'pair');
+      assert.equal(bP1.beginId, bN1.id);
+      assert.equal(bP1.endId, bL1.id);
+
+      // 2. C1: Client A moves `nMove` into previously empty `cEmpty` -> Client B promotes `cEmpty` & keeps `nMove` inside!
+      const prevA = projectDocumentSemantics(docA);
+      nMove.parentId = cEmpty.id;
+      const nextA = projectDocumentSemantics(docA);
+      await engineA.applyDelta(computeSemanticDelta(prevA, nextA, { ignoreScAddr: true }), {
+        projection: nextA,
+        previousProjection: prevA,
+      });
+
+      await waitUntil(() => {
+        const els = [...projectDocumentSemantics(docB).elements.values()];
+        const ce = els.find((e) => e.scAddr === cEmptyAddr);
+        const nm = els.find((e) => e.scAddr === nMoveAddr);
+        return ce?.kind === 'contour' && nm?.parentId === ce.id;
+      }, 'Client B promotes empty contour and moves nMove inside');
+      assert.deepEqual(validateDocument(docB), []);
+
+      // 3. Live `BeforeChangeLinkContent`: Client B updates link `l1` -> Client A receives 'live-p23-v2' with 0 echo on B!
+      const prevB = projectDocumentSemantics(docB);
+      const deltasBCountBefore = deltasB.length;
+      const docBL1 = docB.elements.get(bL1.id)!;
+      if (docBL1.kind === 'node') docBL1.content = { ...docBL1.content, data: 'live-p23-v2' };
+      const nextB = projectDocumentSemantics(docB);
+      await engineB.applyDelta(computeSemanticDelta(prevB, nextB, { ignoreScAddr: true }), {
+        projection: nextB,
+        previousProjection: prevB,
+      });
+      await waitUntil(
+        () => projectDocumentSemantics(docA).elements.get(l1.id)?.content?.data === 'live-p23-v2',
+        'Client A receives live BeforeChangeLinkContent update from Client B',
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(deltasB.length, deltasBCountBefore, 'Client B must receive 0 echo deltas from its link edit');
+
+      // 4. C2 + M9: External deletion of `aux_link` (`nrel_main_idtf`) on normal node `nMove` + edit of `nrel_system_identifier`
+      const mainMoveRec = engineA.ledger.getMainIdtfRecord(nMove.id, 'lang_ru')!;
+      assert.ok(mainMoveRec !== undefined && mainMoveRec.linkAddr > 0);
+      await helperClient.deleteElements([mainMoveRec.linkAddr]);
+      await waitUntil(
+        () => Object.keys(projectDocumentSemantics(docA).elements.get(nMove.id)?.mainIdtfs ?? {}).length === 0,
+        'Live C2: Client A clears mainIdtfs on external aux_link deletion',
+      );
+      assert.equal(engineA.ledger.isAuxAddr(mainMoveRec.linkAddr), false);
+
+      const sysMoveRec = engineA.ledger.getSystemIdtfRecord(nMove.id)!;
+      assert.ok(sysMoveRec !== undefined && sysMoveRec.linkAddr > 0);
+      const renamedIdtf = `live_p23_moved_renamed_${stamp}`;
+      await helperClient.setLinkContents([{ addr: sysMoveRec.linkAddr, type: 'string', data: renamedIdtf }]);
+      await waitUntil(
+        () => projectDocumentSemantics(docA).elements.get(nMove.id)?.systemIdtf === renamedIdtf,
+        'Live M9: Client A updates systemIdtf on external nrel_system_identifier edit',
+      );
+
+      // 5. C8: Live external deletion of `workspace` node resets `engineA.workspaceAddr` and invalidates `keynodes`!
+      assert.equal(await engineA.keynodes.findKeynode(wsIdtf), wsAddr);
+      await helperClient.deleteElements([wsAddr]);
+      toCleanup.delete(wsAddr);
+      await waitUntil(
+        () => engineA.workspaceAddr === null && engineB.workspaceAddr === null,
+        'Live C8: both clients reset workspaceAddr to null when workspace is externally erased',
+      );
+      assert.equal(engineA.keynodes.getCached(wsIdtf), undefined);
+      assert.equal(engineB.keynodes.getCached(wsIdtf), undefined);
+
+      assert.equal(errorsA.length, 0);
+      assert.equal(errorsB.length, 0);
+    } finally {
+      await engineA.dispose();
+      await engineB.dispose();
+      assert.equal(engineA.eventBridge.activeSubscriptionCount, 0, '0 leaked subscriptions on Client A');
+      assert.equal(engineB.eventBridge.activeSubscriptionCount, 0, '0 leaked subscriptions on Client B');
+      if (toCleanup.size > 0) {
+        try {
+          await helperClient.deleteElements([...toCleanup]);
+        } catch (cleanupErr) {
+          void cleanupErr;
+        }
+      }
+      await helperTransport.disconnect();
     }
   },
 );

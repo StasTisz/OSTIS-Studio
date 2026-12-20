@@ -14,16 +14,17 @@ import {
   commitStagedPushLedger,
   isLinkProjection,
   orderCreationsTopologically,
+  ScCreateBatchBuilder,
+  type CreatedConnectorMutation,
   type GraphPushOptions,
   type PendingLedgerState,
-  type ScCreateBatchBuilder,
   type ScGraphPushPort,
 } from './graphPushHelpers.ts';
 import { mainIdtfCheckKey } from './graphPushKeynodes.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import { isCoreSystemKeynodeIdtf } from './keynodeConstants.ts';
-import { ScServerError, type ScSetLinkContentItem } from './types.ts';
-import { serializeCreateElementsPayload, serializeSetLinkContentsPayload } from './wireCodec.ts';
+import { ScServerError, type ScConstructionItem, type ScSetLinkContentItem } from './types.ts';
+import { serializeCreateElementsPayload, serializeSetLinkContentsPayload, unwrapScTypeBits } from './wireCodec.ts';
 import { assertScAddr } from './wireValidation.ts';
 
 /** Result of single-RPC liveness verification for canonical elements and tracked `mainIdtf` links (C1, C6). */
@@ -222,6 +223,24 @@ export function planRemovedAndRecreatedDeletions(
   return { addrsToDelete, invalidatedIdtfs, erasedElementTargets, deletedIdSet, recreateIds };
 }
 
+function collectCreatedConnectorMutations(
+  items: readonly ScConstructionItem[],
+  createdAddrs: readonly ScAddr[],
+): CreatedConnectorMutation[] {
+  const connectors: CreatedConnectorMutation[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.el !== 'edge') continue;
+    const connectorAddr = createdAddrs[i] ?? 0;
+    const srcAddr = ScCreateBatchBuilder.resolveRefToAddr(item.src, createdAddrs);
+    const trgAddr = ScCreateBatchBuilder.resolveRefToAddr(item.trg, createdAddrs);
+    if (connectorAddr > 0 && srcAddr > 0 && trgAddr > 0) {
+      connectors.push({ connectorAddr, srcAddr, trgAddr, scType: unwrapScTypeBits(item.type) });
+    }
+  }
+  return connectors;
+}
+
 function safeInvokeMutationHook(fn: (() => void) | undefined, warnings: string[], hookName: string): void {
   if (fn === undefined) return;
   try {
@@ -358,6 +377,16 @@ export async function executePushMutationTx(
       ledger.unmarkErasedMany(createdAddrs);
       createdThisTx.push(...createdAddrs);
       safeInvokeMutationHook(() => options?.mutationHook?.onCreatedAddrs?.(createdAddrs), warnings, 'onCreatedAddrs');
+      if (options?.mutationHook?.onCreatedConnectors !== undefined) {
+        const connectors = collectCreatedConnectorMutations(builder.items, createdAddrs);
+        if (connectors.length > 0) {
+          safeInvokeMutationHook(
+            () => options.mutationHook?.onCreatedConnectors?.(connectors),
+            warnings,
+            'onCreatedConnectors',
+          );
+        }
+      }
     }
 
     if (linkUpdates.length > 0) {

@@ -25,6 +25,7 @@ import {
   computeDesiredContourMemberships,
   normalizePushScType,
   ScCreateBatchBuilder,
+  type CreatedConnectorMutation,
   type GraphPushOptions,
   type PendingLedgerState,
   type PushMutationCallback,
@@ -49,7 +50,7 @@ import type { KeynodeCache } from './keynodeCache.ts';
 import { ScServerError, type ScSetLinkContentItem } from './types.ts';
 import { isValidWireSystemIdtf } from './wireValidation.ts';
 
-export type { GraphPushOptions, PushMutationCallback, ScGraphPushPort };
+export type { CreatedConnectorMutation, GraphPushOptions, PushMutationCallback, ScGraphPushPort };
 
 /**
  * Semantic graph pusher synchronizing `SemanticDocumentProjection` and `ScMemoryDelta`

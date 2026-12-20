@@ -390,6 +390,17 @@ export class ScProtocolClient {
   }
 
   /**
+   * Optimistically creates a batch of elementary `ScEvent` subscriptions in ONE WebSocket RTT
+   * inside the events mutex. Callers MUST pre-verify target `ScAddr` liveness (e.g. via `checkElements`)
+   * because `sc-server@0.10.2` aborts mid-batch without returning created IDs on invalid addresses.
+   */
+  async createEventsBatch(specs: readonly ScEventCreateSpec[], options?: ScRpcCallOptions): Promise<number[]> {
+    if (specs.length === 0) return [];
+    const wireCreate = validateEventCreateSpecs(specs);
+    return this.enqueueEventOp(() => this.sendCreateEventsWire(wireCreate, options));
+  }
+
+  /**
    * Creates elementary `ScEvent` subscriptions one-by-one without rolling back valid entries on
    * per-item failures, preventing server subscription leaks when a target element was deleted.
    */
@@ -404,8 +415,8 @@ export class ScProtocolClient {
       const outcomes: ScBatchItemOutcome<number>[] = [];
       for (let i = 0; i < wireCreate.length; i++) {
         try {
-          const id = await this.createSingleEvent(wireCreate[i]!, options);
-          outcomes.push({ ok: true, value: id });
+          const [id] = await this.sendCreateEventsWire([wireCreate[i]!], options);
+          outcomes.push({ ok: true, value: id! });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           outcomes.push({ ok: false, error: message });
@@ -423,20 +434,31 @@ export class ScProtocolClient {
     wireSpec: { readonly type: string; readonly addr: ScAddr },
     options?: ScRpcCallOptions,
   ): Promise<number> {
-    const response = await this.transport.sendRequest<unknown>('events', { create: [wireSpec] }, options);
+    const [id] = await this.sendCreateEventsWire([wireSpec], options);
+    return id!;
+  }
+
+  private async sendCreateEventsWire(
+    wireCreate: ReadonlyArray<{ readonly type: string; readonly addr: ScAddr }>,
+    options?: ScRpcCallOptions,
+  ): Promise<number[]> {
+    const response = await this.transport.sendRequest<unknown>('events', { create: wireCreate }, options);
     assertRpcSuccess('events', response);
-    if (!Array.isArray(response.payload) || response.payload.length !== 1) {
-      throw new ScServerError('PROTOCOL_ERROR', `events.create returned unexpected payload length`, {
+    if (!Array.isArray(response.payload) || response.payload.length !== wireCreate.length) {
+      throw new ScServerError('PROTOCOL_ERROR', 'events.create returned unexpected payload length', {
         action: 'events',
       });
     }
-    const id = response.payload[0];
-    if (typeof id !== 'number' || !isValidScEventId(id)) {
-      throw new ScServerError('PROTOCOL_ERROR', `events.create returned invalid event id ${String(id)}`, {
-        action: 'events',
-      });
+    const ids: number[] = [];
+    for (const id of response.payload) {
+      if (typeof id !== 'number' || !isValidScEventId(id)) {
+        throw new ScServerError('PROTOCOL_ERROR', `events.create returned invalid event id ${String(id)}`, {
+          action: 'events',
+        });
+      }
+      ids.push(id);
     }
-    return id;
+    return ids;
   }
 
   /** Destroys elementary `ScEvent` subscriptions sequentially (supports `eventId === 0`). */

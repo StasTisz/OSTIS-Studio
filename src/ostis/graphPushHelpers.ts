@@ -39,9 +39,18 @@ export interface ScGraphPushPort {
   ): Promise<ScTemplateMatch[]>;
 }
 
+/** Concrete connector created during a `GraphPusher` batch, used for exact `EchoSuppressor` signatures. */
+export interface CreatedConnectorMutation {
+  readonly connectorAddr: ScAddr;
+  readonly srcAddr: ScAddr;
+  readonly trgAddr: ScAddr;
+  readonly scType: number;
+}
+
 /** Optional mutation telemetry hook used by Phase 2.3 `EchoSuppressor`. */
 export interface PushMutationCallback {
   onCreatedAddrs?(addrs: readonly ScAddr[]): void;
+  onCreatedConnectors?(connectors: readonly CreatedConnectorMutation[]): void;
   onDeletedAddrs?(addrs: readonly ScAddr[]): void;
   onUpdatedLinkAddrs?(addrs: readonly ScAddr[]): void;
 }

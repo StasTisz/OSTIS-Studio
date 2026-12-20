@@ -68,6 +68,10 @@ export interface PullOptions extends ScRpcCallOptions {
   readonly existingIdByAddr?: ReadonlyMap<ScAddr, string>;
   /** Optional `AuxAddrLedger` populated with observed auxiliary addresses. */
   readonly ledger?: AuxAddrLedger;
+  /** Expand any `ConstNodeStructure` elements during `hydrateAddrs` to pull nested contour members (default `false`). */
+  readonly expandStructures?: boolean;
+  /** Optional set of `ScAddr`s to skip during structure expansion (e.g. active root `workspaceAddr`). */
+  readonly excludeAddrs?: ReadonlySet<ScAddr>;
 }
 
 /** Result returned by `GraphPuller` pull and hydration methods. */
