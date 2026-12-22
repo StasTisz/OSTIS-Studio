@@ -1622,3 +1622,489 @@ test(
     }
   },
 );
+
+test(
+  'Live smoke (Phase 2.4): ActionRunner full lifecycle (nrel_result, 1-RTT O3 priority, m1 single arc, m2 rejects link/arc) & C1 mid-action drop orphan cleanup',
+  { skip: SKIP_REASON },
+  async () => {
+    const stamp = Date.now();
+    const toCleanup = new Set<number>();
+
+    const sockets: WebSocket[] = [];
+    const trackingFactory = (url: string): WebSocketLike => {
+      const ws = new WebSocket(url);
+      sockets.push(ws);
+      return ws as unknown as WebSocketLike;
+    };
+
+    const agentTransport = createLiveTransport();
+    await agentTransport.connect(LIVE_WS_URL);
+    const agentClient = new ScProtocolClient(agentTransport);
+    const agentKeynodes = new KeynodeCache(agentClient);
+
+    const engine = new OstisSyncEngine({
+      webSocketFactory: trackingFactory,
+      autoWatch: false,
+      establishSessionMarker: false,
+      transportOptions: { autoReconnect: true, reconnectBaseDelayMs: 100, reconnectMaxDelayMs: 250 },
+    });
+
+    let agentSubId: number | null = null;
+    const unsubs: Array<() => void> = [];
+
+    try {
+      await engine.connect(LIVE_WS_URL);
+      const core = await agentKeynodes.findKeynodes([
+        'action',
+        'action_initiated',
+        'action_finished',
+        'action_finished_successfully',
+        'action_finished_with_error',
+        'nrel_result',
+        'nrel_main_idtf',
+        'lang_ru',
+      ]);
+      const actionRoot = core.get('action')!;
+      const actionInitiated = core.get('action_initiated')!;
+      const actionFinished = core.get('action_finished')!;
+      const actionOk = core.get('action_finished_successfully')!;
+      const actionErr = core.get('action_finished_with_error')!;
+      const nrelResult = core.get('nrel_result')!;
+      const nrelMainIdtf = core.get('nrel_main_idtf')!;
+      const langRu = core.get('lang_ru')!;
+
+      const actionClsIdtf = `action_live_p24_${stamp}`;
+      const [actionClsAddr] = await agentClient.queryKeynodes([
+        { command: 'resolve', idtf: actionClsIdtf, elType: ScType.ConstNodeClass },
+      ]);
+      toCleanup.add(actionClsAddr!);
+
+      // Seed result structure + invalid m2 targets (ConstNodeLink & ConstPermPosArc).
+      const seeded = await agentClient.createElements([
+        { el: 'node', type: ScType.ConstNodeStructure },
+        { el: 'node', type: ScType.ConstNodeClass },
+        { el: 'link', type: ScType.ConstNodeLink, content: `Живой результат ${stamp}`, contentType: 'string' },
+        { el: 'edge', type: ScType.ConstCommonArc, src: { type: 'ref', value: 1 }, trg: { type: 'ref', value: 2 } },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelMainIdtf },
+          trg: { type: 'ref', value: 3 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: langRu },
+          trg: { type: 'ref', value: 2 },
+        },
+        { el: 'edge', type: ScType.ConstPermPosArc, src: { type: 'ref', value: 0 }, trg: { type: 'ref', value: 1 } },
+        { el: 'node', type: ScType.ConstNode },
+        { el: 'link', type: ScType.ConstNodeLink, content: 'm2_bad_link', contentType: 'string' },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: actionRoot },
+          trg: { type: 'ref', value: 7 },
+        },
+      ]);
+      for (const a of seeded) toCleanup.add(a);
+      const resultStruct = seeded[0]!;
+      const resConcept = seeded[1]!;
+      const argNode = seeded[7]!;
+      const badLinkAddr = seeded[8]!;
+      const badArcAddr = seeded[9]!;
+
+      // 1. m2 live verification: ConstNodeLink and ConstPermPosArc rejected with VALIDATION_ERROR.
+      for (const badTarget of [badLinkAddr, badArcAddr]) {
+        await assert.rejects(
+          () => engine.runAction(badTarget),
+          (err: unknown) =>
+            err instanceof ScServerError &&
+            err.code === 'VALIDATION_ERROR' &&
+            /constant non-link sc-node/.test(err.message),
+        );
+      }
+
+      // 2. Subscribe simulated live sc-agent to `action_initiated` outgoing arcs.
+      let agentMode: 'with_error_and_result' | 'ok_only' | 'stall' = 'with_error_and_result';
+      let stalledActionAddr: number | null = null;
+      const [subId] = await agentClient.createEvents([
+        { type: SC_EVENT_TYPE.AfterGenerateOutgoingArc, addr: actionInitiated },
+      ]);
+      agentSubId = subId!;
+      unsubs.push(
+        agentClient.subscribeEvent((frame) => {
+          if (frame.eventId !== agentSubId) return;
+          const actAddr = frame.otherAddr;
+          if (actAddr <= 0) return;
+          toCleanup.add(actAddr);
+          if (agentMode === 'stall') {
+            stalledActionAddr = actAddr;
+            return;
+          }
+          if (agentMode === 'with_error_and_result') {
+            void agentClient
+              .createElements([
+                {
+                  el: 'edge',
+                  type: ScType.ConstCommonArc,
+                  src: { type: 'addr', value: actAddr },
+                  trg: { type: 'addr', value: resultStruct },
+                },
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: nrelResult },
+                  trg: { type: 'ref', value: 0 },
+                },
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: actionOk },
+                  trg: { type: 'addr', value: actAddr },
+                },
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: actionErr },
+                  trg: { type: 'addr', value: actAddr },
+                },
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: actionFinished },
+                  trg: { type: 'addr', value: actAddr },
+                },
+              ])
+              .then((ids) => {
+                for (const id of ids) toCleanup.add(id);
+              });
+          } else {
+            void agentClient
+              .createElements([
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: actionOk },
+                  trg: { type: 'addr', value: actAddr },
+                },
+                {
+                  el: 'edge',
+                  type: ScType.ConstPermPosArc,
+                  src: { type: 'addr', value: actionFinished },
+                  trg: { type: 'addr', value: actAddr },
+                },
+              ])
+              .then((ids) => {
+                for (const id of ids) toCleanup.add(id);
+              });
+          }
+        }),
+      );
+
+      // 3. Live O3 priority (`with_error > successfully`) + nrel_result structure pull with lang_ru mainIdtf!
+      const res = await engine.runAction(actionClsIdtf, { args: [argNode], timeoutMs: 10_000 });
+      assert.equal(res.status, 'with_error', 'Live O3: with_error must take priority over successfully');
+      assert.equal(res.resultAddr, resultStruct);
+      assert.ok(res.resultPull !== undefined);
+      const pulledConcept = [...res.resultPull.projection.elements.values()].find((e) => e.scAddr === resConcept);
+      assert.ok(pulledConcept !== undefined);
+      assert.equal(pulledConcept.mainIdtfs['lang_ru'], `Живой результат ${stamp}`);
+
+      // 4. m1 live verification: runAction('action') creates strictly 1 membership arc from `action`.
+      agentMode = 'ok_only';
+      const m1Res = await engine.runAction('action', { timeoutMs: 10_000, pullResult: false });
+      assert.equal(m1Res.status, 'successfully');
+      const arcsFromAction = await agentClient.searchByTemplate({
+        kind: 'triples',
+        triples: [
+          [
+            { type: 'addr', value: actionRoot },
+            { type: 'type', value: ScType.VarPermPosArc, alias: '_a' },
+            { type: 'addr', value: m1Res.actionAddr },
+          ],
+        ],
+      });
+      assert.equal(arcsFromAction.length, 1, 'Live m1: runAction("action") must create strictly 1 arc from action');
+
+      // 5. C1 live verification: mid-action socket drop hands orphaned eventId to reconnect reconciliation!
+      agentMode = 'stall';
+      let orphanedEventId: number | null = null;
+      const origCreateEvents = engine.client.createEvents.bind(engine.client);
+      engine.client.createEvents = (async (specs, opts) => {
+        const ids = await origCreateEvents(specs, opts);
+        if (ids.length === 1) orphanedEventId = ids[0]!;
+        return ids;
+      }) as typeof engine.client.createEvents;
+
+      const destroyedIds: number[] = [];
+      const origDestroyEvents = engine.client.destroyEvents.bind(engine.client);
+      engine.client.destroyEvents = (async (ids, opts) => {
+        destroyedIds.push(...ids);
+        return origDestroyEvents(ids, opts);
+      }) as typeof engine.client.destroyEvents;
+
+      const stalledPromise = engine.runAction(actionClsIdtf, { timeoutMs: 15_000 });
+      void stalledPromise.catch(() => undefined);
+
+      const waitDeadline = Date.now() + 5_000;
+      while ((orphanedEventId === null || stalledActionAddr === null) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(orphanedEventId !== null && isValidScEventId(orphanedEventId));
+
+      // Force abrupt WebSocket drop mid-action!
+      const liveSock = sockets[sockets.length - 1]!;
+      liveSock.close(1000, 'simulate mid-action drop');
+
+      await assert.rejects(
+        () => stalledPromise,
+        (err: unknown) => err instanceof ScServerError && err.code === 'TRANSPORT_CLOSED',
+      );
+
+      // Wait for automatic reconnect + C1 orphan cleanup!
+      const reconDeadline = Date.now() + 8_000;
+      while ((engine.status !== 'connected' || !destroyedIds.includes(orphanedEventId)) && Date.now() < reconDeadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      await engine.whenReady();
+      assert.equal(engine.status, 'connected');
+      assert.ok(
+        destroyedIds.includes(orphanedEventId),
+        `Live C1: reconnect must destroy orphaned eventId=${orphanedEventId}, saw destroyed=${JSON.stringify(destroyedIds)}`,
+      );
+
+      // Verify server truly stopped delivering frames for `orphanedEventId`!
+      const leakedFrames: ScWireEventFrame[] = [];
+      unsubs.push(
+        engine.client.subscribeEvent((f) => {
+          if (f.eventId === orphanedEventId) leakedFrames.push(f);
+        }),
+      );
+      const [probeArc] = await agentClient.createElements([
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: actionOk },
+          trg: { type: 'addr', value: stalledActionAddr! },
+        },
+      ]);
+      toCleanup.add(probeArc!);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(leakedFrames.length, 0, 'Live C1: destroyed orphan subscription must deliver 0 frames');
+    } finally {
+      for (const u of unsubs) u();
+      if (agentSubId !== null) {
+        try {
+          await agentClient.destroyEvents([agentSubId]);
+        } catch (cleanupErr) {
+          void cleanupErr;
+        }
+      }
+      await engine.dispose();
+      if (toCleanup.size > 0) {
+        try {
+          await agentClient.deleteElements([...toCleanup]);
+        } catch (cleanupErr) {
+          void cleanupErr;
+        }
+      }
+      await agentTransport.disconnect();
+    }
+  },
+);
+
+test(
+  'Live smoke (Phase 2.4): transitive M1 listActionClasses (3-hop + ConstNodeLink/arc filter) & all 3 TEMPLATE_PRESETS on live starter-kb',
+  { skip: SKIP_REASON },
+  async () => {
+    const stamp = Date.now();
+    const toCleanup = new Set<number>();
+
+    const helperTransport = createLiveTransport();
+    await helperTransport.connect(LIVE_WS_URL);
+    const helperClient = new ScProtocolClient(helperTransport);
+    const helperKeynodes = new KeynodeCache(helperClient);
+
+    const engine = new OstisSyncEngine({
+      webSocketFactory: createNodeWebSocket,
+      autoWatch: false,
+      establishSessionMarker: false,
+    });
+
+    try {
+      await engine.connect(LIVE_WS_URL);
+      const kn = await helperKeynodes.findKeynodes(['action', 'nrel_inclusion', 'nrel_main_idtf', 'lang_ru']);
+      const actionAddr = kn.get('action')!;
+      const nrelInc = kn.get('nrel_inclusion')!;
+      const nrelMain = kn.get('nrel_main_idtf')!;
+      const langRu = kn.get('lang_ru')!;
+
+      // Seed 3-hop `action => hop1 => hop2 => hop3` + decoy ConstNodeLink & ConstPermPosArc.
+      const idtf1 = `action_live_m1_z_${stamp}`;
+      const idtf2 = `action_live_m1_m_${stamp}`;
+      const idtf3 = `action_live_m1_a_${stamp}`;
+      const [hop1, hop2, hop3] = await helperClient.queryKeynodes([
+        { command: 'resolve', idtf: idtf1, elType: ScType.ConstNodeClass },
+        { command: 'resolve', idtf: idtf2, elType: ScType.ConstNodeClass },
+        { command: 'resolve', idtf: idtf3, elType: ScType.ConstNodeClass },
+      ]);
+      toCleanup.add(hop1!);
+      toCleanup.add(hop2!);
+      toCleanup.add(hop3!);
+
+      const extras = await helperClient.createElements([
+        // decoy ConstNodeLink + ConstPermPosArc attached via nrel_inclusion to `action`
+        { el: 'link', type: ScType.ConstNodeLink, content: `decoy_link_${stamp}`, contentType: 'string' },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: actionAddr },
+          trg: { type: 'ref', value: 0 },
+        },
+        // nrel_inclusion chains: action => decoyLink, action => decoyArc, action => hop1 => hop2 => hop3
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: actionAddr },
+          trg: { type: 'ref', value: 0 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelInc },
+          trg: { type: 'ref', value: 2 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: actionAddr },
+          trg: { type: 'ref', value: 1 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelInc },
+          trg: { type: 'ref', value: 4 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: actionAddr },
+          trg: { type: 'addr', value: hop1! },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelInc },
+          trg: { type: 'ref', value: 6 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: hop1! },
+          trg: { type: 'addr', value: hop2! },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelInc },
+          trg: { type: 'ref', value: 8 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: hop2! },
+          trg: { type: 'addr', value: hop3! },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelInc },
+          trg: { type: 'ref', value: 10 },
+        },
+        // Main_idtf starting with `000_` guarantees `hop3` sorts first across all OS locales (Latin & Cyrillic).
+        { el: 'link', type: ScType.ConstNodeLink, content: `000_Живой_3_${stamp}`, contentType: 'string' },
+        {
+          el: 'edge',
+          type: ScType.ConstCommonArc,
+          src: { type: 'addr', value: hop3! },
+          trg: { type: 'ref', value: 12 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: nrelMain },
+          trg: { type: 'ref', value: 13 },
+        },
+        {
+          el: 'edge',
+          type: ScType.ConstPermPosArc,
+          src: { type: 'addr', value: langRu },
+          trg: { type: 'ref', value: 12 },
+        },
+      ]);
+      for (const a of extras) toCleanup.add(a);
+      const decoyLink = extras[0]!;
+      const decoyArc = extras[1]!;
+
+      // 1. M1 live: finds all 3 hops, excludes ConstNodeLink & ConstPermPosArc, sorts BEFORE slicing!
+      const allClasses = await engine.listActionClasses({ limit: 64 });
+      const foundIds = new Set(allClasses.map((c) => c.systemIdtf));
+      assert.equal(foundIds.has(idtf1), true, 'Live M1: must find 1-hop subclass');
+      assert.equal(foundIds.has(idtf2), true, 'Live M1: must find 2-hop subclass');
+      assert.equal(foundIds.has(idtf3), true, 'Live M1: must find 3-hop subclass');
+      assert.equal(
+        allClasses.some((c) => c.addr === decoyLink || c.addr === decoyArc),
+        false,
+        'Live M1: must exclude ConstNodeLink and ConstPermPosArc',
+      );
+      const top1 = await engine.listActionClasses({ limit: 1 });
+      assert.equal(top1.length, 1);
+      assert.equal(top1[0]!.systemIdtf, idtf3, 'Live M1: limit=1 must return alphabetically first 3-hop class');
+
+      // 2. All 3 TEMPLATE_PRESETS against live starter-kb (`ostis_studio_workspace`, `action`, `concept_ostis_system`):
+      // Preset 0: `ostis_studio_workspace _-> _el;;`
+      const preset0 = await engine.searchByTemplate({ kind: 'scs', scs: 'ostis_studio_workspace _-> _el;;' });
+      const p0Idtfs = new Set([...preset0.projection.elements.values()].map((e) => e.systemIdtf));
+      assert.ok(preset0.matches.length >= 3, 'Live Preset 0 must match starter-kb workspace members');
+      assert.equal(p0Idtfs.has('concept_ostis_system'), true);
+      assert.equal(p0Idtfs.has('concept_knowledge_base'), true);
+      assert.equal(p0Idtfs.has('concept_sc_agent'), true);
+
+      // Preset 1 (fixed M6 default): `action _=> nrel_inclusion:: _subclass;;`
+      const preset1 = await engine.searchByTemplate({ kind: 'scs', scs: 'action _=> nrel_inclusion:: _subclass;;' });
+      assert.ok(preset1.matches.length >= 1, 'Live Preset 1 must match nrel_inclusion subclasses of action');
+      assert.ok([...preset1.projection.elements.values()].some((e) => e.systemIdtf === idtf1));
+
+      // Preset 2: `_class _-> concept_ostis_system;;`
+      const preset2 = await engine.searchByTemplate({ kind: 'scs', scs: '_class _-> concept_ostis_system;;' });
+      assert.ok(preset2.matches.length >= 1, 'Live Preset 2 must match incoming classes/structures');
+      assert.ok([...preset2.projection.elements.values()].some((e) => e.systemIdtf === 'ostis_studio_workspace'));
+
+      // Live parity check for the 3 negative SCs template rules (missing `;;`, unknown const, single `:`).
+      await assert.rejects(
+        () => engine.searchByTemplate({ kind: 'scs', scs: 'ostis_studio_workspace _-> _el' }),
+        (err: unknown) => err instanceof ScServerError && err.code === 'RPC_ERROR',
+      );
+      await assert.rejects(
+        () => engine.searchByTemplate({ kind: 'scs', scs: `nonexistent_live_${stamp} _-> _el;;` }),
+        (err: unknown) => err instanceof ScServerError && err.code === 'RPC_ERROR',
+      );
+      await assert.rejects(
+        () => engine.searchByTemplate({ kind: 'scs', scs: 'action _=> nrel_inclusion: _subclass;;' }),
+        (err: unknown) => err instanceof ScServerError && err.code === 'RPC_ERROR',
+      );
+    } finally {
+      await engine.dispose();
+      if (toCleanup.size > 0) {
+        try {
+          await helperClient.deleteElements([...toCleanup]);
+        } catch (cleanupErr) {
+          void cleanupErr;
+        }
+      }
+      await helperTransport.disconnect();
+    }
+  },
+);

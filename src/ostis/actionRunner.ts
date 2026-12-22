@@ -12,13 +12,14 @@ import { ScType } from '../core/scType.ts';
 import {
   buildActionConstruction,
   hasIncomingActionMembership,
+  isValidActionClassScType,
   listDiscoverableActionClasses,
   normalizeActionTimeoutMs,
   readActionResultAddr,
   validateActionTargetSpec,
 } from './actionRunnerHelpers.ts';
 import type { GraphPuller, PullOptions, PullResult } from './graphPuller.ts';
-import { clampFiniteInt, type ScGraphPullPort } from './graphPullHydration.ts';
+import { clampFiniteInt, getAliasAddr, triplesTemplate, type ScGraphPullPort } from './graphPullHydration.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import { createDefaultScheduler } from './transportHelpers.ts';
 import {
@@ -62,6 +63,8 @@ export interface ActionRunOptions extends ScRpcCallOptions {
   readonly timeoutMs?: number;
   /** Automatically pull `nrel_result` when present (default `true`). */
   readonly pullResult?: boolean;
+  /** Merge & watch pulled `nrel_result` in `OstisSyncEngine` (default `true`; set `false` for off-canvas preview). */
+  readonly watchResult?: boolean;
   /** Pull options forwarded to `GraphPuller` when pulling `nrel_result`. */
   readonly pullOptions?: PullOptions;
 }
@@ -90,6 +93,8 @@ export interface ActionRunnerOptions {
   readonly scheduler?: OstisScheduler;
   /** Optional transport lifecycle hook to fail fast if the WebSocket drops mid-action. */
   readonly subscribeStatus?: (listener: (status: ScConnectionStatus) => void) => () => void;
+  /** Optional callback receiving any `ScEvent` subscription ID whose `destroyEvents` cleanup failed (C1). */
+  readonly onOrphanedEventId?: (eventId: number) => void;
   /** Default completion timeout in ms when `ActionRunOptions.timeoutMs` is omitted (default `30_000`). */
   readonly defaultTimeoutMs?: number;
   /** Concurrency limit when hydrating discovered action class labels (default `12`). */
@@ -105,6 +110,7 @@ export class ActionRunner {
   private readonly puller: GraphPuller;
   private readonly scheduler: OstisScheduler;
   private readonly subscribeStatus?: (listener: (status: ScConnectionStatus) => void) => () => void;
+  private readonly onOrphanedEventId?: (eventId: number) => void;
   private readonly defaultTimeoutMs: number;
   private readonly concurrency: number;
 
@@ -114,6 +120,7 @@ export class ActionRunner {
     this.puller = puller;
     this.scheduler = options?.scheduler ?? createDefaultScheduler();
     this.subscribeStatus = options?.subscribeStatus;
+    this.onOrphanedEventId = options?.onOrphanedEventId;
     this.defaultTimeoutMs =
       options?.defaultTimeoutMs !== undefined &&
       Number.isFinite(options.defaultTimeoutMs) &&
@@ -140,28 +147,23 @@ export class ActionRunner {
     const classSpec = validateActionTargetSpec(actionClassAddrOrIdtf, 'actionClass');
     const argSpecs = (options?.args ?? []).map((arg, i) => validateActionTargetSpec(arg, `args[${i}]`));
     const timeoutMs = normalizeActionTimeoutMs(options?.timeoutMs, this.defaultTimeoutMs);
-    const rpcOptions: ScRpcCallOptions | undefined =
-      options?.timeoutMs !== undefined ? { timeoutMs: Math.min(timeoutMs, 15_000) } : undefined;
 
-    // 1. Resolve all required keynodes and arguments read-only before mutating sc-memory.
+    // 1. Resolve all required keynodes and arguments read-only before mutating sc-memory (M9: service RPCs use default timeout).
     const rrelIdtfs = argSpecs.map((_, i) => `rrel_${i + 1}`);
-    const resolved = await this.keynodes.findKeynodes(
-      [
-        'action',
-        'action_initiated',
-        'action_finished',
-        'action_finished_successfully',
-        'action_finished_unsuccessfully',
-        'action_finished_with_error',
-        'nrel_result',
-        ...rrelIdtfs,
-        ...(classSpec.kind === 'idtf' ? [classSpec.idtf] : []),
-        ...argSpecs
-          .filter((s): s is { readonly kind: 'idtf'; readonly idtf: string } => s.kind === 'idtf')
-          .map((s) => s.idtf),
-      ],
-      rpcOptions,
-    );
+    const resolved = await this.keynodes.findKeynodes([
+      'action',
+      'action_initiated',
+      'action_finished',
+      'action_finished_successfully',
+      'action_finished_unsuccessfully',
+      'action_finished_with_error',
+      'nrel_result',
+      ...rrelIdtfs,
+      ...(classSpec.kind === 'idtf' ? [classSpec.idtf] : []),
+      ...argSpecs
+        .filter((s): s is { readonly kind: 'idtf'; readonly idtf: string } => s.kind === 'idtf')
+        .map((s) => s.idtf),
+    ]);
 
     const actionRootAddr = resolved.get('action') ?? 0;
     const actionInitiatedAddr = resolved.get('action_initiated') ?? 0;
@@ -201,32 +203,46 @@ export class ActionRunner {
       resolvedArgAddrs.push(argAddr);
     }
 
-    // Verify any caller-supplied numeric ScAddrs exist in sc-memory before mutating via createElements.
-    const numericChecks: Array<{ readonly addr: ScAddr; readonly label: string }> = [];
-    if (classSpec.kind === 'addr') {
-      numericChecks.push({ addr: classSpec.addr, label: `Action class @${classSpec.addr}` });
-    }
+    // Verify `actionClass` is a live constant non-link sc-node (m2) and any numeric args exist BEFORE createElements.
+    const elementChecks: Array<{
+      readonly addr: ScAddr;
+      readonly label: string;
+      readonly requireConstNonLinkNode: boolean;
+    }> = [
+      {
+        addr: actionClassAddr,
+        label: classSpec.kind === 'idtf' ? `Action class "${classSpec.idtf}"` : `Action class @${classSpec.addr}`,
+        requireConstNonLinkNode: true,
+      },
+    ];
     for (let i = 0; i < argSpecs.length; i++) {
       const spec = argSpecs[i]!;
       if (spec.kind === 'addr') {
-        numericChecks.push({ addr: spec.addr, label: `Action argument ${rrelIdtfs[i]!} (@${spec.addr})` });
+        elementChecks.push({
+          addr: spec.addr,
+          label: `Action argument ${rrelIdtfs[i]!} (@${spec.addr})`,
+          requireConstNonLinkNode: false,
+        });
       }
     }
-    if (numericChecks.length > 0) {
-      const checkedTypes = await this.client.checkElements(
-        numericChecks.map((c) => c.addr),
-        rpcOptions,
-      );
-      for (let i = 0; i < numericChecks.length; i++) {
-        if ((checkedTypes[i]?.value ?? 0) === 0) {
-          throw new ScServerError('RPC_ERROR', `${numericChecks[i]!.label} was not found in sc-memory`);
-        }
+    const checkedTypes = await this.client.checkElements(elementChecks.map((c) => c.addr));
+    for (let i = 0; i < elementChecks.length; i++) {
+      const check = elementChecks[i]!;
+      const scType = checkedTypes[i];
+      if (scType === undefined || scType.value === 0) {
+        throw new ScServerError('RPC_ERROR', `${check.label} was not found in sc-memory`);
+      }
+      if (check.requireConstNonLinkNode && !isValidActionClassScType(scType)) {
+        throw new ScServerError(
+          'VALIDATION_ERROR',
+          `${check.label} must be a constant non-link sc-node (got scType 0x${scType.value.toString(16)})`,
+        );
       }
     }
 
     // 2. Construct the action node, class membership, and rrel_1..rrel_N argument arcs (not initiated yet).
     const construction = buildActionConstruction(actionRootAddr, actionClassAddr, resolvedArgAddrs, rrelAddrs);
-    const createdAddrs = await this.client.createElements(construction, rpcOptions);
+    const createdAddrs = await this.client.createElements(construction);
     const actionAddr = createdAddrs[0] ?? 0;
     if (!isValidScAddr(actionAddr, false)) {
       throw new ScServerError('PROTOCOL_ERROR', 'create_elements did not return a valid action node ScAddr');
@@ -275,38 +291,37 @@ export class ActionRunner {
     });
 
     try {
-      const [createdEventId] = await this.client.createEvents(
-        [{ type: SC_EVENT_TYPE.AfterGenerateIncomingArc, addr: actionAddr }],
-        rpcOptions,
-      );
+      const [createdEventId] = await this.client.createEvents([
+        { type: SC_EVENT_TYPE.AfterGenerateIncomingArc, addr: actionAddr },
+      ]);
       if (createdEventId === undefined || !isValidScEventId(createdEventId)) {
         throw new ScServerError('PROTOCOL_ERROR', 'events.create did not return a valid ScEvent subscription ID');
       }
       eventId = createdEventId;
 
-      timeoutHandle = this.scheduler.setTimeout(() => {
-        failFinished(
-          new ScServerError(
-            'TRANSPORT_TIMEOUT',
-            `Action "${classSpec.kind === 'idtf' ? classSpec.idtf : `@${actionClassAddr}`}" timed out after ${timeoutMs} ms`,
-          ),
-        );
-      }, timeoutMs);
+      // M8: Skip starting timeout timer and emitting `action_initiated` if already settled (e.g. transport drop).
+      if (!finished) {
+        timeoutHandle = this.scheduler.setTimeout(() => {
+          failFinished(
+            new ScServerError(
+              'TRANSPORT_TIMEOUT',
+              `Action "${classSpec.kind === 'idtf' ? classSpec.idtf : `@${actionClassAddr}`}" timed out after ${timeoutMs} ms`,
+            ),
+          );
+        }, timeoutMs);
 
-      await this.client.createElements(
-        [
+        await this.client.createElements([
           {
             el: 'edge',
             type: ScType.ConstPermPosArc,
             src: { type: 'addr', value: actionInitiatedAddr },
             trg: { type: 'addr', value: actionAddr },
           },
-        ],
-        rpcOptions,
-      );
+        ]);
 
-      if (!finished && (await hasIncomingActionMembership(this.client, actionFinishedAddr, actionAddr, rpcOptions))) {
-        markFinished();
+        if (!finished && (await hasIncomingActionMembership(this.client, actionFinishedAddr, actionAddr))) {
+          markFinished();
+        }
       }
 
       await finishedPromise;
@@ -319,8 +334,11 @@ export class ActionRunner {
       unsubStatus?.();
       if (eventId !== null) {
         try {
-          await this.client.destroyEvents([eventId]);
+          const destroyed = await this.client.destroyEvents([eventId]);
+          if (!destroyed) this.onOrphanedEventId?.(eventId);
         } catch (cleanupErr) {
+          // C1: Hand orphaned subscription ID back to SyncReconnectCoordinator for reconnect/disconnect cleanup.
+          this.onOrphanedEventId?.(eventId);
           void cleanupErr;
         }
       }
@@ -333,16 +351,17 @@ export class ActionRunner {
       resolved.get('action_finished_successfully') ?? 0,
       resolved.get('action_finished_unsuccessfully') ?? 0,
       resolved.get('action_finished_with_error') ?? 0,
-      rpcOptions,
     );
 
     const nrelResultAddr = resolved.get('nrel_result') ?? 0;
-    const resultAddr =
-      nrelResultAddr > 0 ? await readActionResultAddr(this.client, actionAddr, nrelResultAddr, rpcOptions) : null;
+    const resultAddr = nrelResultAddr > 0 ? await readActionResultAddr(this.client, actionAddr, nrelResultAddr) : null;
     const resultPull =
       resultAddr !== null && options?.pullResult !== false
         ? await this.pullActionResult(resultAddr, options?.pullOptions, warnings)
         : undefined;
+    if (resultPull !== undefined && resultPull.warnings.length > 0) {
+      warnings.push(...resultPull.warnings);
+    }
 
     return {
       actionAddr,
@@ -362,11 +381,28 @@ export class ActionRunner {
     withErrorAddr: ScAddr,
     options?: ScRpcCallOptions,
   ): Promise<ActionRunStatus> {
-    const [ok, fail, err] = await Promise.all([
-      hasIncomingActionMembership(this.client, successfullyAddr, actionAddr, options),
-      hasIncomingActionMembership(this.client, unsuccessfullyAddr, actionAddr, options),
-      hasIncomingActionMembership(this.client, withErrorAddr, actionAddr, options),
-    ]);
+    if (successfullyAddr <= 0 && unsuccessfullyAddr <= 0 && withErrorAddr <= 0) return 'unknown';
+    // O3: Single 1-RTT template query matching all incoming membership arcs on `actionAddr`.
+    const matches = await this.client.searchByTemplate(
+      triplesTemplate([
+        [
+          { type: 'type', value: ScType.Unknown, alias: '_status' },
+          { type: 'type', value: ScType.VarPermPosArc },
+          { type: 'addr', value: actionAddr },
+        ],
+      ]),
+      undefined,
+      options,
+    );
+    let ok = false;
+    let fail = false;
+    let err = false;
+    for (const match of matches) {
+      const statusAddr = getAliasAddr(match, '_status', 0);
+      if (withErrorAddr > 0 && statusAddr === withErrorAddr) err = true;
+      else if (successfullyAddr > 0 && statusAddr === successfullyAddr) ok = true;
+      else if (unsuccessfullyAddr > 0 && statusAddr === unsuccessfullyAddr) fail = true;
+    }
     if (err) return 'with_error';
     if (ok) return 'successfully';
     if (fail) return 'unsuccessfully';

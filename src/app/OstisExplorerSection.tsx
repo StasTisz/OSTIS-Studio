@@ -4,7 +4,6 @@
  * full structure loading, and 3 beginner-friendly SCs template presets.
  */
 
-import { useState } from 'react';
 import { ScType } from '../core/types.ts';
 import { SearchIcon } from './icons.tsx';
 import { formatHitTypeBadge, getHitDisplayLabel, TEMPLATE_PRESETS } from './ostisHelpers.ts';
@@ -17,12 +16,12 @@ interface OstisExplorerSectionProps {
 
 /** Interactive KB search (`system_idtf` + `nrel_main_idtf`) and collapsible SCs `ScTemplate` search. */
 export function OstisExplorerSection({ ostis, selectedSystemIdtf }: OstisExplorerSectionProps) {
-  const [queryInput, setQueryInput] = useState(ostis.searchQuery);
-  const [loadMode, setLoadMode] = useState<'merge' | 'replace'>('merge');
-  const [templateOpen, setTemplateOpen] = useState(false);
-  const [templateScs, setTemplateScs] = useState(() =>
-    TEMPLATE_PRESETS[0]!.buildScs(ostis.workspaceIdtf, selectedSystemIdtf),
-  );
+  const { queryInput, loadMode, templateOpen, templateScs } = ostis.drafts;
+  const setQueryInput = (next: string): void => ostis.updateDrafts({ queryInput: next });
+  const setLoadMode = (next: 'merge' | 'replace'): void => ostis.updateDrafts({ loadMode: next });
+  const setTemplateOpen = (updater: (v: boolean) => boolean): void =>
+    ostis.updateDrafts((prev) => ({ ...prev, templateOpen: updater(prev.templateOpen) }));
+  const setTemplateScs = (next: string): void => ostis.updateDrafts({ templateScs: next });
 
   const isConnected = ostis.status === 'connected';
   const isBusy = ostis.busyAction !== null;
@@ -163,6 +162,12 @@ export function OstisExplorerSection({ ostis, selectedSystemIdtf }: OstisExplore
                 </button>
               ))}
             </div>
+            {selectedSystemIdtf === undefined && (
+              <div className="ostis-field-hint">
+                Подсказка: выделите узел с <code className="field-code">system_idtf</code> на холсте, чтобы подставить
+                его в пресет «Входящие связи» (иначе используется рабочая область).
+              </div>
+            )}
             <label className="field">
               <span>Текст SCs-шаблона</span>
               <textarea

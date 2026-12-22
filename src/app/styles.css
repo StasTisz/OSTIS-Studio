@@ -1213,8 +1213,14 @@ select {
 
 @media (max-width: 680px) {
   .cad-brand,
-  .cad-doc-tab {
+  .cad-doc-tab,
+  .ostis-pill-label {
     display: none;
+  }
+
+  .ostis-pill {
+    padding: 0 7px;
+    gap: 4px;
   }
 }
 
@@ -1773,10 +1779,47 @@ select {
   resize: vertical;
 }
 
+.ostis-arg-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .ostis-arg-row {
   display: flex;
   align-items: center;
   gap: 5px;
+}
+
+.ostis-arg-label {
+  padding-left: 44px;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ostis-sync-time {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ostis-field-error {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--danger);
+}
+
+.ostis-result-warnings {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 10.5px;
+  color: var(--warn);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .ostis-icon-label-btn {

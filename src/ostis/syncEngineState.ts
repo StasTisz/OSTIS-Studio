@@ -61,6 +61,16 @@ export interface OstisPullOptions extends PullOptions {
   readonly watch?: boolean;
 }
 
+/** Options for `OstisSyncEngine.trackProjection`. */
+export interface OstisTrackProjectionOptions extends ScRpcCallOptions {
+  /** Also clear `extraWatchedStructures` before reconciling watches (C8). */
+  readonly clearExtraWatchedStructures?: boolean;
+  /** Optional extra structure addr to keep watched when `clearExtraWatchedStructures` is true (e.g. freshly replaced pull). */
+  readonly keepExtraStructureAddr?: ScAddr;
+  /** Pause or resume live `workspace` structure event subscriptions (C8). */
+  readonly pauseWorkspaceWatch?: boolean;
+}
+
 /** Configuration options for `OstisSyncEngine`. */
 export interface OstisSyncEngineOptions {
   readonly webSocketFactory: WebSocketFactory;
@@ -333,77 +343,6 @@ export class SyncEngineEventHub {
   }
 }
 
-/** Resolves the effective `workspaceIdtf` for `OstisSyncEngine.pullStructure` without hijacking unrelated numeric addrs (C6). */
-export function resolvePullStructureWorkspaceIdtf(
-  structAddrOrIdtf: ScAddr | string,
-  activeWorkspaceIdtf: string,
-  activeWorkspaceAddr: ScAddr | null,
-  explicitWorkspaceIdtf: string | undefined,
-): string | undefined {
-  if (explicitWorkspaceIdtf !== undefined) return explicitWorkspaceIdtf.trim();
-  if (typeof structAddrOrIdtf === 'string') return structAddrOrIdtf.trim();
-  if (activeWorkspaceAddr !== null && structAddrOrIdtf === activeWorkspaceAddr) return activeWorkspaceIdtf;
-  return undefined;
-}
-
-/** Collects `systemIdtf`s invalidated by an incoming remote `ScMemoryDelta` (deletions and renames, M9). */
-export function collectInvalidatedSystemIdtfs(
-  trackedElementsById: ReadonlyMap<string, SemanticElementProjection>,
-  delta: ScMemoryDelta,
-): string[] {
-  const out: string[] = [];
-  for (const delId of delta.deletedIds) {
-    const prev = trackedElementsById.get(delId);
-    if (prev !== undefined && prev.systemIdtf.length > 0) out.push(prev.systemIdtf);
-  }
-  for (const createdEl of delta.created) {
-    if (createdEl.systemIdtf.length > 0) out.push(createdEl.systemIdtf);
-  }
-  for (const nextEl of delta.updated) {
-    const prev = trackedElementsById.get(nextEl.id);
-    if (prev !== undefined && prev.systemIdtf !== nextEl.systemIdtf) {
-      if (prev.systemIdtf.length > 0) out.push(prev.systemIdtf);
-      if (nextEl.systemIdtf.length > 0) out.push(nextEl.systemIdtf);
-    }
-  }
-  return out;
-}
-
-/** Classifies whether a pulled structure belongs to the active workspace or an extra watched structure (C6). */
-export function classifyPulledStructureTarget(params: {
-  readonly rootAddr: ScAddr;
-  readonly pulledWorkspaceIdtf: string | undefined;
-  readonly activeWorkspaceIdtf: string;
-  readonly activeWorkspaceAddr: ScAddr | null;
-  readonly shouldWatch: boolean;
-}): 'update_workspace' | 'watch_extra' | 'none' {
-  if (params.rootAddr <= 0) return 'none';
-  const matchesWorkspace =
-    params.activeWorkspaceIdtf.length > 0 &&
-    (params.pulledWorkspaceIdtf === params.activeWorkspaceIdtf ||
-      (params.activeWorkspaceAddr !== null && params.rootAddr === params.activeWorkspaceAddr));
-  if (matchesWorkspace) return params.activeWorkspaceAddr !== params.rootAddr ? 'update_workspace' : 'none';
-  return params.shouldWatch ? 'watch_extra' : 'none';
-}
-
-/** Removes erased extra watched structures and reports whether the active `workspaceAddr` was erased (C8, M10). */
-export function pruneErasedWatchedStructures(
-  erasedAddrs: readonly ScAddr[],
-  activeWorkspaceAddr: ScAddr | null,
-  extraWatchedStructures: Set<ScAddr>,
-): { readonly workspaceErased: boolean; readonly anyChanged: boolean } {
-  let workspaceErased = false;
-  let anyChanged = false;
-  for (const addr of erasedAddrs) {
-    if (activeWorkspaceAddr !== null && addr === activeWorkspaceAddr) {
-      workspaceErased = true;
-      anyChanged = true;
-    }
-    if (extraWatchedStructures.delete(addr)) anyChanged = true;
-  }
-  return { workspaceErased, anyChanged };
-}
-
 /** Instantiates the core Stage 2 protocol, cache, pull/push, echo, action runner, and event bridge subsystems. */
 export function createSyncEngineSubsystems(
   options: OstisSyncEngineOptions,
@@ -413,6 +352,7 @@ export function createSyncEngineSubsystems(
     readonly getTrackedContext: () => EventBridgeTrackedContext;
     readonly onDeltaEmitted: (delta: ScMemoryDelta) => void;
     readonly onWatchedStructureErased: (addrs: readonly ScAddr[]) => void;
+    readonly onOrphanedEventId?: (eventId: number) => void;
   },
 ) {
   const transport = new WsTransport({
@@ -430,6 +370,7 @@ export function createSyncEngineSubsystems(
   const actionRunner = new ActionRunner(client, keynodes, puller, {
     scheduler,
     subscribeStatus: (listener) => transport.subscribeStatus(listener),
+    ...(bridgeHooks.onOrphanedEventId !== undefined ? { onOrphanedEventId: bridgeHooks.onOrphanedEventId } : {}),
   });
   const eventBridge = new EventBridge(client, puller, echoSuppressor, ledger, {
     batchDelayMs: options.eventBatchDelayMs,
@@ -443,43 +384,75 @@ export function createSyncEngineSubsystems(
   return { transport, client, keynodes, ledger, puller, pusher, echoSuppressor, actionRunner, eventBridge };
 }
 
-/** Applies post-pull workspace/extra-structure classification side effects for `OstisSyncEngine.pullStructure`. */
-export function applyPulledStructureClassification(params: {
-  readonly rootAddr: ScAddr;
-  readonly rootMembershipArcByAddr: ReadonlyMap<ScAddr, ScAddr> | undefined;
-  readonly pulledWorkspaceIdtf: string | undefined;
-  readonly activeWorkspaceIdtf: string;
-  readonly activeWorkspaceAddr: ScAddr | null;
-  readonly shouldWatch: boolean;
-  readonly extraWatchedStructures: Set<ScAddr>;
-  readonly eventBridge: EventBridge;
-  readonly onUpdateWorkspaceAddr: (addr: ScAddr) => void;
-}): void {
-  const action = classifyPulledStructureTarget(params);
-  if (action === 'update_workspace') {
-    params.onUpdateWorkspaceAddr(params.rootAddr);
-  } else if (action === 'watch_extra') {
-    params.extraWatchedStructures.add(params.rootAddr);
-    params.eventBridge.recordWatchedStructureArcs(params.rootAddr, params.rootMembershipArcByAddr);
-  }
-}
+/** Mutable workspace & extra watched-structure state owned by `OstisSyncEngine`. */
+export class WorkspaceWatchState {
+  idtf: string;
+  addr: ScAddr | null = null;
+  paused = false;
+  seq = 0;
+  isolationEpoch = 0;
+  watchPromise: Promise<void> | null = null;
+  readonly extraStructures = new Set<ScAddr>();
 
-/** Resolves the workspace `ScAddr` read-only and reconciles watches if the workspace/epoch sequence is still active. */
-export async function executeWorkspaceWatchRefresh(params: {
-  readonly targetIdtf: string;
-  readonly isConnected: () => boolean;
-  readonly isStillCurrent: () => boolean;
-  readonly findKeynode: (idtf: string) => Promise<ScAddr | null>;
-  readonly setWorkspaceAddr: (addr: ScAddr | null) => void;
-  readonly reconcileWatches: () => Promise<void>;
-}): Promise<void> {
-  if (params.targetIdtf.length === 0 || !params.isConnected()) {
-    params.setWorkspaceAddr(null);
-    await params.reconcileWatches();
-    return;
+  constructor(initialIdtf: string) {
+    this.idtf = initialIdtf;
   }
-  const found = await params.findKeynode(params.targetIdtf);
-  if (!params.isStillCurrent()) return;
-  params.setWorkspaceAddr(found !== null && found > 0 ? found : null);
-  await params.reconcileWatches();
+
+  updateAddr(nextAddr: ScAddr | null): void {
+    this.seq++;
+    this.addr = nextAddr;
+  }
+
+  resetSession(): void {
+    this.seq++;
+    this.isolationEpoch++;
+    this.addr = null;
+    this.paused = false;
+    this.watchPromise = null;
+    this.extraStructures.clear();
+  }
+
+  clearExtraStructures(eventBridge: EventBridge, keepAddr?: ScAddr): boolean {
+    const cleared: ScAddr[] = [];
+    for (const addr of this.extraStructures) {
+      if (keepAddr !== undefined && addr === keepAddr) continue;
+      cleared.push(addr);
+    }
+    if (cleared.length === 0) return false;
+    for (const addr of cleared) this.extraStructures.delete(addr);
+    eventBridge.clearWatchedStructures(cleared);
+    return true;
+  }
+
+  applyTrackOptions(options: OstisTrackProjectionOptions | undefined, eventBridge: EventBridge): boolean {
+    let changed = false;
+    if (options?.clearExtraWatchedStructures === true) {
+      const cleared = this.clearExtraStructures(eventBridge, options.keepExtraStructureAddr);
+      if (cleared || options.keepExtraStructureAddr === undefined) this.isolationEpoch++;
+      changed = cleared || changed;
+    }
+    if (options?.pauseWorkspaceWatch !== undefined && this.paused !== options.pauseWorkspaceWatch) {
+      this.paused = options.pauseWorkspaceWatch;
+      if (options.pauseWorkspaceWatch) {
+        this.isolationEpoch++;
+        if (this.addr !== null) eventBridge.clearWatchedStructures([this.addr]);
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
+  pruneErased(erasedAddrs: readonly ScAddr[], eventBridge: EventBridge, keynodes: KeynodeCache): boolean {
+    eventBridge.clearWatchedStructures(erasedAddrs);
+    let anyChanged = false;
+    for (const addr of erasedAddrs) {
+      if (this.addr !== null && addr === this.addr) {
+        if (this.idtf.length > 0) keynodes.invalidate(this.idtf);
+        this.updateAddr(null);
+        anyChanged = true;
+      }
+      if (this.extraStructures.delete(addr)) anyChanged = true;
+    }
+    return anyChanged;
+  }
 }

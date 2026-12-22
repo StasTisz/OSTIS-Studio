@@ -13,6 +13,7 @@ import {
   parseActionArgsDraft,
   parseActionTargetInput,
 } from './ostisHelpers.ts';
+import type { ActionArgDraft } from './ostisProjectionState.ts';
 import type { OstisSyncController } from './useOstisSync.ts';
 
 interface OstisActionRunnerProps {
@@ -20,18 +21,16 @@ interface OstisActionRunnerProps {
   readonly selectedElement?: ScgElement;
 }
 
-interface ActionArgDraft {
-  readonly raw: string;
-  readonly label?: string;
-}
-
 /** Interactive UI to select an OSTIS action class, pass `rrel_1..rrel_3` arguments, and inspect/load `nrel_result`. */
 export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerProps) {
-  const [actionClassInput, setActionClassInput] = useState('');
-  const [args, setArgs] = useState<readonly ActionArgDraft[]>([{ raw: '' }]);
-  const [timeoutSec, setTimeoutSec] = useState('30');
-  const [autoApplyResult, setAutoApplyResult] = useState(true);
+  const { actionClassInput, actionArgs: args, actionTimeoutSec: timeoutSec, autoApplyResult } = ostis.drafts;
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const setActionClassInput = (next: string): void => ostis.updateDrafts({ actionClassInput: next });
+  const setArgs = (updater: (prev: readonly ActionArgDraft[]) => readonly ActionArgDraft[]): void =>
+    ostis.updateDrafts((prev) => ({ ...prev, actionArgs: updater(prev.actionArgs) }));
+  const setTimeoutSec = (next: string): void => ostis.updateDrafts({ actionTimeoutSec: next });
+  const setAutoApplyResult = (next: boolean): void => ostis.updateDrafts({ autoApplyResult: next });
 
   const isConnected = ostis.status === 'connected';
   const isBusy = ostis.busyAction !== null;
@@ -90,7 +89,7 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
           onClick={() => void ostis.refreshActionClasses()}
         >
           <RefreshIcon />
-          <span>Список</span>
+          <span>{ostis.busyAction === 'action_classes' ? 'Загрузка…' : 'Список'}</span>
         </button>
       </div>
 
@@ -99,8 +98,8 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
         получите результат прямо на холст без сдвига вашей схемы.
       </p>
 
-      <form className="ostis-form" onSubmit={handleRun}>
-        {ostis.actionClasses.length > 0 && (
+      <form className="ostis-form" noValidate onSubmit={handleRun}>
+        {ostis.actionClasses.length > 0 ? (
           <label className="field">
             <span>Доступные классы действий в БЗ</span>
             <select
@@ -111,6 +110,7 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
               }
               disabled={!isConnected}
               onChange={(e) => {
+                setValidationError(null);
                 if (e.target.value) setActionClassInput(e.target.value);
               }}
             >
@@ -126,7 +126,12 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
               })}
             </select>
           </label>
-        )}
+        ) : ostis.actionClassesLoaded ? (
+          <div className="ostis-empty-hint">
+            В базе знаний не найдено подклассов <code className="field-code">action</code> — введите{' '}
+            <code className="field-code">system_idtf</code> или <code className="field-code">@scAddr</code> вручную.
+          </div>
+        ) : null}
 
         <label className="field">
           <span className="field-head">
@@ -153,7 +158,10 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
                 type="button"
                 className="link-btn"
                 disabled={!isConnected}
-                onClick={() => setArgs((prev) => [...prev, { raw: '' }])}
+                onClick={() => {
+                  setValidationError(null);
+                  setArgs((prev) => [...prev, { raw: '' }]);
+                }}
               >
                 + Добавить rrel_{args.length + 1}
               </button>
@@ -161,39 +169,49 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
           </div>
 
           {args.map((arg, index) => (
-            <div key={index} className="ostis-arg-row">
-              <code className="field-code">rrel_{index + 1}</code>
-              <input
-                type="text"
-                className="ostis-input"
-                value={arg.raw}
-                disabled={!isConnected}
-                placeholder="system_idtf или @scAddr"
-                aria-label={`Аргумент rrel_${index + 1}`}
-                onChange={(e) => updateArg(index, e.target.value)}
-              />
-              <button
-                type="button"
-                className="spec-mini-btn"
-                disabled={!isConnected || !canUseSelected}
-                title={
-                  canUseSelected
-                    ? 'Подставить выбранный на холсте элемент'
-                    : 'Выберите на холсте узел с @scAddr или system_idtf'
-                }
-                onClick={() => fillArgFromSelection(index)}
-              >
-                С холста
-              </button>
-              {args.length > 1 && (
+            <div key={index} className="ostis-arg-group">
+              <div className="ostis-arg-row">
+                <code className="field-code">rrel_{index + 1}</code>
+                <input
+                  type="text"
+                  className="ostis-input"
+                  value={arg.raw}
+                  disabled={!isConnected}
+                  placeholder="system_idtf или @scAddr"
+                  aria-label={`Аргумент rrel_${index + 1}`}
+                  onChange={(e) => updateArg(index, e.target.value)}
+                />
                 <button
                   type="button"
-                  className="icon-btn small"
-                  aria-label={`Удалить аргумент rrel_${index + 1}`}
-                  onClick={() => setArgs((prev) => prev.filter((_, i) => i !== index))}
+                  className="spec-mini-btn"
+                  disabled={!isConnected || !canUseSelected}
+                  title={
+                    canUseSelected
+                      ? 'Подставить выбранный на холсте элемент'
+                      : 'Выберите на холсте узел с @scAddr или system_idtf'
+                  }
+                  onClick={() => fillArgFromSelection(index)}
                 >
-                  ✕
+                  С холста
                 </button>
+                {args.length > 1 && (
+                  <button
+                    type="button"
+                    className="icon-btn small"
+                    aria-label={`Удалить аргумент rrel_${index + 1}`}
+                    onClick={() => {
+                      setValidationError(null);
+                      setArgs((prev) => prev.filter((_, i) => i !== index));
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              {arg.label !== undefined && arg.label.trim().length > 0 && arg.label !== arg.raw && (
+                <span className="ostis-arg-label" title={arg.label}>
+                  {arg.label}
+                </span>
               )}
             </div>
           ))}
@@ -212,7 +230,10 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
               max={300}
               value={timeoutSec}
               disabled={!isConnected}
-              onChange={(e) => setTimeoutSec(e.target.value)}
+              onChange={(e) => {
+                setValidationError(null);
+                setTimeoutSec(e.target.value);
+              }}
             />
           </label>
         </div>
@@ -247,11 +268,19 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
               ? `Структура результата: @${lastResult.resultAddr} (элементов: ${resultElementCount})`
               : 'Агент не вернул структуру nrel_result.'}
           </div>
+          {lastResult.warnings.length > 0 && (
+            <ul className="ostis-result-warnings" aria-label="Предупреждения выполнения агента">
+              {lastResult.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
           {lastResult.resultPull !== undefined && resultElementCount > 0 && (
             <div className="ostis-btn-row">
               <button
                 type="button"
                 className="spec-mini-btn accent"
+                disabled={isBusy || !isConnected}
                 onClick={() => ostis.applyActionResult(lastResult, 'merge')}
               >
                 Добавить на холст
@@ -259,6 +288,7 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
               <button
                 type="button"
                 className="spec-mini-btn"
+                disabled={isBusy || !isConnected}
                 onClick={() => ostis.applyActionResult(lastResult, 'replace')}
               >
                 Открыть отдельно

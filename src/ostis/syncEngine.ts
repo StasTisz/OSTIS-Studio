@@ -21,25 +21,25 @@ import { buildDesiredWatches } from './eventBridgeWatches.ts';
 import type { KbSearchHit, KbSearchOptions, PullResult, TemplatePullResult } from './graphPuller.ts';
 import type { GraphPushOptions } from './graphPusher.ts';
 import {
+  collectInvalidatedSystemIdtfs,
   connectEngineSession,
   disconnectEngineSession,
-  executeEchoGuardedPush,
+  executeCommittedEchoPush,
   executeGuardedPull,
-  normalizeWorkspaceIdtf,
-  SyncReconnectCoordinator,
-} from './syncEngineReconnect.ts';
-import {
-  applyPulledStructureClassification,
-  collectInvalidatedSystemIdtfs,
-  createSyncEngineSubsystems,
+  executeGuardedPullStructure,
   executeWorkspaceWatchRefresh,
-  pruneErasedWatchedStructures,
-  resolvePullStructureWorkspaceIdtf,
+  normalizeWorkspaceIdtf,
+} from './syncEngineOps.ts';
+import { SyncReconnectCoordinator } from './syncEngineReconnect.ts';
+import {
+  createSyncEngineSubsystems,
   SyncEngineEventHub,
   TrackedProjectionStore,
+  WorkspaceWatchState,
   type OstisPullOptions,
   type OstisPushOptions,
   type OstisSyncEngineOptions,
+  type OstisTrackProjectionOptions,
   type ScSessionResetListener,
 } from './syncEngineState.ts';
 import { createDefaultScheduler } from './transportHelpers.ts';
@@ -50,6 +50,7 @@ export type {
   OstisPullOptions,
   OstisPushOptions,
   OstisSyncEngineOptions,
+  OstisTrackProjectionOptions,
   ScSessionResetEvent,
   ScSessionResetListener,
   ScSessionResetReason,
@@ -77,23 +78,18 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   private readonly useSessionMarker: boolean;
   private readonly hub: SyncEngineEventHub;
   private readonly tracked = new TrackedProjectionStore();
-  private readonly extraWatchedStructures = new Set<ScAddr>();
+  private readonly wsState: WorkspaceWatchState;
   private readonly subs: SyncEngineSubsystems;
-
-  private _workspaceIdtf: string;
-  private _workspaceAddr: ScAddr | null = null;
   private readonly unsubTransportStatus: () => void;
   private readonly unsubBridgeDelta: () => void;
   private readonly reconnect: SyncReconnectCoordinator;
   private connectionEpoch = 0;
-  private workspaceSeq = 0;
   private connectInFlight: { readonly url: string; readonly promise: Promise<void> } | null = null;
   private sessionReady = false;
-  private workspaceWatchPromise: Promise<void> | null = null;
   private disposed = false;
 
   constructor(options: OstisSyncEngineOptions) {
-    this._workspaceIdtf = normalizeWorkspaceIdtf(options.workspaceIdtf ?? DEFAULT_WORKSPACE_IDTF);
+    this.wsState = new WorkspaceWatchState(normalizeWorkspaceIdtf(options.workspaceIdtf ?? DEFAULT_WORKSPACE_IDTF));
     const scheduler = options.scheduler ?? createDefaultScheduler();
     this.autoWatch = options.autoWatch !== false;
     this.watchElementConnectors = options.watchElementConnectors === true;
@@ -102,13 +98,16 @@ export class OstisSyncEngine implements ScMemorySyncPort {
 
     const subs = createSyncEngineSubsystems(options, scheduler, this.hub, {
       getTrackedContext: () => ({
-        workspaceAddr: this._workspaceAddr,
-        workspaceIdtf: this._workspaceIdtf,
+        workspaceAddr: this.wsState.paused ? null : this.wsState.addr,
+        workspaceIdtf: this.wsState.idtf,
         existingIdByAddr: this.tracked.idByAddr,
         trackedElementsById: this.tracked.elementsById,
+        watchedStructureAddrs: this.wsState.extraStructures,
+        isolationEpoch: this.wsState.isolationEpoch,
       }),
       onDeltaEmitted: (delta) => this.handleIncomingDeltaCommitted(delta),
       onWatchedStructureErased: (addrs) => this.handleWatchedStructureErased(addrs),
+      onOrphanedEventId: (eventId) => this.reconnect.restoreStaleEventIds([eventId]),
     });
     this.subs = subs;
     ({
@@ -126,21 +125,17 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     this.reconnect = new SyncReconnectCoordinator({
       ...subs,
       getConnectionEpoch: () => this.connectionEpoch,
-      getWorkspaceAddr: () => this._workspaceAddr,
-      getWorkspaceIdtf: () => this._workspaceIdtf,
+      getWorkspaceAddr: () => this.wsState.addr,
+      getWorkspaceIdtf: () => this.wsState.idtf,
       tracked: this.tracked,
-      extraWatchedStructures: this.extraWatchedStructures,
+      extraWatchedStructures: this.wsState.extraStructures,
       hub: this.hub,
       useSessionMarker: this.useSessionMarker,
       autoWatch: this.autoWatch,
-      onResetWorkspace: () => {
-        this.workspaceSeq++;
-        this._workspaceAddr = null;
-      },
+      onResetWorkspace: () => this.wsState.updateAddr(null),
       refreshWorkspaceWatch: () => this.refreshWorkspaceWatch(),
       reconcileWatches: () => this.reconcileWatches(),
     });
-
     this.unsubTransportStatus = this.transport.subscribeStatus((next) => this.reconnect.handleTransportStatus(next));
     this.unsubBridgeDelta = this.eventBridge.subscribeDelta((delta) => this.hub.emitDelta(delta));
   }
@@ -149,10 +144,13 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     return this.transport.status;
   }
   get workspaceIdtf(): string {
-    return this._workspaceIdtf;
+    return this.wsState.idtf;
   }
   get workspaceAddr(): ScAddr | null {
-    return this._workspaceAddr;
+    return this.wsState.addr;
+  }
+  get isWorkspaceWatchPaused(): boolean {
+    return this.wsState.paused;
   }
   get endpointUrl(): string | null {
     return this.transport.endpointUrl;
@@ -161,10 +159,9 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   /** Updates the active workspace `sc_node_structure` system identifier (validates ASCII `ID_SYSTEM`). */
   setWorkspaceIdtf(workspaceIdtf: string): void {
     const trimmed = normalizeWorkspaceIdtf(workspaceIdtf);
-    if (trimmed === this._workspaceIdtf) return;
-    this.workspaceSeq++;
-    this._workspaceIdtf = trimmed;
-    this._workspaceAddr = trimmed.length > 0 ? (this.keynodes.getCached(trimmed) ?? null) : null;
+    if (trimmed === this.wsState.idtf) return;
+    this.wsState.idtf = trimmed;
+    this.wsState.updateAddr(trimmed.length > 0 ? (this.keynodes.getCached(trimmed) ?? null) : null);
     if (this.transport.status === 'connected' && this.autoWatch) this.scheduleWorkspaceWatchRefresh();
   }
 
@@ -200,10 +197,16 @@ export class OstisSyncEngine implements ScMemorySyncPort {
       useSessionMarker: this.useSessionMarker,
       autoWatch: this.autoWatch,
       isDisposed: () => this.disposed,
-      nextEpoch: () => ++this.connectionEpoch,
+      nextEpoch: () => {
+        this.wsState.paused = false;
+        return ++this.connectionEpoch;
+      },
       isActiveEpoch: (epoch) => epoch === this.connectionEpoch,
       refreshWorkspaceWatch: () => this.refreshWorkspaceWatch(),
       disconnectBeforeConnect: () => this.disconnect(),
+      takePendingOrphanEventIds: () => this.reconnect.takeStaleEventIds(),
+      restoreOrphanEventIds: (ids) => this.reconnect.restoreStaleEventIds(ids),
+      destroyEvents: (ids) => this.client.destroyEvents(ids),
     })
       .then((stillActive) => {
         if (stillActive) this.sessionReady = true;
@@ -221,21 +224,17 @@ export class OstisSyncEngine implements ScMemorySyncPort {
    */
   async disconnect(): Promise<void> {
     this.connectionEpoch++;
-    this.workspaceSeq++;
     this.sessionReady = false;
     this.connectInFlight = null;
     const staleEventIds = this.reconnect.reset();
-    this.workspaceWatchPromise = null;
+    this.wsState.watchPromise = null;
     await disconnectEngineSession({
       ...this.subs,
       tracked: this.tracked,
       hub: this.hub,
       staleEventIds,
       destroyEvents: (ids) => this.client.destroyEvents(ids),
-      clearWorkspaceState: () => {
-        this._workspaceAddr = null;
-        this.extraWatchedStructures.clear();
-      },
+      clearWorkspaceState: () => this.wsState.resetSession(),
     });
   }
 
@@ -265,37 +264,22 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   }
 
   /** Pulls an `sc_node_structure`, updates tracked bindings, and subscribes to live events when enabled. */
-  async pullStructure(structAddrOrIdtf: ScAddr | string, options?: OstisPullOptions): Promise<PullResult> {
-    const workspaceIdtf = resolvePullStructureWorkspaceIdtf(
+  pullStructure(structAddrOrIdtf: ScAddr | string, options?: OstisPullOptions): Promise<PullResult> {
+    return executeGuardedPullStructure({
       structAddrOrIdtf,
-      this._workspaceIdtf,
-      this._workspaceAddr,
-      options?.workspaceIdtf,
-    );
-    const shouldWatch = options?.watch ?? this.autoWatch;
-    return this.runGuardedPull(
+      activeWorkspaceIdtf: this.wsState.idtf,
+      activeWorkspaceAddr: this.wsState.addr,
       options,
-      (pullOpts) =>
-        this.puller.pullStructure(structAddrOrIdtf, {
-          ...pullOpts,
-          ...(workspaceIdtf !== undefined ? { workspaceIdtf } : {}),
-        }),
-      (result) =>
-        applyPulledStructureClassification({
-          rootAddr: result.rootAddr,
-          rootMembershipArcByAddr: result.rootMembershipArcByAddr,
-          pulledWorkspaceIdtf: workspaceIdtf,
-          activeWorkspaceIdtf: this._workspaceIdtf,
-          activeWorkspaceAddr: this._workspaceAddr,
-          shouldWatch,
-          extraWatchedStructures: this.extraWatchedStructures,
-          eventBridge: this.eventBridge,
-          onUpdateWorkspaceAddr: (addr) => {
-            this.workspaceSeq++;
-            this._workspaceAddr = addr;
-          },
-        }),
-    );
+      autoWatch: this.autoWatch,
+      puller: this.puller,
+      extraWatchedStructures: this.wsState.extraStructures,
+      eventBridge: this.eventBridge,
+      onResumeWorkspaceWatch: () => {
+        this.wsState.paused = false;
+      },
+      onUpdateWorkspaceAddr: (addr) => this.wsState.updateAddr(addr),
+      runGuardedPull: (opts, exec, onResult) => this.runGuardedPull(opts, exec, onResult),
+    });
   }
 
   /** Pulls a bounded 1-hop neighborhood, updates tracked bindings, and subscribes when enabled. */
@@ -328,10 +312,35 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     });
   }
 
-  /** Synchronizes the engine's tracked element map with a host projection and reconciles live watches. */
-  async trackProjection(projection: SemanticDocumentProjection, options?: ScRpcCallOptions): Promise<void> {
+  /** Synchronizes tracked elements with a host projection, optionally clearing extra watches / pausing workspace. */
+  async trackProjection(projection: SemanticDocumentProjection, options?: OstisTrackProjectionOptions): Promise<void> {
+    const watchConfigChanged = this.wsState.applyTrackOptions(options, this.eventBridge);
     this.tracked.replaceWith(projection);
-    if (this.autoWatch && this.transport.status === 'connected') await this.reconcileWatches(options);
+    if ((this.autoWatch || watchConfigChanged) && this.transport.status === 'connected') {
+      await this.reconcileWatches(options);
+    }
+  }
+
+  /** Removes all explicitly watched extra structures and reconciles server subscriptions (C8). */
+  async unwatchAllExtraStructures(options?: ScRpcCallOptions): Promise<void> {
+    if (!this.wsState.clearExtraStructures(this.eventBridge)) return;
+    if (this.transport.status === 'connected') await this.reconcileWatches(options);
+  }
+
+  /** Pauses or resumes live `workspace` event subscriptions without discarding `workspaceIdtf` (C8). */
+  async setWorkspaceWatchPaused(paused: boolean, options?: ScRpcCallOptions): Promise<void> {
+    if (this.wsState.paused === paused) return;
+    this.wsState.paused = paused;
+    if (paused) {
+      this.wsState.isolationEpoch++;
+      if (this.wsState.addr !== null) this.eventBridge.clearWatchedStructures([this.wsState.addr]);
+    }
+    if (this.transport.status !== 'connected') return;
+    if (!paused && this.autoWatch && this.wsState.addr === null && this.wsState.idtf.length > 0) {
+      await this.refreshWorkspaceWatch();
+    } else {
+      await this.reconcileWatches(options);
+    }
   }
 
   /** Explicitly adds a structure `ScAddr` to live watching and reconciles server subscriptions. */
@@ -342,13 +351,13 @@ export class OstisSyncEngine implements ScMemorySyncPort {
         `watchStructure requires a positive ScAddr, got ${String(structAddr)}`,
       );
     }
-    this.extraWatchedStructures.add(structAddr);
+    this.wsState.extraStructures.add(structAddr);
     if (this.transport.status === 'connected') await this.reconcileWatches(options);
   }
 
   /** Removes a structure `ScAddr` from explicit watching and destroys obsolete subscriptions. */
   async unwatchStructure(structAddr: ScAddr, options?: ScRpcCallOptions): Promise<void> {
-    this.extraWatchedStructures.delete(structAddr);
+    this.wsState.extraStructures.delete(structAddr);
     this.eventBridge.clearWatchedStructures([structAddr]);
     if (this.transport.status === 'connected') await this.reconcileWatches(options);
   }
@@ -357,10 +366,10 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   async reconcileWatches(options?: ScRpcCallOptions): Promise<void> {
     if (this.transport.status !== 'connected') return;
     const desired = buildDesiredWatches({
-      workspaceAddr: this._workspaceAddr,
+      workspaceAddr: this.wsState.paused ? null : this.wsState.addr,
       trackedElements: this.tracked.elementsById,
       ledger: this.ledger,
-      extraStructureAddrs: this.extraWatchedStructures,
+      extraStructureAddrs: this.wsState.extraStructures,
       watchElementConnectors: this.watchElementConnectors,
     });
     await this.eventBridge.reconcileSubscriptions(desired, options);
@@ -368,9 +377,9 @@ export class OstisSyncEngine implements ScMemorySyncPort {
 
   /** Awaits any active reconnect/workspace reconciliation, subscription ops, and in-flight hydration. */
   async whenReady(): Promise<void> {
-    while (this.reconnect.currentPromise !== null || this.workspaceWatchPromise !== null) {
+    while (this.reconnect.currentPromise !== null || this.wsState.watchPromise !== null) {
       if (this.reconnect.currentPromise !== null) await this.reconnect.currentPromise;
-      if (this.workspaceWatchPromise !== null) await this.workspaceWatchPromise;
+      if (this.wsState.watchPromise !== null) await this.wsState.watchPromise;
     }
     await this.eventBridge.waitForSubscriptions();
     await this.eventBridge.waitForIdle();
@@ -391,35 +400,26 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     this.hub.clear();
   }
 
-  private async runEchoGuardedPush(
+  private runEchoGuardedPush(
     targetProjection: SemanticDocumentProjection,
     options: OstisPushOptions | undefined,
     explicitDeletedIds: readonly string[] | undefined,
     execute: (pushOpts: GraphPushOptions) => Promise<ScMemorySyncReport>,
   ): Promise<ScMemorySyncReport> {
-    await this.reconnect.awaitIfActive();
-    const epoch = this.connectionEpoch;
-    const effectiveWorkspace =
-      options?.workspaceIdtf !== undefined ? options.workspaceIdtf.trim() : this._workspaceIdtf;
-    const report = await executeEchoGuardedPush({
+    return executeCommittedEchoPush({
       ...this.subs,
-      tracked: this.tracked,
-      effectiveWorkspace,
+      ...this.guardHooks(),
+      activeWorkspaceIdtf: this.wsState.idtf,
+      activeWorkspaceAddr: this.wsState.addr,
+      targetProjection,
       options,
+      explicitDeletedIds,
       execute,
+      onResumeAndUpdateWorkspace: (nextWsAddr) => {
+        this.wsState.paused = false;
+        if (nextWsAddr !== null) this.wsState.updateAddr(nextWsAddr);
+      },
     });
-    if (epoch !== this.connectionEpoch) return report;
-
-    this.tracked.commitPushed(targetProjection, report, explicitDeletedIds);
-    if (effectiveWorkspace === this._workspaceIdtf && effectiveWorkspace.length > 0) {
-      const cachedWs = this.keynodes.getCached(effectiveWorkspace);
-      if (cachedWs !== undefined && cachedWs > 0 && this._workspaceAddr !== cachedWs) {
-        this.workspaceSeq++;
-        this._workspaceAddr = cachedWs;
-      }
-    }
-    if (this.autoWatch && this.transport.status === 'connected') await this.reconcileWatches(options);
-    return report;
   }
 
   private guardHooks() {
@@ -446,37 +446,32 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     const run = this.refreshWorkspaceWatch()
       .catch((err) => this.hub.emitWrappedError('refreshWorkspaceWatch', err))
       .finally(() => {
-        if (this.workspaceWatchPromise === run) this.workspaceWatchPromise = null;
+        if (this.wsState.watchPromise === run) this.wsState.watchPromise = null;
       });
-    this.workspaceWatchPromise = run;
+    this.wsState.watchPromise = run;
   }
 
   private refreshWorkspaceWatch(): Promise<void> {
-    const targetIdtf = this._workspaceIdtf;
+    const targetIdtf = this.wsState.idtf;
     const epoch = this.connectionEpoch;
-    const wsSeq = ++this.workspaceSeq;
+    const wsSeq = ++this.wsState.seq;
     return executeWorkspaceWatchRefresh({
       targetIdtf,
       isConnected: () => this.transport.status === 'connected',
       isStillCurrent: () =>
-        epoch === this.connectionEpoch && wsSeq === this.workspaceSeq && this._workspaceIdtf === targetIdtf,
+        epoch === this.connectionEpoch && wsSeq === this.wsState.seq && this.wsState.idtf === targetIdtf,
       findKeynode: (idtf) => this.keynodes.findKeynode(idtf),
       setWorkspaceAddr: (addr) => {
-        this._workspaceAddr = addr;
+        this.wsState.addr = addr;
       },
       reconcileWatches: () => this.reconcileWatches(),
     });
   }
 
   private handleWatchedStructureErased(erasedAddrs: readonly ScAddr[]): void {
-    this.eventBridge.clearWatchedStructures(erasedAddrs);
-    const res = pruneErasedWatchedStructures(erasedAddrs, this._workspaceAddr, this.extraWatchedStructures);
-    if (res.workspaceErased) {
-      if (this._workspaceIdtf.length > 0) this.keynodes.invalidate(this._workspaceIdtf);
-      this.workspaceSeq++;
-      this._workspaceAddr = null;
+    if (this.wsState.pruneErased(erasedAddrs, this.eventBridge, this.keynodes)) {
+      this.triggerBackgroundReconcile(true);
     }
-    if (res.anyChanged) this.triggerBackgroundReconcile(true);
   }
 
   private handleIncomingDeltaCommitted(delta: ScMemoryDelta): void {

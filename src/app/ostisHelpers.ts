@@ -4,12 +4,12 @@
  */
 
 import { createDocument } from '../core/document.ts';
-import type {
-  ScAddr,
-  ScConnectionStatus,
-  ScMemoryDelta,
-  SemanticDocumentProjection,
-  SemanticElementProjection,
+import type { ScgDocument, ScgElement } from '../core/model.ts';
+import {
+  DEFAULT_WORKSPACE_IDTF,
+  type ScAddr,
+  type ScConnectionStatus,
+  type ScMemoryDelta,
 } from '../core/ostisBoundary.ts';
 import { ScType } from '../core/types.ts';
 import type { EditorController } from '../input/controller.ts';
@@ -182,25 +182,65 @@ export interface ScTemplatePreset {
   buildScs(workspaceIdtf: string, selectedSystemIdtf?: string): string;
 }
 
+/** M4: Resolves effective workspace `system_idtf` with unified fallback to `DEFAULT_WORKSPACE_IDTF`. */
+export function resolveEffectiveWorkspaceIdtf(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_WORKSPACE_IDTF;
+}
+
+/** m3: Formats a Unix epoch timestamp (ms) into local `HH:MM:SS` for the connection card. */
+export function formatSyncTime(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+/** m5: Follows `visualAliasOfId` chain (cycle-safe) to resolve the canonical semantic element. */
+export function resolveCanonicalElement(doc: ScgDocument, element: ScgElement | undefined): ScgElement | undefined {
+  if (element === undefined) return undefined;
+  let cur: ScgElement = element;
+  const visited = new Set<string>([cur.id]);
+  while (cur.kind === 'node' && cur.visualAliasOfId !== undefined) {
+    if (visited.has(cur.visualAliasOfId)) break;
+    const next = doc.elements.get(cur.visualAliasOfId);
+    if (next === undefined) break;
+    visited.add(next.id);
+    cur = next;
+  }
+  return cur;
+}
+
+/** m5: Resolves the canonical live `ScAddr` for an element or its `visualAliasOfId` clone. */
+export function resolveCanonicalScAddr(doc: ScgDocument, element: ScgElement | undefined): ScAddr | undefined {
+  if (element === undefined) return undefined;
+  if (element.scAddr !== undefined && element.scAddr > 0) return element.scAddr;
+  const canonical = resolveCanonicalElement(doc, element);
+  return canonical !== undefined && canonical.scAddr !== undefined && canonical.scAddr > 0
+    ? canonical.scAddr
+    : undefined;
+}
+
 /** Beginner-friendly SCs template presets requiring no prior knowledge of SCs syntax. */
 export const TEMPLATE_PRESETS: readonly ScTemplatePreset[] = [
   {
     id: 'workspace_members',
     label: 'Элементы области',
-    description: 'Показать всё содержимое текущей рабочей области',
-    buildScs: (ws) => `${ws || 'ostis_studio_workspace'} _-> _el;;`,
+    description: 'Показать узлы и ссылки рабочей области',
+    buildScs: (ws) => `${resolveEffectiveWorkspaceIdtf(ws)} _-> _el;;`,
   },
   {
     id: 'subclasses',
     label: 'Подклассы понятия',
     description: 'Найти вложенные классы через отношение включения (nrel_inclusion)',
-    buildScs: (ws, sel) => `${sel || ws || 'action'} _=> nrel_inclusion:: _subclass;;`,
+    buildScs: (_ws, sel) => `${sel?.trim() || 'action'} _=> nrel_inclusion:: _subclass;;`,
   },
   {
     id: 'incoming_links',
     label: 'Входящие связи',
-    description: 'Найти классы и структуры, содержащие выбранный или корневой узел',
-    buildScs: (ws, sel) => `_class _-> ${sel || ws || 'ostis_studio_workspace'};;`,
+    description: 'Найти классы и структуры, содержащие выбранный узел на холсте (или рабочую область)',
+    buildScs: (ws, sel) => `_class _-> ${sel?.trim() || resolveEffectiveWorkspaceIdtf(ws)};;`,
   },
 ];
 
@@ -209,13 +249,16 @@ export interface AppliedCanvasDeltaSummary {
   readonly createdCount: number;
   readonly updatedCount: number;
   readonly deletedCount: number;
+  readonly createdIds: readonly string[];
+  readonly updatedIds: readonly string[];
   readonly deletedIds: readonly string[];
   readonly historyReset: boolean;
 }
 
 /**
  * Applies an incoming `ScMemoryDelta` onto `controller` without polluting local Undo,
- * preserving every previously drawn element's coordinates via `computeIncrementalLayout`.
+ * preserving previously drawn surviving elements' coordinates via `computeIncrementalLayout`
+ * while unpinning same-ID recreated elements (e.g. `node <-> contour` kind-flip).
  */
 export function applyExternalDeltaWithLayout(
   controller: EditorController,
@@ -226,10 +269,13 @@ export function applyExternalDeltaWithLayout(
   const pinnedIds = new Set<string>(doc.elements.keys());
   const wasEmpty = pinnedIds.size === 0;
   const result = controller.applyExternalDelta(delta, { recordInHistory: false });
+  // Unpin deleted and recreated IDs so same-ID `node <-> contour` kind-flips are laid out cleanly.
+  for (const delId of result.deletedIds) pinnedIds.delete(delId);
+  for (const createdId of result.createdIds) pinnedIds.delete(createdId);
   if (result.createdIds.length > 0) {
-    if (wasEmpty) {
+    if (wasEmpty || pinnedIds.size === 0) {
       controller.applyExternalLayout(computeScgLayout(controller.getDocument()));
-      if (fitWhenPreviouslyEmpty) controller.fitToDocument();
+      if (wasEmpty && fitWhenPreviouslyEmpty) controller.fitToDocument();
     } else {
       controller.applyExternalLayout(computeIncrementalLayout(controller.getDocument(), pinnedIds));
     }
@@ -238,6 +284,8 @@ export function applyExternalDeltaWithLayout(
     createdCount: result.createdIds.length,
     updatedCount: result.updatedIds.length,
     deletedCount: result.deletedIds.length,
+    createdIds: result.createdIds,
+    updatedIds: result.updatedIds,
     deletedIds: result.deletedIds,
     historyReset: result.historyReset,
   };
@@ -255,7 +303,13 @@ export function applyPulledResultToController(
   if (mode === 'replace') {
     const freshDoc = createDocument();
     controller.loadDocument(freshDoc, false);
-    const applied = controller.applyExternalDelta(pullResult.delta, { recordInHistory: false });
+    // All pulled elements must be created on the empty `freshDoc` even if previously tracked (delta.updated).
+    const replaceDelta: ScMemoryDelta = {
+      created: [...pullResult.projection.elements.values()],
+      updated: [],
+      deletedIds: [],
+    };
+    const applied = controller.applyExternalDelta(replaceDelta, { recordInHistory: false });
     if (controller.getDocument().elements.size > 0) {
       controller.applyExternalLayout(computeScgLayout(controller.getDocument()));
       controller.fitToDocument();
@@ -264,6 +318,8 @@ export function applyPulledResultToController(
       createdCount: applied.createdIds.length,
       updatedCount: applied.updatedIds.length,
       deletedCount: applied.deletedIds.length,
+      createdIds: applied.createdIds,
+      updatedIds: applied.updatedIds,
       deletedIds: applied.deletedIds,
       historyReset: false,
     };
@@ -298,92 +354,6 @@ export function countBoundElements(controller: EditorController): number {
     if (el.scAddr !== undefined && el.scAddr > 0) count++;
   }
   return count;
-}
-
-/** Creates an empty `SemanticDocumentProjection` baseline. */
-export function createEmptyProjection(): SemanticDocumentProjection {
-  return { elements: new Map(), canonicalIdByElementId: new Map(), busOwnerByBusId: new Map() };
-}
-
-/** Builds a baseline projection containing ONLY elements already bound to a positive `ScAddr`. */
-export function extractBoundProjection(projection: SemanticDocumentProjection): SemanticDocumentProjection {
-  const elements = new Map<string, SemanticElementProjection>();
-  const canonicalIdByElementId = new Map<string, string>();
-  for (const [id, el] of projection.elements) {
-    if (el.scAddr !== undefined && el.scAddr > 0) {
-      elements.set(id, el);
-      canonicalIdByElementId.set(id, id);
-    }
-  }
-  return { elements, canonicalIdByElementId, busOwnerByBusId: new Map() };
-}
-
-/** Returns a copy of `projection` with `assignedAddrs` applied without absorbing post-snapshot local edits. */
-export function applyAssignedAddrsToProjection(
-  projection: SemanticDocumentProjection,
-  assignedAddrs: ReadonlyMap<string, ScAddr>,
-): SemanticDocumentProjection {
-  const elements = new Map<string, SemanticElementProjection>();
-  const canonicalIdByElementId = new Map<string, string>();
-  for (const [id, el] of projection.elements) {
-    const assigned = assignedAddrs.get(id);
-    elements.set(id, assigned !== undefined && assigned > 0 ? { ...el, scAddr: assigned } : el);
-    canonicalIdByElementId.set(id, id);
-  }
-  return { elements, canonicalIdByElementId, busOwnerByBusId: new Map() };
-}
-
-/**
- * Merges an applied remote/pulled `ScMemoryDelta` into `base` without discarding unrelated local edits
- * and without inserting phantom `sc_<addr>` IDs when `actualCurrentProj` matched by `scAddr`.
- */
-export function mergeDeltaIntoProjection(
-  base: SemanticDocumentProjection,
-  delta: ScMemoryDelta,
-  actualCurrentProj?: SemanticDocumentProjection,
-  appliedDeletedIds?: readonly string[],
-): SemanticDocumentProjection {
-  const nextElements = new Map(base.elements);
-  for (const id of delta.deletedIds) nextElements.delete(id);
-  if (appliedDeletedIds !== undefined) {
-    for (const id of appliedDeletedIds) nextElements.delete(id);
-  }
-
-  const actualIdByAddr = new Map<ScAddr, string>();
-  if (actualCurrentProj !== undefined) {
-    for (const [id, el] of actualCurrentProj.elements) {
-      if (el.scAddr !== undefined && el.scAddr > 0) actualIdByAddr.set(el.scAddr, id);
-    }
-  }
-
-  const removeStaleAliasForAddr = (addr: ScAddr | undefined, keepId: string): void => {
-    if (addr === undefined || addr <= 0) return;
-    for (const [existingId, existingEl] of nextElements) {
-      if (existingId !== keepId && existingEl.scAddr === addr) nextElements.delete(existingId);
-    }
-  };
-
-  for (const el of [...delta.created, ...delta.updated]) {
-    if (actualCurrentProj === undefined) {
-      removeStaleAliasForAddr(el.scAddr, el.id);
-      nextElements.set(el.id, el);
-      continue;
-    }
-    const resolvedId = actualCurrentProj.elements.has(el.id)
-      ? el.id
-      : el.scAddr !== undefined && el.scAddr > 0
-        ? actualIdByAddr.get(el.scAddr)
-        : undefined;
-    if (resolvedId === undefined) continue;
-    const actualEl = actualCurrentProj.elements.get(resolvedId);
-    if (actualEl === undefined) continue;
-    removeStaleAliasForAddr(actualEl.scAddr ?? el.scAddr, resolvedId);
-    nextElements.set(resolvedId, actualEl);
-  }
-
-  const canonicalIdByElementId = new Map<string, string>();
-  for (const id of nextElements.keys()) canonicalIdByElementId.set(id, id);
-  return { elements: nextElements, canonicalIdByElementId, busOwnerByBusId: new Map() };
 }
 
 /** Strict parser for an `ActionRunner` class or `rrel_N` input (`@uint32`, `uint32`, or ASCII `system_idtf`). */

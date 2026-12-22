@@ -12,7 +12,7 @@ import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { InspectorPanel, type RightPanelTab } from './InspectorPanel.tsx';
-import { formatConnectionStatusLabel, formatDeltaBadge } from './ostisHelpers.ts';
+import { formatConnectionStatusLabel, formatDeltaBadge, resolveEffectiveWorkspaceIdtf } from './ostisHelpers.ts';
 import { QuickIdtf, type QuickIdtfState } from './QuickIdtf.tsx';
 import { ScgCanvas } from './ScgCanvas.tsx';
 import { ToolDock } from './ToolDock.tsx';
@@ -367,7 +367,7 @@ export function App() {
             <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
             <span>
               sc-server: {formatConnectionStatusLabel(ostis.status)}
-              {ostis.status === 'connected' ? ` • ${ostis.workspaceIdtf}` : ''}
+              {ostis.status === 'connected' ? ` • ${resolveEffectiveWorkspaceIdtf(ostis.workspaceIdtf)}` : ''}
             </span>
             {ostis.status === 'connected' && ostis.pendingDelta.total > 0 && (
               <span className="ide-status-delta">{formatDeltaBadge(ostis.pendingDelta)}</span>

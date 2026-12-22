@@ -761,9 +761,7 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
     if (template.kind === 'triples') {
       triples = template.triples;
     } else if (template.kind === 'scs') {
-      const compiled = this.compileSimpleScsTemplate(template.scs);
-      if (compiled === null) return [];
-      triples = compiled;
+      triples = this.compileSimpleScsTemplate(template.scs);
     } else {
       return [];
     }
@@ -833,37 +831,62 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
     return results;
   }
 
-  /** Compiles simple SCs template statements (`a _-> _b;;`, `a _=> rel:: _b;;`) for mock parity. */
-  private compileSimpleScsTemplate(scs: string): ScTemplateTriple[] | null {
-    const statements = scs
-      .split(';;')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (statements.length === 0) return null;
+  /** Compiles simple SCs template statements (`a _-> _b;;`, `a _=> rel:: _b;;`) with live `0.10.2` parity. */
+  private compileSimpleScsTemplate(scs: string): ScTemplateTriple[] {
+    const trimmed = scs.trim();
+    if (trimmed.length === 0 || !trimmed.endsWith(';;')) {
+      throw new ScServerError('RPC_ERROR', `ParseError: SCs template must end with ";;" (got ${JSON.stringify(scs)})`, {
+        action: 'search_template',
+      });
+    }
+    const rawStatements = trimmed.slice(0, -2).split(';;');
+    const statements: string[] = [];
+    for (const raw of rawStatements) {
+      const stmt = raw.trim();
+      if (stmt.length === 0) {
+        throw new ScServerError('RPC_ERROR', `ParseError: empty statement in SCs template ${JSON.stringify(scs)}`, {
+          action: 'search_template',
+        });
+      }
+      statements.push(stmt);
+    }
     const seenAliases = new Set<string>();
-    const toItem = (token: string): ScTemplateTripleItem | null => {
+    const toItem = (token: string): ScTemplateTripleItem => {
       if (token.startsWith('_')) {
         if (seenAliases.has(token)) return { type: 'alias', value: token };
         seenAliases.add(token);
-        return { type: 'type', value: ScType.Unknown, alias: token };
+        // Live `sc-machine@0.10.2` parity: untyped `_el` compiles to `ScType.VarNode` (matches only
+        // constant nodes/classes/structures/links via UpConstType; rejects Var* and connectors).
+        return { type: 'type', value: ScType.VarNode, alias: token };
       }
       const addr = this.findBySystemIdtfSync(token);
-      if (addr <= 0) return null;
+      if (addr <= 0) {
+        throw new ScServerError('RPC_ERROR', `InvalidState: unknown constant system_idtf "${token}" in SCs template`, {
+          action: 'search_template',
+        });
+      }
       return { type: 'addr', value: addr };
     };
     const triples: ScTemplateTriple[] = [];
     for (let i = 0; i < statements.length; i++) {
       const m = /^(\S+)\s+(_->|_=>)\s+(?:(\S+?)(::|:)\s+)?(\S+)$/.exec(statements[i]!);
       if (m === null) {
-        throw new ScServerError('RPC_ERROR', `Mock SCs template parse error: "${statements[i]}"`);
+        throw new ScServerError('RPC_ERROR', `ParseError: Mock SCs template parse error: "${statements[i]}"`, {
+          action: 'search_template',
+        });
+      }
+      if (m[4] === ':') {
+        throw new ScServerError(
+          'RPC_ERROR',
+          `InvalidState: SCs template requires "::" attribute separator, got ":" in "${statements[i]}"`,
+          { action: 'search_template' },
+        );
       }
       const src = toItem(m[1]!);
       const trg = toItem(m[5]!);
-      if (src === null || trg === null) return null;
       const connType = m[2] === '_=>' ? ScType.VarCommonArc : ScType.VarPermPosArc;
       if (m[3] !== undefined) {
         const attr = toItem(m[3]);
-        if (attr === null) return null;
         const arcAlias = `__scs_arc_${i}`;
         triples.push([src, { type: 'type', value: connType, alias: arcAlias }, trg]);
         triples.push([attr, { type: 'type', value: ScType.VarPermPosArc }, { type: 'alias', value: arcAlias }]);

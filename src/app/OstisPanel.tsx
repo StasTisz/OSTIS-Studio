@@ -4,15 +4,13 @@
  * and power users can switch cleanly without losing sight of server status.
  */
 
-import { useState } from 'react';
 import type { ScgElement } from '../core/model.ts';
-import { formatConnectionStatusLabel, formatDeltaBadge } from './ostisHelpers.ts';
+import { isValidWireSystemIdtf } from '../ostis/index.ts';
+import { formatConnectionStatusLabel, formatDeltaBadge, resolveEffectiveWorkspaceIdtf } from './ostisHelpers.ts';
 import { OstisActionRunner } from './OstisActionRunner.tsx';
 import { OstisConnectionCard } from './OstisConnectionCard.tsx';
 import { OstisExplorerSection } from './OstisExplorerSection.tsx';
 import type { OstisSyncController } from './useOstisSync.ts';
-
-type OstisSubView = 'all' | 'connection' | 'explorer' | 'actions';
 
 interface OstisPanelProps {
   readonly ostis: OstisSyncController;
@@ -22,8 +20,12 @@ interface OstisPanelProps {
 
 /** Right-panel IDE tab for live `sc-server` synchronization, KB exploration, templates, and sc-agents. */
 export function OstisPanel({ ostis, selectedElement, onToast }: OstisPanelProps) {
-  const [subView, setSubView] = useState<OstisSubView>('all');
+  const subView = ostis.drafts.subView;
+  const setSubView = (next: typeof subView): void => ostis.updateDrafts({ subView: next });
   const deltaBadge = formatDeltaBadge(ostis.pendingDelta);
+  const trimmedWs = ostis.workspaceIdtf.trim();
+  const workspaceInvalid = trimmedWs.length > 0 && !isValidWireSystemIdtf(trimmedWs);
+  const effectiveWorkspace = resolveEffectiveWorkspaceIdtf(ostis.workspaceIdtf);
   const selectedSystemIdtf =
     selectedElement !== undefined && selectedElement.kind !== 'bus' && selectedElement.systemIdtf.trim().length > 0
       ? selectedElement.systemIdtf.trim()
@@ -76,13 +78,14 @@ export function OstisPanel({ ostis, selectedElement, onToast }: OstisPanelProps)
           <div className="ostis-status-row">
             <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
             <span>{formatConnectionStatusLabel(ostis.status)}</span>
-            {ostis.status === 'connected' && <code className="ostis-mono-sub">{ostis.workspaceIdtf}</code>}
+            {ostis.status === 'connected' && <code className="ostis-mono-sub">{effectiveWorkspace}</code>}
           </div>
           {ostis.status === 'connected' && deltaBadge.length > 0 && (
             <button
               type="button"
               className="spec-mini-btn accent"
-              disabled={ostis.busyAction !== null}
+              disabled={ostis.busyAction !== null || workspaceInvalid}
+              title={workspaceInvalid ? 'Исправьте имя рабочей области во вкладке «Сервер»' : undefined}
               onClick={() => void ostis.pushNow()}
             >
               Отправить {deltaBadge}

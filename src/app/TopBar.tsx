@@ -157,7 +157,7 @@ export function TopBar(props: TopBarProps) {
           >
             <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
             <ServerIcon />
-            <span>База знаний</span>
+            <span className="ostis-pill-label">База знаний</span>
             {ostis.status === 'connected' && ostisDeltaBadge.length > 0 && (
               <span className="cad-count ostis-delta-pill">{ostisDeltaBadge}</span>
             )}

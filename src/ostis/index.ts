@@ -83,6 +83,7 @@ export {
   type OstisPullOptions,
   type OstisPushOptions,
   type OstisSyncEngineOptions,
+  type OstisTrackProjectionOptions,
   type ScSessionResetEvent,
   type ScSessionResetListener,
   type ScSessionResetReason,

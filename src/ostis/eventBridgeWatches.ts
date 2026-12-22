@@ -43,6 +43,10 @@ export interface EventBridgeTrackedContext {
   readonly workspaceIdtf: string;
   readonly existingIdByAddr: ReadonlyMap<ScAddr, string>;
   readonly trackedElementsById: ReadonlyMap<string, SemanticElementProjection>;
+  /** Active extra watched structure addrs; events for structures absent from this set are ignored (C8). */
+  readonly watchedStructureAddrs?: ReadonlySet<ScAddr>;
+  /** Monotonic isolation epoch bumped on local document switch / workspace pause to abort stale flushes (C8). */
+  readonly isolationEpoch?: number;
 }
 
 /** Narrow hydration surface consumed by `EventBridge` (implemented by `GraphPuller`). */
@@ -431,6 +435,33 @@ export function pruneWatchedStructureArcsByStructures(
   for (const [memberAddr, structs] of [...map]) {
     for (const sAddr of targets) structs.delete(sAddr);
     if (structs.size === 0) map.delete(memberAddr);
+  }
+}
+
+/** Returns false for workspace/extra-structure events whose structure is currently paused or unwatched (C8). */
+export function isActiveWatchedStructureOp(
+  role: 'workspace' | 'watched_structure' | 'contour',
+  structureAddr: ScAddr,
+  ctx: EventBridgeTrackedContext,
+): boolean {
+  if (role === 'workspace') return ctx.workspaceAddr !== null && structureAddr === ctx.workspaceAddr;
+  if (role === 'watched_structure') {
+    return ctx.watchedStructureAddrs === undefined || ctx.watchedStructureAddrs.has(structureAddr);
+  }
+  return true;
+}
+
+/** Removes desired `workspace`/`watched_structure` entries for unwatched/paused structures (so `resubscribeAll` stays accurate). */
+export function pruneDesiredWatchesByStructures(
+  desired: Map<string, DesiredWatchSpec>,
+  structAddrs: readonly ScAddr[],
+): void {
+  if (structAddrs.length === 0 || desired.size === 0) return;
+  const targets = new Set<ScAddr>(structAddrs);
+  for (const [key, spec] of [...desired]) {
+    if ((spec.role === 'watched_structure' || spec.role === 'workspace') && targets.has(spec.addr)) {
+      desired.delete(key);
+    }
   }
 }
 

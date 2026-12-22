@@ -20,6 +20,7 @@ import {
   destroyEventIdsWithOrphanTracking,
   diffActiveWatches,
   emptyTrackedContext,
+  pruneDesiredWatchesByStructures,
   pruneWatchedStructureArcsByStructures,
   recordWatchedStructureArc,
   rememberRetiredSub,
@@ -136,9 +137,10 @@ export class EventBridge {
     }
   }
 
-  /** Prunes cached extra-structure membership arcs for unwatched or erased structures. */
+  /** Prunes cached extra-structure membership arcs and desired structure watches for unwatched/paused structures. */
   clearWatchedStructures(structAddrs: readonly ScAddr[]): void {
     pruneWatchedStructureArcsByStructures(this.watchedStructureArcs, structAddrs);
+    pruneDesiredWatchesByStructures(this.desiredWatches, structAddrs);
   }
 
   /** Snapshot of all currently active server subscription IDs (`0` included). */

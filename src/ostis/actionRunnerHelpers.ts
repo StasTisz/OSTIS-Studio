@@ -30,6 +30,9 @@ import { ScServerError, type ScConstructionItem, type ScRpcCallOptions } from '.
 import { isValidScAddr, isValidWireSystemIdtf, MAX_TIMER_DELAY_MS } from './wireValidation.ts';
 
 const DEFAULT_MAX_ACTION_CLASSES = 64;
+const MAX_ACTION_CLASSES_LIMIT = 512;
+const MAX_ACTION_CLASS_BFS_DEPTH = 4;
+const MAX_ACTION_CLASS_CANDIDATES = 1024;
 const DEFAULT_ACTION_LANGUAGES: readonly string[] = ['lang_ru', 'lang_en'];
 
 /** Validated target descriptor for an action class or argument (`ScAddr` or ASCII `system_idtf`). */
@@ -81,13 +84,15 @@ export function buildActionConstruction(
       src: { type: 'addr', value: actionRootAddr },
       trg: { type: 'ref', value: 0 },
     },
-    {
+  ];
+  if (actionClassAddr !== actionRootAddr) {
+    construction.push({
       el: 'edge',
       type: ScType.ConstPermPosArc,
       src: { type: 'addr', value: actionClassAddr },
       trg: { type: 'ref', value: 0 },
-    },
-  ];
+    });
+  }
   for (let i = 0; i < resolvedArgAddrs.length; i++) {
     const argArcRef = construction.length;
     construction.push({
@@ -158,59 +163,74 @@ export async function readActionResultAddr(
   return null;
 }
 
-/** Discovers `information_action` / `action` subclasses via `nrel_inclusion` and hydrates their labels read-only. */
+/** Returns true strictly for constant non-link sc-nodes (excludes `ConstNodeLink`, variables, and connectors). */
+export function isValidActionClassScType(scType: ScType | undefined): boolean {
+  return scType !== undefined && scType.value !== 0 && scType.isNode() && !scType.isLink() && scType.isConst();
+}
+
+/** Discovers `information_action` / `action` subclasses transitively via `nrel_inclusion` and hydrates labels read-only. */
 export async function listDiscoverableActionClasses(
   client: ScActionRunnerPort,
   keynodes: KeynodeCache,
   concurrency: number,
   options?: ListActionClassesOptions,
 ): Promise<ActionClassInfo[]> {
-  const limit = clampFiniteInt(options?.limit, DEFAULT_MAX_ACTION_CLASSES, 1);
+  const limit = Math.min(MAX_ACTION_CLASSES_LIMIT, clampFiniteInt(options?.limit, DEFAULT_MAX_ACTION_CLASSES, 1));
   const languages = options?.languages ?? DEFAULT_ACTION_LANGUAGES;
   const foundRoots = await keynodes.findKeynodes(['nrel_inclusion', 'information_action', 'action'], options);
   const nrelInclusion = foundRoots.get('nrel_inclusion') ?? 0;
   const roots = [foundRoots.get('information_action') ?? 0, foundRoots.get('action') ?? 0].filter((a) => a > 0);
   if (nrelInclusion <= 0 || roots.length === 0) return [];
 
-  const candidateAddrs = new Set<ScAddr>();
-  for (const rootAddr of roots) {
-    const matches = await client.searchByTemplate(
-      triplesTemplate([
-        [
-          { type: 'addr', value: rootAddr },
-          { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
-          { type: 'type', value: ScType.Unknown, alias: '_cls' },
-        ],
-        [
-          { type: 'addr', value: nrelInclusion },
-          { type: 'type', value: ScType.VarPermPosArc },
-          { type: 'alias', value: '_arc' },
-        ],
-      ]),
-      undefined,
-      options,
-    );
-    for (const match of matches) {
-      const clsAddr = getAliasAddr(match, '_cls', 2);
-      if (clsAddr > 0 && !roots.includes(clsAddr)) {
-        candidateAddrs.add(clsAddr);
-        if (candidateAddrs.size >= limit) break;
+  const visited = new Set<ScAddr>(roots);
+  const rawElements = new Map<ScAddr, RawPulledElement>();
+  let frontier: ScAddr[] = [...roots];
+
+  for (
+    let depth = 0;
+    depth < MAX_ACTION_CLASS_BFS_DEPTH && frontier.length > 0 && rawElements.size < MAX_ACTION_CLASS_CANDIDATES;
+    depth++
+  ) {
+    const levelCandidates: ScAddr[] = [];
+    for (const parentAddr of frontier) {
+      const matches = await client.searchByTemplate(
+        triplesTemplate([
+          [
+            { type: 'addr', value: parentAddr },
+            { type: 'type', value: ScType.VarCommonArc, alias: '_arc' },
+            { type: 'type', value: ScType.Unknown, alias: '_cls' },
+          ],
+          [
+            { type: 'addr', value: nrelInclusion },
+            { type: 'type', value: ScType.VarPermPosArc },
+            { type: 'alias', value: '_arc' },
+          ],
+        ]),
+        undefined,
+        options,
+      );
+      for (const match of matches) {
+        const clsAddr = getAliasAddr(match, '_cls', 2);
+        if (clsAddr > 0 && !visited.has(clsAddr)) {
+          visited.add(clsAddr);
+          levelCandidates.push(clsAddr);
+        }
       }
     }
-    if (candidateAddrs.size >= limit) break;
+    if (levelCandidates.length === 0) break;
+
+    const types = await client.checkElements(levelCandidates, options);
+    const nextFrontier: ScAddr[] = [];
+    for (let i = 0; i < levelCandidates.length && rawElements.size < MAX_ACTION_CLASS_CANDIDATES; i++) {
+      const addr = levelCandidates[i]!;
+      const scType = types[i];
+      if (!isValidActionClassScType(scType)) continue;
+      rawElements.set(addr, makeRawElement(addr, scType!));
+      nextFrontier.push(addr);
+    }
+    frontier = nextFrontier;
   }
 
-  const addrList = [...candidateAddrs];
-  if (addrList.length === 0) return [];
-
-  const types = await client.checkElements(addrList, options);
-  const rawElements = new Map<ScAddr, RawPulledElement>();
-  for (let i = 0; i < addrList.length; i++) {
-    const addr = addrList[i]!;
-    const scType = types[i];
-    if (scType === undefined || scType.value === 0 || !scType.isNode()) continue;
-    rawElements.set(addr, makeRawElement(addr, scType));
-  }
   if (rawElements.size === 0) return [];
 
   const service = await loadPullServiceKeynodes(keynodes, languages, options);
@@ -236,7 +256,7 @@ export async function listDiscoverableActionClasses(
     const labelB = b.mainIdtfs['lang_ru'] ?? b.mainIdtfs['lang_en'] ?? b.systemIdtf;
     return labelA.localeCompare(labelB) || a.addr - b.addr;
   });
-  return classes;
+  return classes.slice(0, limit);
 }
 
 /** Runs `ActionRunner.runAction` with engine `existingIdByAddr`/`ledger` forwarding and post-pull watch sync. */
@@ -264,9 +284,10 @@ export async function executeGuardedAction(params: {
     pullOptions,
   });
   if (epoch !== params.getEpoch() || result.resultPull === undefined) return result;
+  if (params.options?.watchResult === false) return result;
   params.tracked.mergeProjection(result.resultPull.projection);
   if (params.autoWatch && params.getStatus() === 'connected') {
-    await params.reconcileWatches(params.options);
+    await params.reconcileWatches();
   }
   return result;
 }

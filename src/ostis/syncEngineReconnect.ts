@@ -1,133 +1,18 @@
 /*
- * Reconnect reconciliation, workspace identifier normalization, and echo-guarded push
- * orchestration extracted from `syncEngine.ts` / `syncEngineState.ts` to keep every module <= 500 LOC.
+ * Reconnect reconciliation and transport status drop coordinator extracted from `syncEngine.ts`
+ * to keep every `src/ostis/` module cleanly <= 500 LOC.
  * Pure ES2023 without DOM, Node, or external dependencies.
  */
 
-import type {
-  ScAddr,
-  ScConnectionStatus,
-  ScMemoryDelta,
-  ScMemorySyncReport,
-  SemanticDocumentProjection,
-} from '../core/ostisBoundary.ts';
+import type { ScAddr, ScConnectionStatus, ScMemoryDelta } from '../core/ostisBoundary.ts';
 import type { ScType } from '../core/scType.ts';
 import type { AuxAddrLedger } from './auxAddrLedger.ts';
 import type { EchoSuppressor } from './echoSuppressor.ts';
 import type { EventBridge } from './eventBridge.ts';
-import type { GraphPushOptions, PushMutationCallback } from './graphPusher.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
 import type { ScProtocolClient } from './protocolClient.ts';
-import type {
-  OstisPullOptions,
-  OstisPushOptions,
-  SyncEngineEventHub,
-  TrackedProjectionStore,
-} from './syncEngineState.ts';
-import { ScServerError, type ScRpcCallOptions } from './types.ts';
-import { isValidWireSystemIdtf } from './wireValidation.ts';
+import type { SyncEngineEventHub, TrackedProjectionStore } from './syncEngineState.ts';
 import type { WsTransport } from './wsTransport.ts';
-
-/** Executes the post-disconnect `connect()` sequence with epoch abort guards and rollback on failure. */
-export async function connectEngineSession(params: {
-  readonly endpointUrl: string;
-  readonly previousUrl: string | null;
-  readonly transport: WsTransport;
-  readonly keynodes: KeynodeCache;
-  readonly tracked: TrackedProjectionStore;
-  readonly hub: SyncEngineEventHub;
-  readonly useSessionMarker: boolean;
-  readonly autoWatch: boolean;
-  readonly isDisposed: () => boolean;
-  readonly nextEpoch: () => number;
-  readonly isActiveEpoch: (epoch: number) => boolean;
-  readonly refreshWorkspaceWatch: () => Promise<void>;
-  readonly disconnectBeforeConnect: () => Promise<void>;
-}): Promise<boolean> {
-  const switchedEndpoint = params.previousUrl !== null && params.previousUrl !== params.endpointUrl;
-  const previousTrackedIds = switchedEndpoint ? params.tracked.elementIds() : [];
-  if (params.transport.status !== 'disconnected') await params.disconnectBeforeConnect();
-  if (params.isDisposed()) throw new ScServerError('TRANSPORT_CLOSED', 'OstisSyncEngine has been disposed');
-
-  // C7: Emit `endpoint_changed` immediately once old endpoint bindings are cleared so a failed
-  // switch (`url1 -> url2 fail -> url2 retry`) never leaves stale `url1` ScAddrs bound on the host.
-  if (switchedEndpoint && previousTrackedIds.length > 0) {
-    params.hub.emitSessionReset(
-      'endpoint_changed',
-      previousTrackedIds,
-      `Switched sc-server endpoint to ${params.endpointUrl}`,
-    );
-  }
-
-  const epoch = params.nextEpoch();
-  const assertActive = () => {
-    if (!params.isActiveEpoch(epoch)) {
-      throw new ScServerError('TRANSPORT_CLOSED', 'Connection aborted by disconnect or reconnect');
-    }
-  };
-  try {
-    await params.transport.connect(params.endpointUrl);
-    assertActive();
-
-    await params.keynodes.prefetchCoreKeynodes();
-    assertActive();
-
-    if (params.useSessionMarker) {
-      await params.keynodes.establishSessionMarker();
-      assertActive();
-    }
-
-    if (params.autoWatch) {
-      await params.refreshWorkspaceWatch();
-      assertActive();
-    }
-    return params.isActiveEpoch(epoch);
-  } catch (err) {
-    if (params.isActiveEpoch(epoch)) await params.disconnectBeforeConnect();
-    throw err;
-  }
-}
-
-/** Destroys server subscriptions and releases the ephemeral session marker before tearing down local state. */
-export async function disconnectEngineSession(params: {
-  readonly transport: WsTransport;
-  readonly eventBridge: EventBridge;
-  readonly keynodes: KeynodeCache;
-  readonly echoSuppressor: EchoSuppressor;
-  readonly ledger: AuxAddrLedger;
-  readonly tracked: TrackedProjectionStore;
-  readonly hub: SyncEngineEventHub;
-  readonly staleEventIds?: readonly number[];
-  readonly destroyEvents?: (ids: readonly number[]) => Promise<boolean>;
-  readonly clearWorkspaceState: () => void;
-}): Promise<void> {
-  try {
-    if (params.transport.status === 'connected') {
-      await params.eventBridge.destroyAll();
-      if (params.staleEventIds !== undefined && params.staleEventIds.length > 0 && params.destroyEvents !== undefined) {
-        try {
-          await params.destroyEvents(params.staleEventIds);
-        } catch (err) {
-          params.hub.emitWrappedError('Best-effort stale destroyEvents on disconnect', err);
-        }
-      }
-      try {
-        await params.keynodes.releaseSessionMarker();
-      } catch (err) {
-        params.hub.emitWrappedError('Best-effort releaseSessionMarker on disconnect', err);
-      }
-    } else {
-      params.eventBridge.resetLocalState();
-    }
-  } finally {
-    params.echoSuppressor.reset();
-    params.ledger.clear();
-    params.keynodes.clear();
-    params.clearWorkspaceState();
-    params.tracked.clear();
-    await params.transport.disconnect();
-  }
-}
 
 /** Narrow reconnect-reconciliation collaborator context passed from `OstisSyncEngine`. */
 export interface ReconnectReconcileContext {
@@ -255,83 +140,6 @@ export async function runReconnectReconciliation(ctx: ReconnectReconcileContext)
   } else {
     await ctx.eventBridge.resubscribeAll();
   }
-}
-
-/** Trims and validates an optional workspace `system_idtf` (empty string disables workspace attachment). */
-export function normalizeWorkspaceIdtf(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length > 0 && !isValidWireSystemIdtf(trimmed)) {
-    throw new ScServerError(
-      'VALIDATION_ERROR',
-      `Invalid workspaceIdtf "${trimmed}": must be a valid ASCII system identifier`,
-    );
-  }
-  return trimmed;
-}
-
-/** Builds the `GraphPusher` telemetry hook forwarding exact mutations into `EchoSuppressor`. */
-export function createEchoMutationHook(echoSuppressor: EchoSuppressor): PushMutationCallback {
-  return {
-    onCreatedAddrs: (addrs) => echoSuppressor.registerCreatedAddrs(addrs),
-    onCreatedConnectors: (connectors) => echoSuppressor.registerCreatedConnectors(connectors),
-    onUpdatedLinkAddrs: (addrs) => echoSuppressor.registerUpdatedLinkAddrs(addrs),
-    onDeletedAddrs: (addrs) => echoSuppressor.registerDeletedAddrs(addrs),
-  };
-}
-
-/** Runs one outbound `GraphPusher` mutation inside an exact `EchoSuppressor` scope and drains staged external events. */
-export async function executeEchoGuardedPush(params: {
-  readonly echoSuppressor: EchoSuppressor;
-  readonly eventBridge: EventBridge;
-  readonly tracked: TrackedProjectionStore;
-  readonly effectiveWorkspace: string;
-  readonly options: OstisPushOptions | undefined;
-  readonly execute: (pushOpts: GraphPushOptions) => Promise<ScMemorySyncReport>;
-}): Promise<ScMemorySyncReport> {
-  const pushOpts: GraphPushOptions = {
-    ...params.options,
-    workspaceIdtf: params.effectiveWorkspace,
-    previousProjection: params.options?.previousProjection ?? params.tracked.buildProjectionSnapshot(),
-    knownAddrsById: params.options?.knownAddrsById ?? params.tracked.buildKnownAddrsById(),
-    mutationHook: createEchoMutationHook(params.echoSuppressor),
-  };
-  const token = params.echoSuppressor.beginMutation();
-  try {
-    return await params.execute(pushOpts);
-  } finally {
-    const released = params.echoSuppressor.endMutation(token);
-    if (released.length > 0) params.eventBridge.enqueueReleasedEvents(released);
-    else params.eventBridge.pruneRetiredSubscriptionsIfIdle();
-  }
-}
-
-/** Executes one guarded `GraphPuller` read, merging tracked projection and reconciling watches when active. */
-export async function executeGuardedPull<T extends { readonly projection: SemanticDocumentProjection }>(params: {
-  readonly awaitReconnect: () => Promise<void>;
-  readonly getEpoch: () => number;
-  readonly getStatus: () => ScConnectionStatus;
-  readonly tracked: TrackedProjectionStore;
-  readonly ledger: AuxAddrLedger;
-  readonly autoWatch: boolean;
-  readonly options: OstisPullOptions | undefined;
-  readonly execute: (pullOpts: OstisPullOptions) => Promise<T>;
-  readonly onResult?: (result: T) => void;
-  readonly reconcileWatches: (options?: ScRpcCallOptions) => Promise<void>;
-}): Promise<T> {
-  await params.awaitReconnect();
-  const epoch = params.getEpoch();
-  const result = await params.execute({
-    ...params.options,
-    existingIdByAddr: params.options?.existingIdByAddr ?? params.tracked.idByAddr,
-    ledger: params.options?.ledger ?? params.ledger,
-  });
-  if (epoch !== params.getEpoch()) return result;
-  params.onResult?.(result);
-  params.tracked.mergeProjection(result.projection);
-  if ((params.options?.watch ?? params.autoWatch) && params.getStatus() === 'connected') {
-    await params.reconcileWatches(params.options);
-  }
-  return result;
 }
 
 /** Collaborator context owned by `OstisSyncEngine` for transport drop & reconnect orchestration. */

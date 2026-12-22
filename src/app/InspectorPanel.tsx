@@ -13,6 +13,7 @@ import { ContourBusInspectorSection } from './ContourBusInspectorSection.tsx';
 import { InspectorIdtfSection } from './InspectorIdtfSection.tsx';
 import { ELEMENT_KIND_LABELS } from './labels.ts';
 import { NodeInspectorBanners, NodeInspectorSection } from './NodeInspectorSection.tsx';
+import { resolveCanonicalElement, resolveCanonicalScAddr } from './ostisHelpers.ts';
 import { OstisPanel } from './OstisPanel.tsx';
 import { PairInspectorSection } from './PairInspectorSection.tsx';
 import { ScsPreviewTab } from './ScsPreviewTab.tsx';
@@ -97,6 +98,8 @@ export function InspectorPanel({
   const doc = controller.getDocument();
   const selectedIds = [...controller.getSelectedIds()];
   const selected = selectedIds.length === 1 ? doc.elements.get(selectedIds[0]!) : undefined;
+  const canonicalSelected = resolveCanonicalElement(doc, selected);
+  const selectedScAddr = resolveCanonicalScAddr(doc, selected);
   const revision = controller.getRevision();
   const selectedBadge =
     selected === undefined
@@ -201,20 +204,20 @@ export function InspectorPanel({
               <div className="meta-row">
                 <div className="meta-row-left">
                   <span className="badge">{selectedBadge.toUpperCase()}</span>
-                  {selected.scAddr !== undefined && (
+                  {selectedScAddr !== undefined && (
                     <span className="scaddr-chip" title="Адрес элемента в живой памяти sc-memory">
-                      @{selected.scAddr}
+                      @{selectedScAddr}
                     </span>
                   )}
                 </div>
                 <div className="meta-row-right">
-                  {selected.scAddr !== undefined && ostis !== undefined && ostis.status === 'connected' && (
+                  {selectedScAddr !== undefined && ostis !== undefined && ostis.status === 'connected' && (
                     <button
                       type="button"
                       className="spec-mini-btn"
                       disabled={ostis.busyAction !== null}
                       title="Загрузить связанные элементы (1-hop окрестность) из sc-memory"
-                      onClick={() => void ostis.pullNeighborhood(selected.scAddr!, 100)}
+                      onClick={() => void ostis.pullNeighborhood(selectedScAddr, 100)}
                     >
                       Окрестность
                     </button>
@@ -261,7 +264,7 @@ export function InspectorPanel({
       ) : activeTab === 'ostis' && ostis !== undefined ? (
         <OstisPanel
           ostis={ostis}
-          {...(selected !== undefined ? { selectedElement: selected } : {})}
+          {...(canonicalSelected !== undefined ? { selectedElement: canonicalSelected } : {})}
           onToast={onToast}
         />
       ) : (

@@ -16,6 +16,7 @@ import {
   type ClassifiedEventBatch,
 } from './eventBridgeHelpers.ts';
 import {
+  isActiveWatchedStructureOp,
   recordWatchedStructureArc,
   removeWatchedStructureArc,
   type ActiveEventSubscription,
@@ -43,6 +44,7 @@ function resolveObservedStructureAndConnectorOps(
   watchedStructureArcs: WatchedStructureArcMap,
 ): DeferredAuxConnectorCandidate[] {
   for (const op of classified.structureArcOps) {
+    if (!isActiveWatchedStructureOp(op.role, op.structureAddr, ctx)) continue;
     if (op.kind === 'add') {
       const arcType = liveTypeByAddr.get(op.connectorAddr);
       if (isStructureMembershipArcType(arcType)) {
@@ -234,7 +236,6 @@ export async function hydrateObservedEventBatch(params: {
   } = params;
   const watchedStructureArcs: WatchedStructureArcMap = params.watchedStructureArcs ?? new Map();
   const classified = classifyEventBatch(batch, getSubscription);
-  const ctx = getTrackedContext();
 
   const candidateCheckSet = new Set<ScAddr>();
   for (const op of classified.structureArcOps) {
@@ -261,6 +262,7 @@ export async function hydrateObservedEventBatch(params: {
     }
   }
 
+  const ctx = getTrackedContext();
   const deferredAuxCandidates = resolveObservedStructureAndConnectorOps(
     classified,
     liveTypeByAddr,
@@ -473,6 +475,8 @@ export async function hydrateObservedEventBatch(params: {
       hydratedProjection = mergeHydratedProjections(hydratedProjection, extraPulled.projection);
     }
   }
+
+  if (ctx.isolationEpoch !== undefined && getTrackedContext().isolationEpoch !== ctx.isolationEpoch) return null;
 
   const delta = reconcileHydratedEventDelta({
     hydratedProjection,

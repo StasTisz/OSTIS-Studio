@@ -3,26 +3,30 @@
  * so every `src/app/` module stays well under `<= 500 LOC`.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import type { ScAddr, ScConnectionStatus, ScSyncMode } from '../core/ostisBoundary.ts';
 import {
-  DEFAULT_WORKSPACE_IDTF,
-  type ScAddr,
-  type ScConnectionStatus,
-  type ScSyncMode,
-} from '../core/ostisBoundary.ts';
-import type {
-  ActionClassInfo,
-  ActionRunResult,
-  KbSearchHit,
-  OstisScheduler,
-  OstisSyncEngine,
-  PullResult,
-  WebSocketFactory,
+  isValidWireSystemIdtf,
+  type ActionClassInfo,
+  type ActionRunResult,
+  type KbSearchHit,
+  type OstisScheduler,
+  type OstisSyncEngine,
+  type OstisSyncEngineOptions,
+  type PullResult,
+  type WebSocketFactory,
 } from '../ostis/index.ts';
-import { formatOstisErrorHint, type OstisErrorHint, type PendingDeltaSummary } from './ostisHelpers.ts';
+import {
+  formatOstisErrorHint,
+  resolveEffectiveWorkspaceIdtf,
+  type OstisErrorHint,
+  type PendingDeltaSummary,
+} from './ostisHelpers.ts';
+import type { OstisUiDrafts } from './ostisProjectionState.ts';
 
 /** Active async operation indicator for `OstisPanel` buttons and progress states. */
-export type OstisBusyAction = 'connect' | 'disconnect' | 'push' | 'pull' | 'search' | 'template' | 'action';
+export type OstisBusyAction =
+  'connect' | 'disconnect' | 'push' | 'pull' | 'search' | 'template' | 'action' | 'action_classes';
 
 /** Summary of the most recent SCs `ScTemplate` search executed from the Explorer. */
 export interface TemplateSearchSummary {
@@ -37,8 +41,16 @@ export interface UseOstisSyncOptions {
   readonly webSocketFactory?: WebSocketFactory;
   readonly scheduler?: OstisScheduler;
   readonly establishSessionMarker?: boolean;
+  readonly transportOptions?: OstisSyncEngineOptions['transportOptions'];
   readonly initialEndpointUrl?: string;
   readonly initialWorkspaceIdtf?: string;
+}
+
+/** Options controlling how `commitPulledResult` reconciles engine tracking and watches. */
+export interface CommitPulledOptions {
+  readonly syncEngineTrack?: boolean;
+  readonly clearExtraOnReplace?: boolean;
+  readonly keepExtraStructureAddr?: ScAddr;
 }
 
 /** Full UI state & actions contract exposed by `useOstisSync` to `TopBar`, `InspectorPanel`, and `OstisPanel`. */
@@ -56,6 +68,8 @@ export interface OstisSyncController {
   readonly lastError: OstisErrorHint | null;
   clearError(): void;
   readonly lastSyncedAt: number | null;
+  readonly drafts: OstisUiDrafts;
+  updateDrafts(updater: Partial<OstisUiDrafts> | ((prev: OstisUiDrafts) => OstisUiDrafts)): void;
   readonly searchHits: readonly KbSearchHit[];
   readonly searchQuery: string;
   readonly lastTemplateSummary: TemplateSearchSummary | null;
@@ -88,9 +102,18 @@ export interface OstisKbOpsHost {
   readonly endpointUrlRef: React.RefObject<string>;
   readonly workspaceIdtfRef: React.RefObject<string>;
   readonly showToastRef: React.RefObject<(message: string) => void>;
-  readonly setBusyAction: React.Dispatch<React.SetStateAction<OstisBusyAction | null>>;
+  readonly pushingRef: React.RefObject<boolean>;
+  readonly pullInFlightCountRef: React.RefObject<number>;
+  readonly clearLivePushTimer: () => void;
+  readonly beginBusy: (action: OstisBusyAction) => () => void;
   readonly setLastError: React.Dispatch<React.SetStateAction<OstisErrorHint | null>>;
-  readonly commitPulledResult: (result: PullResult, mode: 'merge' | 'replace', toastLabel: string) => void;
+  readonly clearQueryInputDraft: () => void;
+  readonly commitPulledResult: (
+    result: PullResult,
+    mode: 'merge' | 'replace',
+    toastLabel: string,
+    options?: CommitPulledOptions,
+  ) => void;
 }
 
 /** Sub-hook encapsulating pull, KB search, SCs template search, and sc-agent action runner state & callbacks. */
@@ -103,8 +126,12 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
     endpointUrlRef,
     workspaceIdtfRef,
     showToastRef,
-    setBusyAction,
+    pushingRef,
+    pullInFlightCountRef,
+    clearLivePushTimer,
+    beginBusy,
     setLastError,
+    clearQueryInputDraft,
     commitPulledResult,
   } = host;
 
@@ -115,6 +142,9 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   const [actionClassesLoaded, setActionClassesLoaded] = useState(false);
   const [lastActionResult, setLastActionResult] = useState<ActionRunResult | null>(null);
 
+  const searchSeqRef = useRef(0);
+  const actionClassesSeqRef = useRef(0);
+
   const isActiveSession = useCallback(
     (epoch: number): boolean =>
       mountedRef.current && epoch === sessionEpochRef.current && statusRef.current === 'connected',
@@ -122,29 +152,38 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   );
 
   const resetExplorerState = useCallback((): void => {
+    searchSeqRef.current++;
+    actionClassesSeqRef.current++;
     setSearchHits([]);
     setSearchQuery('');
     setLastTemplateSummary(null);
     setActionClasses([]);
     setActionClassesLoaded(false);
     setLastActionResult(null);
-  }, []);
+    clearQueryInputDraft();
+  }, [clearQueryInputDraft]);
 
   const pullStructure = useCallback(
     async (addrOrIdtf: ScAddr | string, mode: 'merge' | 'replace' = 'replace'): Promise<boolean> => {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return false;
       const epoch = sessionEpochRef.current;
-      if (mountedRef.current) {
-        setBusyAction('pull');
-        setLastError(null);
-      }
+      // C2: Cancel any pending live debounce timer and block concurrent push while pull is in flight.
+      clearLivePushTimer();
+      pullInFlightCountRef.current++;
+      const releaseBusy = beginBusy('pull');
+      if (mountedRef.current) setLastError(null);
       try {
         const result = await engine.pullStructure(addrOrIdtf);
         if (!isActiveSession(epoch)) return false;
         const label =
           typeof addrOrIdtf === 'string' ? `Загружена область «${addrOrIdtf}»` : `Загружена структура @${addrOrIdtf}`;
-        commitPulledResult(result, mode, label);
+        // C8 + O2: On replace, clear prior extra watched structures ONLY after pull succeeds (keeping the newly pulled structure).
+        commitPulledResult(result, mode, label, {
+          syncEngineTrack: false,
+          clearExtraOnReplace: mode === 'replace',
+          ...(mode === 'replace' && result.rootAddr > 0 ? { keepExtraStructureAddr: result.rootAddr } : {}),
+        });
         return true;
       } catch (err) {
         if (mountedRef.current && epoch === sessionEpochRef.current) {
@@ -153,17 +192,20 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         }
         return false;
       } finally {
-        if (mountedRef.current) setBusyAction((cur) => (cur === 'pull' ? null : cur));
+        pullInFlightCountRef.current = Math.max(0, pullInFlightCountRef.current - 1);
+        releaseBusy();
       }
     },
     [
+      beginBusy,
+      clearLivePushTimer,
       commitPulledResult,
       endpointUrlRef,
       engineRef,
       isActiveSession,
       mountedRef,
+      pullInFlightCountRef,
       sessionEpochRef,
-      setBusyAction,
       setLastError,
       showToastRef,
       statusRef,
@@ -171,11 +213,23 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   );
 
   const pullWorkspace = useCallback(
-    (mode: 'merge' | 'replace' = 'replace'): Promise<boolean> => {
-      const target = workspaceIdtfRef.current.trim() || DEFAULT_WORKSPACE_IDTF;
+    async (mode: 'merge' | 'replace' = 'replace'): Promise<boolean> => {
+      const rawWs = workspaceIdtfRef.current.trim();
+      if (rawWs.length > 0 && !isValidWireSystemIdtf(rawWs)) {
+        if (mountedRef.current) {
+          setLastError(
+            formatOstisErrorHint(
+              new Error('Имя рабочей области должно быть валидным ASCII system_idtf (латиница, цифры, _)'),
+              endpointUrlRef.current,
+            ),
+          );
+        }
+        return false;
+      }
+      const target = resolveEffectiveWorkspaceIdtf(rawWs);
       return pullStructure(target, mode);
     },
-    [pullStructure, workspaceIdtfRef],
+    [endpointUrlRef, mountedRef, pullStructure, setLastError, workspaceIdtfRef],
   );
 
   const pullNeighborhood = useCallback(
@@ -183,15 +237,15 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return false;
       const epoch = sessionEpochRef.current;
-      if (mountedRef.current) {
-        setBusyAction('pull');
-        setLastError(null);
-      }
+      clearLivePushTimer();
+      pullInFlightCountRef.current++;
+      const releaseBusy = beginBusy('pull');
+      if (mountedRef.current) setLastError(null);
       try {
         const result = await engine.pullNeighborhood(addrOrIdtf, { maxEdges });
         if (!isActiveSession(epoch)) return false;
         const label = typeof addrOrIdtf === 'string' ? `Окрестность «${addrOrIdtf}»` : `Окрестность @${addrOrIdtf}`;
-        commitPulledResult(result, mode, label);
+        commitPulledResult(result, mode, label, { syncEngineTrack: false, clearExtraOnReplace: mode === 'replace' });
         return true;
       } catch (err) {
         if (mountedRef.current && epoch === sessionEpochRef.current) {
@@ -200,17 +254,20 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         }
         return false;
       } finally {
-        if (mountedRef.current) setBusyAction((cur) => (cur === 'pull' ? null : cur));
+        pullInFlightCountRef.current = Math.max(0, pullInFlightCountRef.current - 1);
+        releaseBusy();
       }
     },
     [
+      beginBusy,
+      clearLivePushTimer,
       commitPulledResult,
       endpointUrlRef,
       engineRef,
       isActiveSession,
       mountedRef,
+      pullInFlightCountRef,
       sessionEpochRef,
-      setBusyAction,
       setLastError,
       showToastRef,
       statusRef,
@@ -221,6 +278,7 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
     async (query: string): Promise<void> => {
       const engine = engineRef.current;
       const trimmed = query.trim();
+      const seq = ++searchSeqRef.current;
       if (mountedRef.current) setSearchQuery(query);
       if (engine === null || statusRef.current !== 'connected') return;
       if (trimmed.length === 0) {
@@ -228,22 +286,20 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         return;
       }
       const epoch = sessionEpochRef.current;
-      if (mountedRef.current) {
-        setBusyAction('search');
-        setLastError(null);
-      }
+      const releaseBusy = beginBusy('search');
+      if (mountedRef.current) setLastError(null);
       try {
         const hits = await engine.searchByText(trimmed, { limit: 25 });
-        if (isActiveSession(epoch)) setSearchHits(hits);
+        if (isActiveSession(epoch) && seq === searchSeqRef.current) setSearchHits(hits);
       } catch (err) {
-        if (mountedRef.current && epoch === sessionEpochRef.current) {
+        if (mountedRef.current && epoch === sessionEpochRef.current && seq === searchSeqRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
         }
       } finally {
-        if (mountedRef.current) setBusyAction((cur) => (cur === 'search' ? null : cur));
+        releaseBusy();
       }
     },
-    [endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setBusyAction, setLastError, statusRef],
+    [beginBusy, endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setLastError, statusRef],
   );
 
   const runTemplateSearch = useCallback(
@@ -252,10 +308,10 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
       const trimmed = scs.trim();
       if (engine === null || statusRef.current !== 'connected' || trimmed.length === 0) return;
       const epoch = sessionEpochRef.current;
-      if (mountedRef.current) {
-        setBusyAction('template');
-        setLastError(null);
-      }
+      clearLivePushTimer();
+      pullInFlightCountRef.current++;
+      const releaseBusy = beginBusy('template');
+      if (mountedRef.current) setLastError(null);
       try {
         const result = await engine.searchByTemplate({ kind: 'scs', scs: trimmed }, undefined, { maxEdges: 100 });
         if (!isActiveSession(epoch)) return;
@@ -269,24 +325,30 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
           showToastRef.current('По шаблону ничего не найдено');
           return;
         }
-        commitPulledResult(result, mode, `Шаблон (${result.matches.length} совп.)`);
+        commitPulledResult(result, mode, `Шаблон (${result.matches.length} совп.)`, {
+          syncEngineTrack: false,
+          clearExtraOnReplace: mode === 'replace',
+        });
       } catch (err) {
         if (mountedRef.current && epoch === sessionEpochRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
           showToastRef.current('Ошибка поиска по SCs-шаблону');
         }
       } finally {
-        if (mountedRef.current) setBusyAction((cur) => (cur === 'template' ? null : cur));
+        pullInFlightCountRef.current = Math.max(0, pullInFlightCountRef.current - 1);
+        releaseBusy();
       }
     },
     [
+      beginBusy,
+      clearLivePushTimer,
       commitPulledResult,
       endpointUrlRef,
       engineRef,
       isActiveSession,
       mountedRef,
+      pullInFlightCountRef,
       sessionEpochRef,
-      setBusyAction,
       setLastError,
       showToastRef,
       statusRef,
@@ -297,28 +359,37 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
     const engine = engineRef.current;
     if (engine === null || statusRef.current !== 'connected') return;
     const epoch = sessionEpochRef.current;
+    const seq = ++actionClassesSeqRef.current;
+    const releaseBusy = beginBusy('action_classes');
     try {
       const list = await engine.listActionClasses({ limit: 64 });
-      if (isActiveSession(epoch)) {
+      if (isActiveSession(epoch) && seq === actionClassesSeqRef.current) {
         setActionClasses(list);
         setActionClassesLoaded(true);
       }
     } catch (err) {
-      if (mountedRef.current && epoch === sessionEpochRef.current) {
+      if (mountedRef.current && epoch === sessionEpochRef.current && seq === actionClassesSeqRef.current) {
         setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
       }
+    } finally {
+      releaseBusy();
     }
-  }, [endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setLastError, statusRef]);
+  }, [beginBusy, endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setLastError, statusRef]);
 
   const applyActionResult = useCallback(
     (result: ActionRunResult, mode: 'merge' | 'replace' = 'merge'): void => {
+      // M10: Block applying stale/concurrent results when disconnected or another push/pull is running.
+      if (statusRef.current !== 'connected' || pushingRef.current || pullInFlightCountRef.current > 0) return;
       if (result.resultPull === undefined || result.resultPull.projection.elements.size === 0) {
         showToastRef.current('Результат агента пуст — на холст нечего добавлять');
         return;
       }
-      commitPulledResult(result.resultPull, mode, 'Результат агента');
+      commitPulledResult(result.resultPull, mode, 'Результат агента', {
+        syncEngineTrack: true,
+        clearExtraOnReplace: mode === 'replace',
+      });
     },
-    [commitPulledResult, showToastRef],
+    [commitPulledResult, pullInFlightCountRef, pushingRef, showToastRef, statusRef],
   );
 
   const runAction = useCallback(
@@ -331,16 +402,24 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return null;
       const epoch = sessionEpochRef.current;
-      if (mountedRef.current) {
-        setBusyAction('action');
-        setLastError(null);
+      if (autoApply) {
+        clearLivePushTimer();
+        pullInFlightCountRef.current++;
       }
+      const releaseBusy = beginBusy('action');
+      if (mountedRef.current) setLastError(null);
       try {
-        const result = await engine.runAction(actionClass, { args, timeoutMs, pullResult: true });
+        // M2: Do not track/watch off-canvas results when autoApply is false; watch only upon manual apply.
+        const result = await engine.runAction(actionClass, {
+          args,
+          timeoutMs,
+          pullResult: true,
+          watchResult: autoApply,
+        });
         if (!isActiveSession(epoch)) return null;
         setLastActionResult(result);
         if (autoApply && result.resultPull !== undefined && result.resultPull.projection.elements.size > 0) {
-          commitPulledResult(result.resultPull, 'merge', 'Результат агента');
+          commitPulledResult(result.resultPull, 'merge', 'Результат агента', { syncEngineTrack: false });
         } else if (result.status === 'successfully') {
           showToastRef.current('Агент успешно завершил работу');
         } else if (result.status === 'with_error') {
@@ -356,17 +435,20 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         }
         return null;
       } finally {
-        if (mountedRef.current) setBusyAction((cur) => (cur === 'action' ? null : cur));
+        if (autoApply) pullInFlightCountRef.current = Math.max(0, pullInFlightCountRef.current - 1);
+        releaseBusy();
       }
     },
     [
+      beginBusy,
+      clearLivePushTimer,
       commitPulledResult,
       endpointUrlRef,
       engineRef,
       isActiveSession,
       mountedRef,
+      pullInFlightCountRef,
       sessionEpochRef,
-      setBusyAction,
       setLastError,
       showToastRef,
       statusRef,
