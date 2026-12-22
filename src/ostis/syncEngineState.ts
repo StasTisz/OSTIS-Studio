@@ -16,8 +16,17 @@ import type {
   SemanticDocumentProjection,
   SemanticElementProjection,
 } from '../core/ostisBoundary.ts';
+import { ActionRunner } from './actionRunner.ts';
+import { AuxAddrLedger } from './auxAddrLedger.ts';
+import { EchoSuppressor } from './echoSuppressor.ts';
+import { EventBridge, type EventBridgeTrackedContext } from './eventBridge.ts';
+import { GraphPuller } from './graphPuller.ts';
 import type { PullOptions } from './graphPullHelpers.ts';
+import { GraphPusher } from './graphPusher.ts';
+import { KeynodeCache } from './keynodeCache.ts';
+import { ScProtocolClient } from './protocolClient.ts';
 import { notifyListeners } from './transportHelpers.ts';
+import { WsTransport } from './wsTransport.ts';
 import {
   ScServerError,
   type OstisScheduler,
@@ -393,4 +402,43 @@ export function pruneErasedWatchedStructures(
     if (extraWatchedStructures.delete(addr)) anyChanged = true;
   }
   return { workspaceErased, anyChanged };
+}
+
+/** Instantiates the core Stage 2 protocol, cache, pull/push, echo, action runner, and event bridge subsystems. */
+export function createSyncEngineSubsystems(
+  options: OstisSyncEngineOptions,
+  scheduler: OstisScheduler,
+  hub: SyncEngineEventHub,
+  bridgeHooks: {
+    readonly getTrackedContext: () => EventBridgeTrackedContext;
+    readonly onDeltaEmitted: (delta: ScMemoryDelta) => void;
+    readonly onWatchedStructureErased: (addrs: readonly ScAddr[]) => void;
+  },
+) {
+  const transport = new WsTransport({
+    ...options.transportOptions,
+    webSocketFactory: options.webSocketFactory,
+    scheduler,
+    onProtocolError: (err) => hub.emitError(err),
+  });
+  const client = new ScProtocolClient(transport);
+  const keynodes = new KeynodeCache(client);
+  const ledger = new AuxAddrLedger();
+  const puller = new GraphPuller(client, keynodes, { concurrency: options.pullConcurrency });
+  const pusher = new GraphPusher(client, keynodes, ledger);
+  const echoSuppressor = new EchoSuppressor({ ttlMs: options.echoTtlMs, scheduler });
+  const actionRunner = new ActionRunner(client, keynodes, puller, {
+    scheduler,
+    subscribeStatus: (listener) => transport.subscribeStatus(listener),
+  });
+  const eventBridge = new EventBridge(client, puller, echoSuppressor, ledger, {
+    batchDelayMs: options.eventBatchDelayMs,
+    maxBatchWaitMs: options.eventMaxBatchWaitMs,
+    scheduler,
+    getTrackedContext: bridgeHooks.getTrackedContext,
+    onDeltaEmitted: bridgeHooks.onDeltaEmitted,
+    onWatchedStructureErased: bridgeHooks.onWatchedStructureErased,
+    onError: (err) => hub.emitError(err),
+  });
+  return { transport, client, keynodes, ledger, puller, pusher, echoSuppressor, actionRunner, eventBridge };
 }

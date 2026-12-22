@@ -10,6 +10,7 @@ import {
   SetPointsCommand,
   captureLayoutState,
   createDeleteCommand,
+  type LayoutState,
 } from '../core/commands.ts';
 import type { CommandHistory, ScgCommand } from '../core/history.ts';
 import type { Point, ScgDocument } from '../core/model.ts';
@@ -205,6 +206,11 @@ export class EditorController implements PointerRouterHost {
     const count = this.session.unbindScAddrs(elementIds);
     if (count > 0) this.notify();
     return count;
+  }
+  applyExternalLayout(state: LayoutState): boolean {
+    const changed = this.session.applyExternalLayout(state);
+    if (changed) this.notify();
+    return changed;
   }
   applyExternalDelta(delta: ScMemoryDelta, options?: ApplyExternalDeltaOptions): ExternalDeltaResult {
     const result = this.session.applyExternalDelta(delta, options);

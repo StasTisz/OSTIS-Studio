@@ -15,20 +15,21 @@ import {
   type ScMemorySyncReport,
   type SemanticDocumentProjection,
 } from '../core/ostisBoundary.ts';
-import { AuxAddrLedger } from './auxAddrLedger.ts';
-import { EchoSuppressor } from './echoSuppressor.ts';
-import { EventBridge } from './eventBridge.ts';
+import type {
+  ActionRunner,
+  ActionClassInfo,
+  ActionRunOptions,
+  ActionRunResult,
+  ListActionClassesOptions,
+} from './actionRunner.ts';
+import type { AuxAddrLedger } from './auxAddrLedger.ts';
+import type { EchoSuppressor } from './echoSuppressor.ts';
+import type { EventBridge } from './eventBridge.ts';
 import { buildDesiredWatches } from './eventBridgeWatches.ts';
-import {
-  GraphPuller,
-  type KbSearchHit,
-  type KbSearchOptions,
-  type PullResult,
-  type TemplatePullResult,
-} from './graphPuller.ts';
-import { GraphPusher, type GraphPushOptions } from './graphPusher.ts';
-import { KeynodeCache } from './keynodeCache.ts';
-import { ScProtocolClient } from './protocolClient.ts';
+import type { GraphPuller, KbSearchHit, KbSearchOptions, PullResult, TemplatePullResult } from './graphPuller.ts';
+import type { GraphPusher, GraphPushOptions } from './graphPusher.ts';
+import type { KeynodeCache } from './keynodeCache.ts';
+import type { ScProtocolClient } from './protocolClient.ts';
 import {
   connectEngineSession,
   disconnectEngineSession,
@@ -40,6 +41,7 @@ import {
 import {
   classifyPulledStructureTarget,
   collectInvalidatedSystemIdtfs,
+  createSyncEngineSubsystems,
   pruneErasedWatchedStructures,
   resolvePullStructureWorkspaceIdtf,
   SyncEngineEventHub,
@@ -52,7 +54,7 @@ import {
 import { createDefaultScheduler } from './transportHelpers.ts';
 import { ScServerError, type ScRpcCallOptions, type ScTemplateInput, type ScTemplateParams } from './types.ts';
 import { isValidScAddr } from './wireValidation.ts';
-import { WsTransport } from './wsTransport.ts';
+import type { WsTransport } from './wsTransport.ts';
 
 export type {
   OstisPullOptions,
@@ -76,6 +78,7 @@ export class OstisSyncEngine implements ScMemorySyncPort {
   readonly pusher: GraphPusher;
   readonly echoSuppressor: EchoSuppressor;
   readonly eventBridge: EventBridge;
+  readonly actionRunner: ActionRunner;
 
   private readonly autoWatch: boolean;
   private readonly watchElementConnectors: boolean;
@@ -104,22 +107,7 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     this.useSessionMarker = options.establishSessionMarker !== false;
     this.hub = new SyncEngineEventHub(options.onProtocolError);
 
-    this.transport = new WsTransport({
-      ...options.transportOptions,
-      webSocketFactory: options.webSocketFactory,
-      scheduler,
-      onProtocolError: (err) => this.hub.emitError(err),
-    });
-    this.client = new ScProtocolClient(this.transport);
-    this.keynodes = new KeynodeCache(this.client);
-    this.ledger = new AuxAddrLedger();
-    this.puller = new GraphPuller(this.client, this.keynodes, { concurrency: options.pullConcurrency });
-    this.pusher = new GraphPusher(this.client, this.keynodes, this.ledger);
-    this.echoSuppressor = new EchoSuppressor({ ttlMs: options.echoTtlMs, scheduler });
-    this.eventBridge = new EventBridge(this.client, this.puller, this.echoSuppressor, this.ledger, {
-      batchDelayMs: options.eventBatchDelayMs,
-      maxBatchWaitMs: options.eventMaxBatchWaitMs,
-      scheduler,
+    const subs = createSyncEngineSubsystems(options, scheduler, this.hub, {
       getTrackedContext: () => ({
         workspaceAddr: this._workspaceAddr,
         workspaceIdtf: this._workspaceIdtf,
@@ -128,19 +116,24 @@ export class OstisSyncEngine implements ScMemorySyncPort {
       }),
       onDeltaEmitted: (delta) => this.handleIncomingDeltaCommitted(delta),
       onWatchedStructureErased: (addrs) => this.handleWatchedStructureErased(addrs),
-      onError: (err) => this.hub.emitError(err),
     });
-
-    this.reconnect = new SyncReconnectCoordinator({
-      getConnectionEpoch: () => this.connectionEpoch,
-      getWorkspaceAddr: () => this._workspaceAddr,
-      getWorkspaceIdtf: () => this._workspaceIdtf,
+    ({
       transport: this.transport,
       client: this.client,
       keynodes: this.keynodes,
       ledger: this.ledger,
+      puller: this.puller,
+      pusher: this.pusher,
       echoSuppressor: this.echoSuppressor,
+      actionRunner: this.actionRunner,
       eventBridge: this.eventBridge,
+    } = subs);
+
+    this.reconnect = new SyncReconnectCoordinator({
+      ...subs,
+      getConnectionEpoch: () => this.connectionEpoch,
+      getWorkspaceAddr: () => this._workspaceAddr,
+      getWorkspaceIdtf: () => this._workspaceIdtf,
       tracked: this.tracked,
       extraWatchedStructures: this.extraWatchedStructures,
       hub: this.hub,
@@ -178,9 +171,7 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     this.workspaceSeq++;
     this._workspaceIdtf = trimmed;
     this._workspaceAddr = trimmed.length > 0 ? (this.keynodes.getCached(trimmed) ?? null) : null;
-    if (this.transport.status === 'connected' && this.autoWatch) {
-      this.scheduleWorkspaceWatchRefresh();
-    }
+    if (this.transport.status === 'connected' && this.autoWatch) this.scheduleWorkspaceWatchRefresh();
   }
 
   subscribeDelta(listener: ScMemoryDeltaListener): () => void {
@@ -331,6 +322,18 @@ export class OstisSyncEngine implements ScMemorySyncPort {
     options?: OstisPullOptions,
   ): Promise<TemplatePullResult> {
     return this.runGuardedPull(options, (pullOpts) => this.puller.searchByTemplate(template, params, pullOpts));
+  }
+
+  /** Lists discoverable action classes (`action` / `information_action` subclasses) read-only. */
+  async listActionClasses(options?: ListActionClassesOptions): Promise<ActionClassInfo[]> {
+    await this.reconnect.awaitIfActive();
+    return this.actionRunner.listActionClasses(options);
+  }
+
+  /** Runs an OSTIS 0.10 `sc-agent` action and optionally pulls its `nrel_result` structure. */
+  async runAction(actionClassAddrOrIdtf: ScAddr | string, options?: ActionRunOptions): Promise<ActionRunResult> {
+    await this.reconnect.awaitIfActive();
+    return this.actionRunner.runAction(actionClassAddrOrIdtf, options);
   }
 
   /** Synchronizes the engine's tracked element map with a host projection and reconciles live watches. */

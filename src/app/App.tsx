@@ -12,12 +12,14 @@ import { DARK_THEME, LIGHT_THEME } from '../rendering/alphabet.ts';
 import type { GridStyle } from '../rendering/renderer.ts';
 import { DEFAULT_MAP_STANDARD_KEYNODES } from '../serialization/scs/write.ts';
 import { InspectorPanel, type RightPanelTab } from './InspectorPanel.tsx';
+import { formatConnectionStatusLabel, formatDeltaBadge } from './ostisHelpers.ts';
 import { QuickIdtf, type QuickIdtfState } from './QuickIdtf.tsx';
 import { ScgCanvas } from './ScgCanvas.tsx';
 import { ToolDock } from './ToolDock.tsx';
 import { TopBar, type ElementCounts } from './TopBar.tsx';
 import { TOOL_META } from './labels.ts';
 import { useDocumentIO } from './useDocumentIO.ts';
+import { useOstisSync } from './useOstisSync.ts';
 
 const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
 const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
@@ -136,6 +138,7 @@ export function App() {
     hiddenIds,
     computeHiddenIds,
   );
+  const ostis = useOstisSync(controller, showToast);
 
   useEffect(() => {
     return controller.subscribe(() => setTick((v) => v + 1));
@@ -234,22 +237,22 @@ export function App() {
     }
   }, [showToast]);
 
-  const ensureSpecReadingWidth = useCallback((tab: RightPanelTab): void => {
-    if (tab !== 'spec' || typeof window === 'undefined') return;
+  const ensurePanelReadingWidth = useCallback((tab: RightPanelTab): void => {
+    if ((tab !== 'spec' && tab !== 'ostis') || typeof window === 'undefined') return;
     const viewportW = Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1024;
     const maxW = Math.min(viewportW, Math.max(220, viewportW - 52));
-    const desired = Math.min(460, maxW);
+    const desired = Math.min(tab === 'spec' ? 460 : 380, maxW);
     setPanelWidth((w) => Math.min(maxW, Math.max(w, desired)));
   }, []);
 
   const togglePanel = useCallback(
     (tab: RightPanelTab): void => {
       const openingOrSwitching = !panelOpen || panelTab !== tab;
-      if (openingOrSwitching) ensureSpecReadingWidth(tab);
+      if (openingOrSwitching) ensurePanelReadingWidth(tab);
       setPanelOpen((open) => !(open && panelTab === tab));
       setPanelTab(tab);
     },
-    [ensureSpecReadingWidth, panelOpen, panelTab],
+    [ensurePanelReadingWidth, panelOpen, panelTab],
   );
 
   const handleOpenFile = useCallback(
@@ -303,6 +306,7 @@ export function App() {
         activeToolHint={activeToolHint}
         isFullscreen={isFullscreen}
         onToggleFullscreen={() => void toggleFullscreen()}
+        ostis={ostis}
         showToast={showToast}
       />
 
@@ -320,7 +324,7 @@ export function App() {
             width={panelWidth}
             onResize={setPanelWidth}
             onChangeTab={(tab) => {
-              ensureSpecReadingWidth(tab);
+              ensurePanelReadingWidth(tab);
               setPanelTab(tab);
             }}
             onClose={() => setPanelOpen(false)}
@@ -330,17 +334,10 @@ export function App() {
             onToggleMapStandardKeynodes={() => setMapStandardKeynodes((v) => !v)}
             saveScsWithLayout={saveScsWithLayout}
             onToggleSaveScsWithLayout={() => setSaveScsWithLayout((v) => !v)}
+            ostis={ostis}
             onToast={showToast}
           />
         )}
-
-        <div className="cad-hud" aria-hidden="true">
-          <span>Масштаб {zoomPercent}%</span>
-          <span>Узлы: {counts.nodes}</span>
-          <span>Связи: {counts.pairs}</span>
-          {counts.buses > 0 && <span>Шины: {counts.buses}</span>}
-          {counts.contours > 0 && <span>Контуры: {counts.contours}</span>}
-        </div>
 
         {toast !== null && (
           <div className="toast" role="status" aria-live="polite">
@@ -357,6 +354,35 @@ export function App() {
           />
         )}
       </div>
+
+      {/* Bottom IDE status bar: live sc-server badge, active tool hint, and canvas telemetry */}
+      <footer className="ide-statusbar" aria-label="Строка состояния IDE">
+        <div className="ide-status-left">
+          <button
+            type="button"
+            className="ide-status-btn"
+            title={`Открыть панель подключения к базе знаний (${ostis.endpointUrl})`}
+            onClick={() => togglePanel('ostis')}
+          >
+            <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
+            <span>
+              sc-server: {formatConnectionStatusLabel(ostis.status)}
+              {ostis.status === 'connected' ? ` • ${ostis.workspaceIdtf}` : ''}
+            </span>
+            {ostis.status === 'connected' && ostis.pendingDelta.total > 0 && (
+              <span className="ide-status-delta">{formatDeltaBadge(ostis.pendingDelta)}</span>
+            )}
+          </button>
+          {activeToolHint !== undefined && <span className="ide-status-hint">{activeToolHint}</span>}
+        </div>
+        <div className="cad-hud ide-status-right" aria-hidden="true">
+          <span>Масштаб {zoomPercent}%</span>
+          <span>Узлы: {counts.nodes}</span>
+          <span>Связи: {counts.pairs}</span>
+          {counts.buses > 0 && <span>Шины: {counts.buses}</span>}
+          {counts.contours > 0 && <span>Контуры: {counts.contours}</span>}
+        </div>
+      </footer>
     </div>
   );
 }

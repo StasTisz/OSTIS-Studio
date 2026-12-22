@@ -13,12 +13,14 @@ import { ContourBusInspectorSection } from './ContourBusInspectorSection.tsx';
 import { InspectorIdtfSection } from './InspectorIdtfSection.tsx';
 import { ELEMENT_KIND_LABELS } from './labels.ts';
 import { NodeInspectorBanners, NodeInspectorSection } from './NodeInspectorSection.tsx';
+import { OstisPanel } from './OstisPanel.tsx';
 import { PairInspectorSection } from './PairInspectorSection.tsx';
 import { ScsPreviewTab } from './ScsPreviewTab.tsx';
 import { SpecTab } from './SpecTab.tsx';
+import type { OstisSyncController } from './useOstisSync.ts';
 
 /** Active tab identifier for the resizable right-hand side panel. */
-export type RightPanelTab = 'inspector' | 'scs' | 'spec';
+export type RightPanelTab = 'inspector' | 'scs' | 'ostis' | 'spec';
 
 interface InspectorPanelProps {
   readonly controller: EditorController;
@@ -34,6 +36,7 @@ interface InspectorPanelProps {
   readonly onToggleMapStandardKeynodes?: () => void;
   readonly saveScsWithLayout?: boolean;
   readonly onToggleSaveScsWithLayout?: () => void;
+  readonly ostis?: OstisSyncController;
   readonly onToast: (msg: string) => void;
 }
 
@@ -52,6 +55,7 @@ export function InspectorPanel({
   onToggleMapStandardKeynodes,
   saveScsWithLayout,
   onToggleSaveScsWithLayout,
+  ostis,
   onToast,
 }: InspectorPanelProps) {
   const [resizing, setResizing] = useState(false);
@@ -143,6 +147,19 @@ export function InspectorPanel({
           >
             SCs
           </button>
+          {ostis !== undefined && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'ostis'}
+              className={`tab-btn tab-btn-ostis ${activeTab === 'ostis' ? 'active' : ''}`}
+              title="Подключение к sc-server, поиск по БЗ и запуск агентов"
+              onClick={() => onChangeTab('ostis')}
+            >
+              <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
+              <span>БЗ</span>
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -182,8 +199,28 @@ export function InspectorPanel({
           ) : (
             <div className="inspector-form">
               <div className="meta-row">
-                <span className="badge">{selectedBadge.toUpperCase()}</span>
-                <span className="muted">#{selected.id}</span>
+                <div className="meta-row-left">
+                  <span className="badge">{selectedBadge.toUpperCase()}</span>
+                  {selected.scAddr !== undefined && (
+                    <span className="scaddr-chip" title="Адрес элемента в живой памяти sc-memory">
+                      @{selected.scAddr}
+                    </span>
+                  )}
+                </div>
+                <div className="meta-row-right">
+                  {selected.scAddr !== undefined && ostis !== undefined && ostis.status === 'connected' && (
+                    <button
+                      type="button"
+                      className="spec-mini-btn"
+                      disabled={ostis.busyAction !== null}
+                      title="Загрузить связанные элементы (1-hop окрестность) из sc-memory"
+                      onClick={() => void ostis.pullNeighborhood(selected.scAddr!, 100)}
+                    >
+                      Окрестность
+                    </button>
+                  )}
+                  <span className="muted">#{selected.id}</span>
+                </div>
               </div>
 
               {selected.kind === 'node' && <NodeInspectorBanners controller={controller} node={selected} />}
@@ -219,6 +256,12 @@ export function InspectorPanel({
           {...(saveScsWithLayout !== undefined ? { includeLayout: saveScsWithLayout } : {})}
           {...(onToggleSaveScsWithLayout !== undefined ? { onToggleIncludeLayout: onToggleSaveScsWithLayout } : {})}
           onDownloadScs={onDownloadScs}
+          onToast={onToast}
+        />
+      ) : activeTab === 'ostis' && ostis !== undefined ? (
+        <OstisPanel
+          ostis={ostis}
+          {...(selected !== undefined ? { selectedElement: selected } : {})}
           onToast={onToast}
         />
       ) : (

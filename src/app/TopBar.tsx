@@ -15,12 +15,15 @@ import {
   FullscreenExitIcon,
   PropertiesIcon,
   RedoIcon,
+  ServerIcon,
   UndoIcon,
 } from './icons.tsx';
 import type { RightPanelTab } from './InspectorPanel.tsx';
+import { formatConnectionStatusLabel, formatDeltaBadge } from './ostisHelpers.ts';
 import { TopBarFileMenu } from './TopBarFileMenu.tsx';
 import { TopBarViewMenu } from './TopBarViewMenu.tsx';
 import type { DocumentIO } from './useDocumentIO.ts';
+import type { OstisSyncController } from './useOstisSync.ts';
 
 /** Element kind totals displayed in the View menu status readout. */
 export interface ElementCounts {
@@ -55,6 +58,7 @@ interface TopBarProps {
   readonly activeToolHint?: string;
   readonly isFullscreen: boolean;
   readonly onToggleFullscreen: () => void;
+  readonly ostis?: OstisSyncController;
   readonly showToast: (message: string) => void;
 }
 
@@ -91,6 +95,8 @@ export function TopBar(props: TopBarProps) {
   }, [openMenu]);
 
   const togglePanel = (tab: PanelTab): void => props.onTogglePanel(tab);
+  const ostis = props.ostis;
+  const ostisDeltaBadge = ostis !== undefined ? formatDeltaBadge(ostis.pendingDelta) : '';
 
   return (
     <header className="cad-topbar">
@@ -141,6 +147,22 @@ export function TopBar(props: TopBarProps) {
       </div>
 
       <div className="cad-top-right">
+        {ostis !== undefined && (
+          <button
+            type="button"
+            className={`cad-btn ostis-pill ${props.panelOpen && props.panelTab === 'ostis' ? 'active' : ''}`}
+            aria-pressed={props.panelOpen && props.panelTab === 'ostis'}
+            title={`sc-server: ${formatConnectionStatusLabel(ostis.status)} (${ostis.endpointUrl})`}
+            onClick={() => togglePanel('ostis')}
+          >
+            <span className={`ostis-dot ostis-dot-${ostis.status}`} aria-hidden="true" />
+            <ServerIcon />
+            <span>База знаний</span>
+            {ostis.status === 'connected' && ostisDeltaBadge.length > 0 && (
+              <span className="cad-count ostis-delta-pill">{ostisDeltaBadge}</span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           className={`cad-btn ${props.panelOpen && props.panelTab === 'inspector' ? 'active' : ''}`}

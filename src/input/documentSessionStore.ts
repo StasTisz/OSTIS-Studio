@@ -4,6 +4,7 @@
  * live-sync entry points (`bindScAddrs`, `applyExternalDelta`) aligned with `ostisBoundary.ts`.
  */
 
+import { ApplyLayoutCommand, type LayoutState } from '../core/commands.ts';
 import { NO_PARENT } from '../core/document.ts';
 import { CommandHistory, CompositeCommand, type ScgCommand } from '../core/history.ts';
 import type { ScgDocument } from '../core/model.ts';
@@ -218,6 +219,24 @@ export class DocumentSessionStore {
       this.revision++;
     }
     return unboundCount;
+  }
+
+  /**
+   * Applies a layout snapshot (e.g. from Stage 2 incremental layout for newly arrived remote elements)
+   * without recording an entry in `CommandHistory`, bumping `revision` so `GeometryCache` refreshes.
+   */
+  applyExternalLayout(state: LayoutState): boolean {
+    if (
+      state.nodePositions.size === 0 &&
+      state.pairShapes.size === 0 &&
+      state.busPoints.size === 0 &&
+      state.contourPoints.size === 0
+    ) {
+      return false;
+    }
+    new ApplyLayoutCommand(state).execute(this.doc);
+    this.revision++;
+    return true;
   }
 
   /**

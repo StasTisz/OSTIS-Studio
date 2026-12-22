@@ -6,6 +6,16 @@
  */
 
 export {
+  ActionRunner,
+  type ActionClassInfo,
+  type ActionRunnerOptions,
+  type ActionRunOptions,
+  type ActionRunResult,
+  type ActionRunStatus,
+  type ListActionClassesOptions,
+  type ScActionRunnerPort,
+} from './actionRunner.ts';
+export {
   AuxAddrLedger,
   type AuxAddrLedgerOptions,
   type AuxAddrLedgerStats,

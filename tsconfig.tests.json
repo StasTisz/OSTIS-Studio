@@ -11,6 +11,7 @@
     "tests/app.labels.test.ts",
     "tests/app.documentIO.test.ts",
     "tests/app.inspector.test.ts",
-    "tests/app.canvas-shell.test.ts"
+    "tests/app.canvas-shell.test.ts",
+    "tests/app.ostisPanel.test.ts"
   ]
 }
