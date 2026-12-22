@@ -22,6 +22,7 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
   const [pullMode, setPullMode] = useState<'replace' | 'merge'>('replace');
 
   const isConnected = ostis.status === 'connected';
+  const isConnectingOrReconnecting = ostis.status === 'connecting' || ostis.status === 'reconnecting';
   const isBusy = ostis.busyAction !== null;
   const deltaBadge = formatDeltaBadge(ostis.pendingDelta);
   const mixedWarning = detectMixedContentWarning(ostis.endpointUrl);
@@ -62,7 +63,7 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
         <input
           type="text"
           value={ostis.endpointUrl}
-          disabled={isConnected || ostis.busyAction === 'connect'}
+          disabled={isConnected || isConnectingOrReconnecting || ostis.busyAction === 'connect'}
           placeholder="ws://localhost:8090"
           onChange={(e) => ostis.setEndpointUrl(e.target.value)}
         />
@@ -85,7 +86,7 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
       </label>
 
       <div className="ostis-btn-row">
-        {!isConnected ? (
+        {!isConnected && !isConnectingOrReconnecting ? (
           <button
             type="button"
             className="primary-btn ostis-btn-grow"
@@ -98,10 +99,14 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
           <button
             type="button"
             className="secondary-btn ostis-btn-grow"
-            disabled={isBusy}
+            disabled={ostis.busyAction === 'disconnect'}
             onClick={() => void ostis.disconnect()}
           >
-            {ostis.busyAction === 'disconnect' ? 'Отключение…' : 'Отключиться'}
+            {ostis.busyAction === 'disconnect'
+              ? 'Отключение…'
+              : isConnectingOrReconnecting
+                ? 'Остановить подключение'
+                : 'Отключиться'}
           </button>
         )}
       </div>
@@ -167,14 +172,14 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
             <button
               type="button"
               className="primary-btn ostis-btn-grow"
-              disabled={isBusy || (ostis.pendingDelta.total === 0 && ostis.boundCount > 0)}
+              disabled={isBusy || ostis.pendingDelta.total === 0}
               onClick={() => void ostis.pushNow()}
             >
               {ostis.busyAction === 'push'
                 ? 'Отправка…'
                 : deltaBadge.length > 0
                   ? `Отправить (${deltaBadge})`
-                  : 'Отправить на холст → БЗ'}
+                  : 'Синхронизировано'}
             </button>
             <button
               type="button"
@@ -219,7 +224,7 @@ export function OstisConnectionCard({ ostis, onToast }: OstisConnectionCardProps
                   Копировать
                 </button>
               </div>
-              <p>2. Нажмите «Подключиться к БЗ» и откройте вкладку «Обзор БЗ» или загрузите рабочую область.</p>
+              <p>2. Нажмите «Подключиться к БЗ» и откройте раздел «Поиск БЗ» или загрузите рабочую область.</p>
             </div>
           )}
         </div>

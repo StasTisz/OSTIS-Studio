@@ -201,6 +201,29 @@ export class ActionRunner {
       resolvedArgAddrs.push(argAddr);
     }
 
+    // Verify any caller-supplied numeric ScAddrs exist in sc-memory before mutating via createElements.
+    const numericChecks: Array<{ readonly addr: ScAddr; readonly label: string }> = [];
+    if (classSpec.kind === 'addr') {
+      numericChecks.push({ addr: classSpec.addr, label: `Action class @${classSpec.addr}` });
+    }
+    for (let i = 0; i < argSpecs.length; i++) {
+      const spec = argSpecs[i]!;
+      if (spec.kind === 'addr') {
+        numericChecks.push({ addr: spec.addr, label: `Action argument ${rrelIdtfs[i]!} (@${spec.addr})` });
+      }
+    }
+    if (numericChecks.length > 0) {
+      const checkedTypes = await this.client.checkElements(
+        numericChecks.map((c) => c.addr),
+        rpcOptions,
+      );
+      for (let i = 0; i < numericChecks.length; i++) {
+        if ((checkedTypes[i]?.value ?? 0) === 0) {
+          throw new ScServerError('RPC_ERROR', `${numericChecks[i]!.label} was not found in sc-memory`);
+        }
+      }
+    }
+
     // 2. Construct the action node, class membership, and rrel_1..rrel_N argument arcs (not initiated yet).
     const construction = buildActionConstruction(actionRootAddr, actionClassAddr, resolvedArgAddrs, rrelAddrs);
     const createdAddrs = await this.client.createElements(construction, rpcOptions);
@@ -296,7 +319,7 @@ export class ActionRunner {
       unsubStatus?.();
       if (eventId !== null) {
         try {
-          await this.client.destroyEvents([eventId], rpcOptions);
+          await this.client.destroyEvents([eventId]);
         } catch (cleanupErr) {
           void cleanupErr;
         }

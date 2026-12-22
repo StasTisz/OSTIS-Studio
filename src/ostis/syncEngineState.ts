@@ -442,3 +442,44 @@ export function createSyncEngineSubsystems(
   });
   return { transport, client, keynodes, ledger, puller, pusher, echoSuppressor, actionRunner, eventBridge };
 }
+
+/** Applies post-pull workspace/extra-structure classification side effects for `OstisSyncEngine.pullStructure`. */
+export function applyPulledStructureClassification(params: {
+  readonly rootAddr: ScAddr;
+  readonly rootMembershipArcByAddr: ReadonlyMap<ScAddr, ScAddr> | undefined;
+  readonly pulledWorkspaceIdtf: string | undefined;
+  readonly activeWorkspaceIdtf: string;
+  readonly activeWorkspaceAddr: ScAddr | null;
+  readonly shouldWatch: boolean;
+  readonly extraWatchedStructures: Set<ScAddr>;
+  readonly eventBridge: EventBridge;
+  readonly onUpdateWorkspaceAddr: (addr: ScAddr) => void;
+}): void {
+  const action = classifyPulledStructureTarget(params);
+  if (action === 'update_workspace') {
+    params.onUpdateWorkspaceAddr(params.rootAddr);
+  } else if (action === 'watch_extra') {
+    params.extraWatchedStructures.add(params.rootAddr);
+    params.eventBridge.recordWatchedStructureArcs(params.rootAddr, params.rootMembershipArcByAddr);
+  }
+}
+
+/** Resolves the workspace `ScAddr` read-only and reconciles watches if the workspace/epoch sequence is still active. */
+export async function executeWorkspaceWatchRefresh(params: {
+  readonly targetIdtf: string;
+  readonly isConnected: () => boolean;
+  readonly isStillCurrent: () => boolean;
+  readonly findKeynode: (idtf: string) => Promise<ScAddr | null>;
+  readonly setWorkspaceAddr: (addr: ScAddr | null) => void;
+  readonly reconcileWatches: () => Promise<void>;
+}): Promise<void> {
+  if (params.targetIdtf.length === 0 || !params.isConnected()) {
+    params.setWorkspaceAddr(null);
+    await params.reconcileWatches();
+    return;
+  }
+  const found = await params.findKeynode(params.targetIdtf);
+  if (!params.isStillCurrent()) return;
+  params.setWorkspaceAddr(found !== null && found > 0 ? found : null);
+  await params.reconcileWatches();
+}

@@ -436,3 +436,125 @@ test('ActionRunner: listActionClasses discovers nrel_inclusion subclasses with h
     await engine.dispose();
   }
 });
+
+test('ActionRunner: rejects non-existent numeric ScAddr BEFORE createElements, supports concurrent actions, preserves existingIdByAddr in OstisSyncEngine.runAction, and does not starve destroyEvents timeout', async () => {
+  const mem = new MockScMemory();
+  const kn = seedActionKeynodes(mem);
+  const clsA = mem.seedKeynode('action_concurrent_a', ScType.ConstNodeClass);
+  const clsB = mem.seedKeynode('action_concurrent_b', ScType.ConstNodeClass);
+  const existingNode = mem.seedKeynode('shared_canvas_node', ScType.ConstNodeClass);
+  const resStructA = mem.seedNode(ScType.ConstNodeStructure);
+  mem.seedEdge(ScType.ConstPermPosArc, resStructA, existingNode);
+  const resStructB = mem.seedNode(ScType.ConstNodeStructure);
+  const extraNodeB = mem.seedKeynode('result_b_only', ScType.ConstNode);
+  mem.seedEdge(ScType.ConstPermPosArc, resStructB, extraNodeB);
+
+  const scheduler = new FakeScheduler();
+  const engine = new OstisSyncEngine({
+    webSocketFactory: mem.createWebSocketFactory(),
+    scheduler,
+    autoWatch: false,
+    establishSessionMarker: false,
+  });
+
+  try {
+    await engine.connect('ws://mock:8090');
+
+    // 1. Non-existent numeric ScAddr (actionClass or arg) must fail BEFORE mutating sc-memory (0 orphan nodes!).
+    const createsBefore = mem.rpcCounts.createElements;
+    const sizeBefore = mem.size;
+    await assert.rejects(
+      () => engine.runAction(999_999),
+      (err: unknown) => err instanceof ScServerError && err.code === 'RPC_ERROR' && /@999999/.test(err.message),
+    );
+    await assert.rejects(
+      () => engine.runAction(clsA, { args: [888_888] }),
+      (err: unknown) => err instanceof ScServerError && err.code === 'RPC_ERROR' && /@888888/.test(err.message),
+    );
+    assert.equal(mem.rpcCounts.createElements, createsBefore, 'missing numeric ScAddr must perform 0 creates');
+    assert.equal(mem.size, sizeBefore, 'missing numeric ScAddr must leak 0 orphan nodes');
+
+    // 2. Track an existing local ID for `existingNode`, then run 2 concurrent actions completing in reverse order.
+    await engine.trackProjection({
+      elements: new Map([
+        [
+          'local_shared',
+          {
+            id: 'local_shared',
+            kind: 'node',
+            scType: ScType.ConstNodeClass.value,
+            systemIdtf: 'shared_canvas_node',
+            mainIdtfs: {},
+            parentId: '0',
+            scAddr: existingNode,
+          },
+        ],
+      ]),
+      canonicalIdByElementId: new Map([['local_shared', 'local_shared']]),
+      busOwnerByBusId: new Map(),
+    });
+
+    const initiatedActions: ScAddr[] = [];
+    mem.onBeforeWireReply = (frame) => {
+      const actionAddr = isInitiateFrame(frame, kn.actionInitiated);
+      if (actionAddr === null) return;
+      initiatedActions.push(actionAddr);
+      if (initiatedActions.length === 2) {
+        const [addrA, addrB] = initiatedActions as [ScAddr, ScAddr];
+        queueMicrotask(() => {
+          // Complete B first, then A, verifying no cross-completion between concurrent subscriptions.
+          const relB = mem.seedEdge(ScType.ConstCommonArc, addrB, resStructB);
+          mem.seedEdge(ScType.ConstPermPosArc, kn.nrelResult, relB);
+          mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kn.actionFinishedUnsuccessfully, addrB);
+          mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kn.actionFinished, addrB);
+
+          const relA = mem.seedEdge(ScType.ConstCommonArc, addrA, resStructA);
+          mem.seedEdge(ScType.ConstPermPosArc, kn.nrelResult, relA);
+          mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kn.actionFinishedSuccessfully, addrA);
+          mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kn.actionFinished, addrA);
+        });
+      }
+    };
+
+    const [resA, resB] = await Promise.all([
+      engine.runAction(clsA, { timeoutMs: 5_000 }),
+      engine.runAction(clsB, { timeoutMs: 5_000 }),
+    ]);
+
+    assert.equal(resA.status, 'successfully');
+    assert.equal(resA.resultAddr, resStructA);
+    assert.ok(resA.resultPull?.projection.elements.has('local_shared'), 'runAction must preserve tracked local IDs');
+    assert.equal(resA.resultPull?.projection.elements.has(`sc_${existingNode}`), false);
+
+    assert.equal(resB.status, 'unsuccessfully');
+    assert.equal(resB.resultAddr, resStructB);
+    assert.ok(
+      [...(resB.resultPull?.projection.elements.values() ?? [])].some((e) => e.scAddr === extraNodeB),
+      'second concurrent action must pull its own distinct result structure',
+    );
+    assert.equal(mem.activeEvents.size, 0);
+
+    // 3. Tiny action timeout must NOT pass tiny timeoutMs to destroyEvents cleanup in finally.
+    mem.onBeforeWireReply = undefined;
+    const origDestroy = engine.client.destroyEvents.bind(engine.client);
+    const seenDestroyOpts: Array<unknown> = [];
+    engine.client.destroyEvents = ((ids, opts) => {
+      seenDestroyOpts.push(opts);
+      return origDestroy(ids, opts);
+    }) as typeof engine.client.destroyEvents;
+
+    const shortRun = engine.runAction(clsA, { timeoutMs: 15 });
+    void shortRun.catch(() => undefined);
+    await flushMicrotasksUntil(() => mem.activeEvents.size === 1 && scheduler.pendingCount > 0);
+    scheduler.advanceBy(15);
+    await assert.rejects(
+      () => shortRun,
+      (err: unknown) => err instanceof ScServerError && err.code === 'TRANSPORT_TIMEOUT',
+    );
+    assert.equal(seenDestroyOpts.length, 1);
+    assert.equal(seenDestroyOpts[0], undefined, 'destroyEvents cleanup must not inherit tiny action timeoutMs');
+    assert.equal(mem.activeEvents.size, 0);
+  } finally {
+    await engine.dispose();
+  }
+});

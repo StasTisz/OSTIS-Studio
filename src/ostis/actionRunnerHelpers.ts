@@ -4,9 +4,17 @@
  * Pure ES2023 without DOM, Node, or external dependencies.
  */
 
-import type { ScAddr } from '../core/ostisBoundary.ts';
+import type { ScAddr, ScConnectionStatus } from '../core/ostisBoundary.ts';
 import { ScType } from '../core/scType.ts';
-import type { ActionClassInfo, ListActionClassesOptions, ScActionRunnerPort } from './actionRunner.ts';
+import type {
+  ActionClassInfo,
+  ActionRunner,
+  ActionRunOptions,
+  ActionRunResult,
+  ListActionClassesOptions,
+  ScActionRunnerPort,
+} from './actionRunner.ts';
+import type { AuxAddrLedger } from './auxAddrLedger.ts';
 import type { RawPulledElement } from './graphPullHelpers.ts';
 import {
   clampFiniteInt,
@@ -17,6 +25,7 @@ import {
   triplesTemplate,
 } from './graphPullHydration.ts';
 import type { KeynodeCache } from './keynodeCache.ts';
+import type { TrackedProjectionStore } from './syncEngineState.ts';
 import { ScServerError, type ScConstructionItem, type ScRpcCallOptions } from './types.ts';
 import { isValidScAddr, isValidWireSystemIdtf, MAX_TIMER_DELAY_MS } from './wireValidation.ts';
 
@@ -211,7 +220,13 @@ export async function listDiscoverableActionClasses(
   for (const raw of rawElements.values()) {
     const mainIdtfs: Record<string, string> = {};
     for (const [lang, entry] of raw.mainIdtfs) {
-      mainIdtfs[lang] = entry.text;
+      if (lang === '__proto__' || lang === 'constructor' || lang === 'prototype') continue;
+      Object.defineProperty(mainIdtfs, lang, {
+        value: entry.text,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     classes.push({ addr: raw.addr, systemIdtf: raw.systemIdtf ?? '', mainIdtfs });
   }
@@ -222,4 +237,36 @@ export async function listDiscoverableActionClasses(
     return labelA.localeCompare(labelB) || a.addr - b.addr;
   });
   return classes;
+}
+
+/** Runs `ActionRunner.runAction` with engine `existingIdByAddr`/`ledger` forwarding and post-pull watch sync. */
+export async function executeGuardedAction(params: {
+  readonly actionClassAddrOrIdtf: ScAddr | string;
+  readonly options: ActionRunOptions | undefined;
+  readonly actionRunner: ActionRunner;
+  readonly awaitReconnect: () => Promise<void>;
+  readonly getEpoch: () => number;
+  readonly getStatus: () => ScConnectionStatus;
+  readonly tracked: TrackedProjectionStore;
+  readonly ledger: AuxAddrLedger;
+  readonly autoWatch: boolean;
+  readonly reconcileWatches: (options?: ScRpcCallOptions) => Promise<void>;
+}): Promise<ActionRunResult> {
+  await params.awaitReconnect();
+  const epoch = params.getEpoch();
+  const pullOptions = {
+    ...params.options?.pullOptions,
+    existingIdByAddr: params.options?.pullOptions?.existingIdByAddr ?? params.tracked.idByAddr,
+    ledger: params.options?.pullOptions?.ledger ?? params.ledger,
+  };
+  const result = await params.actionRunner.runAction(params.actionClassAddrOrIdtf, {
+    ...params.options,
+    pullOptions,
+  });
+  if (epoch !== params.getEpoch() || result.resultPull === undefined) return result;
+  params.tracked.mergeProjection(result.resultPull.projection);
+  if (params.autoWatch && params.getStatus() === 'connected') {
+    await params.reconcileWatches(params.options);
+  }
+  return result;
 }

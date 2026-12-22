@@ -119,7 +119,7 @@ export function OstisExplorerSection({ ostis, selectedSystemIdtf }: OstisExplore
                     className="spec-mini-btn"
                     disabled={isBusy}
                     title="Загрузить ближайшие связи узла (1-hop, до 100 дуг)"
-                    onClick={() => void ostis.pullNeighborhood(hit.addr, 100)}
+                    onClick={() => void ostis.pullNeighborhood(hit.addr, 100, loadMode)}
                   >
                     Окрестность
                   </button>

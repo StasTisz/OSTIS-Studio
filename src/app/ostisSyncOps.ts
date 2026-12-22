@@ -67,7 +67,7 @@ export interface OstisSyncController {
   pushNow(): Promise<boolean>;
   pullWorkspace(mode?: 'merge' | 'replace'): Promise<boolean>;
   pullStructure(addrOrIdtf: ScAddr | string, mode?: 'merge' | 'replace'): Promise<boolean>;
-  pullNeighborhood(addrOrIdtf: ScAddr | string, maxEdges?: number): Promise<boolean>;
+  pullNeighborhood(addrOrIdtf: ScAddr | string, maxEdges?: number, mode?: 'merge' | 'replace'): Promise<boolean>;
   searchKb(query: string): Promise<void>;
   runTemplateSearch(scs: string, mode?: 'merge' | 'replace'): Promise<void>;
   refreshActionClasses(): Promise<void>;
@@ -83,6 +83,7 @@ export interface OstisSyncController {
 export interface OstisKbOpsHost {
   readonly engineRef: React.RefObject<OstisSyncEngine | null>;
   readonly mountedRef: React.RefObject<boolean>;
+  readonly sessionEpochRef: React.RefObject<number>;
   readonly statusRef: React.RefObject<ScConnectionStatus>;
   readonly endpointUrlRef: React.RefObject<string>;
   readonly workspaceIdtfRef: React.RefObject<string>;
@@ -97,6 +98,7 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   const {
     engineRef,
     mountedRef,
+    sessionEpochRef,
     statusRef,
     endpointUrlRef,
     workspaceIdtfRef,
@@ -113,28 +115,39 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   const [actionClassesLoaded, setActionClassesLoaded] = useState(false);
   const [lastActionResult, setLastActionResult] = useState<ActionRunResult | null>(null);
 
+  const isActiveSession = useCallback(
+    (epoch: number): boolean =>
+      mountedRef.current && epoch === sessionEpochRef.current && statusRef.current === 'connected',
+    [mountedRef, sessionEpochRef, statusRef],
+  );
+
   const resetExplorerState = useCallback((): void => {
+    setSearchHits([]);
+    setSearchQuery('');
+    setLastTemplateSummary(null);
     setActionClasses([]);
     setActionClassesLoaded(false);
+    setLastActionResult(null);
   }, []);
 
   const pullStructure = useCallback(
     async (addrOrIdtf: ScAddr | string, mode: 'merge' | 'replace' = 'replace'): Promise<boolean> => {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return false;
+      const epoch = sessionEpochRef.current;
       if (mountedRef.current) {
         setBusyAction('pull');
         setLastError(null);
       }
       try {
         const result = await engine.pullStructure(addrOrIdtf);
-        if (!mountedRef.current) return false;
+        if (!isActiveSession(epoch)) return false;
         const label =
           typeof addrOrIdtf === 'string' ? `Загружена область «${addrOrIdtf}»` : `Загружена структура @${addrOrIdtf}`;
         commitPulledResult(result, mode, label);
         return true;
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && epoch === sessionEpochRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
           showToastRef.current('Не удалось загрузить структуру из БЗ');
         }
@@ -143,7 +156,18 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         if (mountedRef.current) setBusyAction((cur) => (cur === 'pull' ? null : cur));
       }
     },
-    [commitPulledResult, endpointUrlRef, engineRef, mountedRef, setBusyAction, setLastError, showToastRef, statusRef],
+    [
+      commitPulledResult,
+      endpointUrlRef,
+      engineRef,
+      isActiveSession,
+      mountedRef,
+      sessionEpochRef,
+      setBusyAction,
+      setLastError,
+      showToastRef,
+      statusRef,
+    ],
   );
 
   const pullWorkspace = useCallback(
@@ -155,21 +179,22 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
   );
 
   const pullNeighborhood = useCallback(
-    async (addrOrIdtf: ScAddr | string, maxEdges = 100): Promise<boolean> => {
+    async (addrOrIdtf: ScAddr | string, maxEdges = 100, mode: 'merge' | 'replace' = 'merge'): Promise<boolean> => {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return false;
+      const epoch = sessionEpochRef.current;
       if (mountedRef.current) {
         setBusyAction('pull');
         setLastError(null);
       }
       try {
         const result = await engine.pullNeighborhood(addrOrIdtf, { maxEdges });
-        if (!mountedRef.current) return false;
+        if (!isActiveSession(epoch)) return false;
         const label = typeof addrOrIdtf === 'string' ? `Окрестность «${addrOrIdtf}»` : `Окрестность @${addrOrIdtf}`;
-        commitPulledResult(result, 'merge', label);
+        commitPulledResult(result, mode, label);
         return true;
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && epoch === sessionEpochRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
           showToastRef.current('Не удалось загрузить окрестность узла');
         }
@@ -178,7 +203,18 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         if (mountedRef.current) setBusyAction((cur) => (cur === 'pull' ? null : cur));
       }
     },
-    [commitPulledResult, endpointUrlRef, engineRef, mountedRef, setBusyAction, setLastError, showToastRef, statusRef],
+    [
+      commitPulledResult,
+      endpointUrlRef,
+      engineRef,
+      isActiveSession,
+      mountedRef,
+      sessionEpochRef,
+      setBusyAction,
+      setLastError,
+      showToastRef,
+      statusRef,
+    ],
   );
 
   const searchKb = useCallback(
@@ -191,20 +227,23 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         if (mountedRef.current) setSearchHits([]);
         return;
       }
+      const epoch = sessionEpochRef.current;
       if (mountedRef.current) {
         setBusyAction('search');
         setLastError(null);
       }
       try {
         const hits = await engine.searchByText(trimmed, { limit: 25 });
-        if (mountedRef.current) setSearchHits(hits);
+        if (isActiveSession(epoch)) setSearchHits(hits);
       } catch (err) {
-        if (mountedRef.current) setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
+        if (mountedRef.current && epoch === sessionEpochRef.current) {
+          setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
+        }
       } finally {
         if (mountedRef.current) setBusyAction((cur) => (cur === 'search' ? null : cur));
       }
     },
-    [endpointUrlRef, engineRef, mountedRef, setBusyAction, setLastError, statusRef],
+    [endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setBusyAction, setLastError, statusRef],
   );
 
   const runTemplateSearch = useCallback(
@@ -212,13 +251,14 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
       const engine = engineRef.current;
       const trimmed = scs.trim();
       if (engine === null || statusRef.current !== 'connected' || trimmed.length === 0) return;
+      const epoch = sessionEpochRef.current;
       if (mountedRef.current) {
         setBusyAction('template');
         setLastError(null);
       }
       try {
         const result = await engine.searchByTemplate({ kind: 'scs', scs: trimmed }, undefined, { maxEdges: 100 });
-        if (!mountedRef.current) return;
+        if (!isActiveSession(epoch)) return;
         setLastTemplateSummary({
           scs: trimmed,
           matchCount: result.matches.length,
@@ -231,7 +271,7 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         }
         commitPulledResult(result, mode, `Шаблон (${result.matches.length} совп.)`);
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && epoch === sessionEpochRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
           showToastRef.current('Ошибка поиска по SCs-шаблону');
         }
@@ -239,22 +279,36 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         if (mountedRef.current) setBusyAction((cur) => (cur === 'template' ? null : cur));
       }
     },
-    [commitPulledResult, endpointUrlRef, engineRef, mountedRef, setBusyAction, setLastError, showToastRef, statusRef],
+    [
+      commitPulledResult,
+      endpointUrlRef,
+      engineRef,
+      isActiveSession,
+      mountedRef,
+      sessionEpochRef,
+      setBusyAction,
+      setLastError,
+      showToastRef,
+      statusRef,
+    ],
   );
 
   const refreshActionClasses = useCallback(async (): Promise<void> => {
     const engine = engineRef.current;
     if (engine === null || statusRef.current !== 'connected') return;
+    const epoch = sessionEpochRef.current;
     try {
       const list = await engine.listActionClasses({ limit: 64 });
-      if (mountedRef.current) {
+      if (isActiveSession(epoch)) {
         setActionClasses(list);
         setActionClassesLoaded(true);
       }
     } catch (err) {
-      if (mountedRef.current) setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
+      if (mountedRef.current && epoch === sessionEpochRef.current) {
+        setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
+      }
     }
-  }, [endpointUrlRef, engineRef, mountedRef, setLastError, statusRef]);
+  }, [endpointUrlRef, engineRef, isActiveSession, mountedRef, sessionEpochRef, setLastError, statusRef]);
 
   const applyActionResult = useCallback(
     (result: ActionRunResult, mode: 'merge' | 'replace' = 'merge'): void => {
@@ -276,13 +330,14 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
     ): Promise<ActionRunResult | null> => {
       const engine = engineRef.current;
       if (engine === null || statusRef.current !== 'connected') return null;
+      const epoch = sessionEpochRef.current;
       if (mountedRef.current) {
         setBusyAction('action');
         setLastError(null);
       }
       try {
         const result = await engine.runAction(actionClass, { args, timeoutMs, pullResult: true });
-        if (!mountedRef.current) return null;
+        if (!isActiveSession(epoch)) return null;
         setLastActionResult(result);
         if (autoApply && result.resultPull !== undefined && result.resultPull.projection.elements.size > 0) {
           commitPulledResult(result.resultPull, 'merge', 'Результат агента');
@@ -295,7 +350,7 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         }
         return result;
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && epoch === sessionEpochRef.current) {
           setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
           showToastRef.current('Ошибка запуска sc-агента');
         }
@@ -304,7 +359,18 @@ export function useOstisKbOperations(host: OstisKbOpsHost) {
         if (mountedRef.current) setBusyAction((cur) => (cur === 'action' ? null : cur));
       }
     },
-    [commitPulledResult, endpointUrlRef, engineRef, mountedRef, setBusyAction, setLastError, showToastRef, statusRef],
+    [
+      commitPulledResult,
+      endpointUrlRef,
+      engineRef,
+      isActiveSession,
+      mountedRef,
+      sessionEpochRef,
+      setBusyAction,
+      setLastError,
+      showToastRef,
+      statusRef,
+    ],
   );
 
   return {

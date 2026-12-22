@@ -186,6 +186,90 @@ test('ostisHelpers & browserWebSocket: validate URLs, detect HTTPS Mixed Content
     helpersMod.TEMPLATE_PRESETS[1]!.buildScs('my_ws', 'concept_cat'),
     'concept_cat _=> nrel_inclusion:: _subclass;;',
   );
+  assert.equal(helpersMod.TEMPLATE_PRESETS[2]!.buildScs('my_ws', 'concept_cat'), '_class _-> concept_cat;;');
+
+  // Strict action target & ordered rrel_1..N argument parser (rejects overflow, @0, holes).
+  assert.deepEqual(helpersMod.parseActionTargetInput('@42', 'аргумент'), { ok: true, value: 42 });
+  assert.deepEqual(helpersMod.parseActionTargetInput('action_x', 'класс'), { ok: true, value: 'action_x' });
+  for (const bad of ['', '   ', '@0', '@-5', '@4294967296', '@1e2', '@abc', '4294967296', 'bad space', 'кириллица']) {
+    const parsed = helpersMod.parseActionTargetInput(bad, 'аргумент');
+    assert.equal(parsed.ok, false, `must reject invalid target ${JSON.stringify(bad)}`);
+  }
+  const holeRes = helpersMod.parseActionArgsDraft([{ raw: '' }, { raw: '@42' }]);
+  assert.equal(holeRes.ok, false);
+  if (!holeRes.ok) assert.match(holeRes.error, /rrel_1.*rrel_2/);
+  assert.deepEqual(helpersMod.parseActionArgsDraft([{ raw: '@7' }, { raw: '' }]), { ok: true, args: [7] });
+
+  // Runtime adapter test for createBrowserWebSocketFactory() over a stub globalThis.WebSocket.
+  const prevWs = globalThis.WebSocket;
+  try {
+    const sent: string[] = [];
+    const closed: Array<readonly [number | undefined, string | undefined]> = [];
+    const instances: StubWs[] = [];
+    class StubWs {
+      readyState = 1;
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: { readonly data: unknown }) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onclose: ((ev: { readonly code: number; readonly reason: string; readonly wasClean: boolean }) => void) | null =
+        null;
+      readonly url: string;
+      constructor(url: string) {
+        this.url = url;
+        instances.push(this);
+      }
+      send(data: string): void {
+        sent.push(data);
+      }
+      close(code?: number, reason?: string): void {
+        closed.push([code, reason]);
+      }
+    }
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = StubWs;
+    const factory = browserWsMod.createBrowserWebSocketFactory();
+    const sock = factory('ws://localhost:8090');
+    assert.equal(sock.readyState, 1);
+    let opened = false;
+    let msgData: unknown = null;
+    let closeCode = 0;
+    const onOpen = () => {
+      opened = true;
+    };
+    const onMessage = (ev: { readonly data: unknown }) => {
+      msgData = ev.data;
+    };
+    const onClose = (ev: { readonly code?: number }) => {
+      closeCode = ev.code ?? 0;
+    };
+    sock.onopen = onOpen;
+    sock.onmessage = onMessage;
+    sock.onclose = onClose;
+    assert.equal(sock.onopen, onOpen, 'onopen getter must return exact assigned handler');
+    assert.equal(sock.onmessage, onMessage, 'onmessage getter must return exact assigned handler');
+    assert.equal(sock.onclose, onClose, 'onclose getter must return exact assigned handler');
+    const lastInstance = instances[0];
+    lastInstance?.onopen?.({} as Event);
+    lastInstance?.onmessage?.({ data: '{"ok":1}' });
+    lastInstance?.onclose?.({ code: 1000, reason: 'done', wasClean: true });
+    assert.equal(opened, true);
+    assert.equal(msgData, '{"ok":1}');
+    assert.equal(closeCode, 1000);
+    sock.send('hello');
+    sock.close(1000, 'bye');
+    assert.deepEqual(sent, ['hello']);
+    assert.deepEqual(closed, [[1000, 'bye']]);
+
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = undefined;
+    assert.throws(
+      () => factory('ws://localhost:8090'),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.name === 'ScServerError' &&
+        (err as { readonly code?: string }).code === 'TRANSPORT_CLOSED',
+    );
+  } finally {
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+  }
 });
 
 async function waitUntil(pred: () => boolean, maxTurns = 80): Promise<void> {
@@ -543,6 +627,195 @@ test('OstisPanel: invalid URL error card, Live Auto-Sync toggle, SCs template pr
     clickElement(presetBtn);
     const textarea = root.querySelector<HTMLTextAreaElement>('textarea.ostis-mono-textarea')!;
     assert.match(textarea.value, /nrel_inclusion/);
+
+    mounted.unmount();
+    await flushAsync(6);
+    env.assertNoLeaks();
+  } finally {
+    env.dispose();
+  }
+});
+
+test('OstisPanel regressions: local doc switch in Live mode protects remote KB, mid-push local edit stays pending, agent result with existing @scAddr creates 0 phantom deletes, SCs template search merges matches, malformed action input blocked in UI, and reconnect can be cancelled', async () => {
+  const env = createDomTestEnv();
+  const mem = new MockScMemory();
+  const kb = seedActionKb(mem);
+
+  try {
+    const controller = new EditorController(createDocument(), { surfaceWidth: 1000, surfaceHeight: 700 });
+    const toasts: string[] = [];
+
+    function PanelHarness() {
+      const ostis = useOstisSync(controller, (m) => toasts.push(m), {
+        webSocketFactory: mem.createWebSocketFactory(),
+        establishSessionMarker: false,
+        initialEndpointUrl: 'ws://mock:8090',
+        initialWorkspaceIdtf: 'ostis_studio_workspace',
+      });
+      return createElement(InspectorPanel, {
+        controller,
+        theme: LIGHT_THEME,
+        activeTab: 'ostis',
+        onChangeTab: () => {},
+        onClose: () => {},
+        onDownloadScs: () => {},
+        ostis,
+        onToast: (m) => toasts.push(m),
+      });
+    }
+
+    const mounted = env.mountReact(createElement(PanelHarness));
+    const root = mounted.container;
+
+    // 1. Connect and push local_1 at (111, 222).
+    const findBtn = (needle: string): HTMLButtonElement | undefined =>
+      [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(needle));
+
+    clickElement(findBtn('Подключиться к БЗ')!);
+    await waitUntil(() => {
+      const disc = findBtn('Отключиться');
+      return (root.textContent ?? '').includes('Подключён') && disc !== undefined && !disc.disabled;
+    });
+
+    const node1 = buildNode(
+      controller.getDocument(),
+      { scType: ScType.ConstNodeClass.value, pos: { x: 111, y: 222 }, systemIdtf: 'regression_node_1' },
+      'local_1',
+    );
+    act(() => {
+      controller.executeCommand(new AddElementCommand(node1));
+    });
+    await waitUntil(() => findBtn('Отправить (+1)') !== undefined);
+    clickElement(findBtn('Отправить (+1)')!);
+    await waitUntil(() => (controller.getDocument().elements.get('local_1')?.scAddr ?? 0) > 0);
+    const addr1 = controller.getDocument().elements.get('local_1')!.scAddr!;
+    assert.ok(addr1 > 0 && mem.has(addr1));
+
+    // 2. Bug 3 regression: agent returns a structure containing ALREADY-PUSHED `addr1` -> must NOT create phantom delete!
+    mem.seedEdge(ScType.ConstPermPosArc, kb.resultStruct, addr1);
+    mem.onBeforeWireReply = (frame) => {
+      const actionAddr = extractInitiatedActionAddr(frame, kb.actionInitiated);
+      if (actionAddr === null) return;
+      queueMicrotask(() => {
+        const resArc = mem.seedEdge(ScType.ConstCommonArc, actionAddr, kb.resultStruct);
+        mem.seedEdge(ScType.ConstPermPosArc, kb.nrelResult, resArc);
+        mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kb.actionFinishedSuccessfully, actionAddr);
+        mem.emitExternalCreateEdge(ScType.ConstPermPosArc, kb.actionFinished, actionAddr);
+      });
+    };
+    const actionInput = root.querySelector<HTMLInputElement>('input[placeholder*="action_search"]')!;
+    changeControlValue(actionInput, 'action_demo_search');
+    clickElement(findBtn('Запустить агент')!);
+    await waitUntil(() =>
+      [...controller.getDocument().elements.values()].some((e) => e.systemIdtf === 'agent_found_node'),
+    );
+    await flushAsync(4);
+    assert.match(root.textContent ?? '', /Нет неотправленных локальных изменений/);
+    assert.equal(findBtn('Синхронизировано')?.disabled, true, 'existing @scAddr in agent result must NOT produce -1');
+    const local1After = controller.getDocument().elements.get('local_1') as ScgNode;
+    assert.equal(local1After.pos.x, 111);
+    assert.equal(local1After.pos.y, 222);
+
+    // 3. Bug 6 regression: malformed @4294967296 and rrel_1 hole rejected inline with 0 createElements RPCs!
+    const createsBeforeBadAction = mem.rpcCounts.createElements;
+    changeControlValue(actionInput, '@4294967296');
+    clickElement(findBtn('Запустить агент')!);
+    await flushAsync(2);
+    assert.match(
+      root.querySelector('section[aria-label="Запуск sc-агентов"] [role="alert"]')?.textContent ?? '',
+      /1\.\.4294967295/,
+    );
+    assert.equal(mem.rpcCounts.createElements, createsBeforeBadAction);
+
+    changeControlValue(actionInput, 'action_demo_search');
+    clickElement(findBtn('+ Добавить rrel_2')!);
+    const rrel2Input = root.querySelector<HTMLInputElement>('input[aria-label="Аргумент rrel_2"]')!;
+    changeControlValue(rrel2Input, `@${addr1}`);
+    clickElement(findBtn('Запустить агент')!);
+    await flushAsync(2);
+    assert.match(
+      root.querySelector('section[aria-label="Запуск sc-агентов"] [role="alert"]')?.textContent ?? '',
+      /rrel_1.*rrel_2/,
+    );
+    assert.equal(mem.rpcCounts.createElements, createsBeforeBadAction);
+
+    // 4. Bug 7F regression: non-empty SCs ScTemplate search returns real matches and merges onto canvas without moving local_1.
+    clickElement(findBtn('Поиск по шаблону')!);
+    const runTemplateBtn = findBtn('Выполнить поиск по шаблону')!;
+    clickElement(runTemplateBtn);
+    await waitUntil(() => (root.textContent ?? '').includes('Последний запрос: совпадений'));
+    assert.match(root.textContent ?? '', /Последний запрос: совпадений [1-9]/);
+    assert.ok(
+      [...controller.getDocument().elements.values()].some((e) => e.systemIdtf === 'concept_ostis_demo'),
+      'SCs template matches must be merged onto canvas',
+    );
+    assert.equal((controller.getDocument().elements.get('local_1') as ScgNode).pos.x, 111);
+
+    // 5. Bug 2 regression: local edit added DURING an in-flight push must remain pending (+1), NOT swallowed as synced!
+    const node2 = buildNode(
+      controller.getDocument(),
+      { scType: ScType.ConstNode.value, pos: { x: 200, y: 200 }, systemIdtf: 'mid_push_first' },
+      'local_2',
+    );
+    act(() => {
+      controller.executeCommand(new AddElementCommand(node2));
+    });
+    await waitUntil(() => findBtn('Отправить (+1)') !== undefined);
+    let injectedDuringPush = false;
+    mem.onBeforeWireReply = (frame) => {
+      if (frame.type === 'create_elements' && !injectedDuringPush) {
+        injectedDuringPush = true;
+        const node3 = buildNode(
+          controller.getDocument(),
+          { scType: ScType.ConstNode.value, pos: { x: 300, y: 300 }, systemIdtf: 'mid_push_second' },
+          'local_3',
+        );
+        controller.executeCommand(new AddElementCommand(node3));
+      }
+    };
+    clickElement(findBtn('Отправить (+1)')!);
+    await waitUntil(() => (controller.getDocument().elements.get('local_2')?.scAddr ?? 0) > 0);
+    await flushAsync(4);
+    assert.equal(controller.getDocument().elements.get('local_3')?.scAddr, undefined);
+    assert.ok(
+      findBtn('Отправить (+1)') !== undefined,
+      'local_3 added during in-flight push must still show +1 pending delta',
+    );
+    mem.onBeforeWireReply = undefined;
+
+    // 6. Bug 1 regression: switching to a fresh local document in Live mode must NOT delete remote workspace elements!
+    clickElement(findBtn('Live')!);
+    act(() => {
+      controller.loadDocument(createDocument());
+    });
+    act(() => {
+      env.flushTimers();
+    });
+    await flushAsync(8);
+    assert.equal(mem.has(addr1), true, 'switching local document in Live mode must NEVER wipe remote sc-memory');
+    assert.equal(
+      findBtn('Вручную')?.getAttribute('aria-pressed'),
+      'true',
+      'Live mode must drop back to Manual on doc switch',
+    );
+
+    // 7. Bug 5 & 7A regression: search KB, drop network -> reconnecting exposes cancel button -> disconnect clears stale hits.
+    const searchInput = root.querySelector<HTMLInputElement>('input[aria-label="Поиск понятий в базе знаний"]')!;
+    changeControlValue(searchInput, 'База знаний');
+    clickElement(findBtn('Найти')!);
+    await waitUntil(() => (root.querySelector('.ostis-hit-list')?.textContent ?? '').includes('База знаний OSTIS'));
+
+    act(() => {
+      mem.simulateNetworkDrop(1006, 'network down');
+    });
+    await waitUntil(() => (root.textContent ?? '').includes('Переподключение'));
+    const cancelReconnectBtn = findBtn('Остановить подключение');
+    assert.ok(cancelReconnectBtn !== undefined, 'reconnecting state must expose cancel/disconnect button');
+    clickElement(cancelReconnectBtn);
+    await waitUntil(() => (root.textContent ?? '').includes('Оффлайн'));
+    await flushAsync(4);
+    assert.equal(root.querySelector('.ostis-hit-list'), null, 'disconnect must clear stale search hits');
+    assert.equal(root.querySelector('.ostis-result-box'), null, 'disconnect must clear stale action result');
 
     mounted.unmount();
     await flushAsync(6);

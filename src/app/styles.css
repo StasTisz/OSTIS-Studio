@@ -567,7 +567,7 @@ select {
   position: absolute;
   top: 0;
   right: env(safe-area-inset-right);
-  bottom: env(safe-area-inset-bottom);
+  bottom: 0;
   width: 340px;
   min-width: 260px;
   max-width: calc(100vw - 44px);

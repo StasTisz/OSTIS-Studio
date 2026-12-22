@@ -18,33 +18,42 @@ export function createBrowserWebSocketFactory(): WebSocketFactory {
       throw new ScServerError('TRANSPORT_CLOSED', 'WebSocket API is unavailable in this environment');
     }
     const ws = new WebSocketCtor(url);
+    let onopenHandler: (() => void) | null = null;
+    let onmessageHandler: ((event: { readonly data: unknown }) => void) | null = null;
+    let onerrorHandler: ((event: unknown) => void) | null = null;
+    let oncloseHandler:
+      ((event: { readonly code?: number; readonly reason?: string; readonly wasClean?: boolean }) => void) | null =
+      null;
     return {
       get readyState(): number {
         return ws.readyState;
       },
       get onopen() {
-        return ws.onopen as (() => void) | null;
+        return onopenHandler;
       },
       set onopen(handler) {
+        onopenHandler = handler;
         ws.onopen = handler === null ? null : () => handler();
       },
       get onmessage() {
-        return ws.onmessage as ((event: { readonly data: unknown }) => void) | null;
+        return onmessageHandler;
       },
       set onmessage(handler) {
+        onmessageHandler = handler;
         ws.onmessage = handler === null ? null : (ev) => handler({ data: ev.data });
       },
       get onerror() {
-        return ws.onerror as ((event: unknown) => void) | null;
+        return onerrorHandler;
       },
       set onerror(handler) {
+        onerrorHandler = handler;
         ws.onerror = handler === null ? null : (ev) => handler(ev);
       },
       get onclose() {
-        return ws.onclose as
-          ((event: { readonly code?: number; readonly reason?: string; readonly wasClean?: boolean }) => void) | null;
+        return oncloseHandler;
       },
       set onclose(handler) {
+        oncloseHandler = handler;
         ws.onclose =
           handler === null ? null : (ev) => handler({ code: ev.code, reason: ev.reason, wasClean: ev.wasClean });
       },

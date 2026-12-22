@@ -502,17 +502,28 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
     }
     if (frame.type === 'search_template') {
       const raw = frame.payload as { templ?: unknown };
-      if (!Array.isArray(raw.templ)) {
+      const input: ScTemplateInput | null = Array.isArray(raw.templ)
+        ? {
+            kind: 'triples',
+            triples: (
+              raw.templ as Array<Array<{ type: 'addr' | 'type' | 'alias'; value: unknown; alias?: string }>>
+            ).map(
+              (row) =>
+                row.map((item) => ({
+                  type: item.type,
+                  value: item.value,
+                  alias: item.alias,
+                })) as unknown as ScTemplateTriple,
+            ),
+          }
+        : typeof raw.templ === 'string'
+          ? { kind: 'scs', scs: raw.templ }
+          : null;
+      if (input === null) {
         reply(1, { aliases: {}, addrs: [] });
         return;
       }
-      const triples = (
-        raw.templ as Array<Array<{ type: 'addr' | 'type' | 'alias'; value: unknown; alias?: string }>>
-      ).map(
-        (row) =>
-          row.map((item) => ({ type: item.type, value: item.value, alias: item.alias })) as unknown as ScTemplateTriple,
-      );
-      void this.searchByTemplate({ kind: 'triples', triples }).then(
+      void this.searchByTemplate(input).then(
         (matches) => {
           const aliases = matches[0]?.aliases ?? {};
           const addrs = matches.map((m) => [...m.addrs]);
@@ -746,11 +757,16 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
   async searchByTemplate(template: ScTemplateInput): Promise<ScTemplateMatch[]> {
     this.rpcCounts.searchByTemplate++;
-    if (template.kind !== 'triples') {
+    let triples: readonly ScTemplateTriple[];
+    if (template.kind === 'triples') {
+      triples = template.triples;
+    } else if (template.kind === 'scs') {
+      const compiled = this.compileSimpleScsTemplate(template.scs);
+      if (compiled === null) return [];
+      triples = compiled;
+    } else {
       return [];
     }
-
-    const triples = template.triples;
     // Enforce live `sc-machine` `sc_template.cpp:358`: constant `ScType` slots are forbidden in `search_template`!
     for (const triple of triples) {
       for (const item of triple) {
@@ -815,6 +831,47 @@ export class MockScMemory implements ScGraphPullPort, ScGraphPushPort, ScKeynode
 
     backtrack(0, [], new Map());
     return results;
+  }
+
+  /** Compiles simple SCs template statements (`a _-> _b;;`, `a _=> rel:: _b;;`) for mock parity. */
+  private compileSimpleScsTemplate(scs: string): ScTemplateTriple[] | null {
+    const statements = scs
+      .split(';;')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (statements.length === 0) return null;
+    const seenAliases = new Set<string>();
+    const toItem = (token: string): ScTemplateTripleItem | null => {
+      if (token.startsWith('_')) {
+        if (seenAliases.has(token)) return { type: 'alias', value: token };
+        seenAliases.add(token);
+        return { type: 'type', value: ScType.Unknown, alias: token };
+      }
+      const addr = this.findBySystemIdtfSync(token);
+      if (addr <= 0) return null;
+      return { type: 'addr', value: addr };
+    };
+    const triples: ScTemplateTriple[] = [];
+    for (let i = 0; i < statements.length; i++) {
+      const m = /^(\S+)\s+(_->|_=>)\s+(?:(\S+?)(::|:)\s+)?(\S+)$/.exec(statements[i]!);
+      if (m === null) {
+        throw new ScServerError('RPC_ERROR', `Mock SCs template parse error: "${statements[i]}"`);
+      }
+      const src = toItem(m[1]!);
+      const trg = toItem(m[5]!);
+      if (src === null || trg === null) return null;
+      const connType = m[2] === '_=>' ? ScType.VarCommonArc : ScType.VarPermPosArc;
+      if (m[3] !== undefined) {
+        const attr = toItem(m[3]);
+        if (attr === null) return null;
+        const arcAlias = `__scs_arc_${i}`;
+        triples.push([src, { type: 'type', value: connType, alias: arcAlias }, trg]);
+        triples.push([attr, { type: 'type', value: ScType.VarPermPosArc }, { type: 'alias', value: arcAlias }]);
+      } else {
+        triples.push([src, { type: 'type', value: connType }, trg]);
+      }
+    }
+    return triples;
   }
 
   /* ----------------------------------------------------- Internal Helpers */

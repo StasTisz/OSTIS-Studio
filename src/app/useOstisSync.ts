@@ -31,6 +31,7 @@ import {
   countBoundElements,
   createEmptyProjection,
   EMPTY_DELTA_SUMMARY,
+  extractBoundProjection,
   formatOstisErrorHint,
   mergeDeltaIntoProjection,
   readStoredString,
@@ -39,6 +40,7 @@ import {
   type OstisErrorHint,
   type PendingDeltaSummary,
 } from './ostisHelpers.ts';
+import { useOstisPushOperation } from './ostisPushOp.ts';
 import {
   useOstisKbOperations,
   type OstisBusyAction,
@@ -79,6 +81,8 @@ export function useOstisSync(
 
   const engineRef = useRef<OstisSyncEngine | null>(null);
   const mountedRef = useRef(true);
+  const sessionEpochRef = useRef(0);
+  const lastDocRef = useRef(controller.getDocument());
   const statusRef = useRef<ScConnectionStatus>('disconnected');
   const syncModeRef = useRef<ScSyncMode>('manual');
   const endpointUrlRef = useRef(endpointUrl);
@@ -86,6 +90,9 @@ export function useOstisSync(
   const showToastRef = useRef(showToast);
   const lastSyncedProjectionRef = useRef<SemanticDocumentProjection>(createEmptyProjection());
   const deferredDeltasRef = useRef<ScMemoryDelta[]>([]);
+  const midPushRemoteDeltasRef = useRef<
+    Array<{ readonly delta: ScMemoryDelta; readonly deletedIds: readonly string[] }>
+  >([]);
   const applyingRemoteRef = useRef(false);
   const pushingRef = useRef(false);
   const livePushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,7 +130,16 @@ export function useOstisSync(
       applyingRemoteRef.current = true;
       try {
         const applied = applyExternalDeltaWithLayout(controller, delta, false);
-        lastSyncedProjectionRef.current = mergeDeltaIntoProjection(lastSyncedProjectionRef.current, delta);
+        const currentProj = projectDocumentSemantics(controller.getDocument());
+        lastSyncedProjectionRef.current = mergeDeltaIntoProjection(
+          lastSyncedProjectionRef.current,
+          delta,
+          currentProj,
+          applied.deletedIds,
+        );
+        if (pushingRef.current) {
+          midPushRemoteDeltasRef.current.push({ delta, deletedIds: applied.deletedIds });
+        }
         if (applied.historyReset) {
           showToastRef.current('История отмены сброшена из-за внешнего изменения в базе знаний');
         }
@@ -146,9 +162,12 @@ export function useOstisSync(
       applyingRemoteRef.current = true;
       try {
         const applied = applyPulledResultToController(controller, result, mode);
+        lastDocRef.current = controller.getDocument();
         const currentProj = projectDocumentSemantics(controller.getDocument());
         lastSyncedProjectionRef.current =
-          mode === 'replace' ? currentProj : mergeDeltaIntoProjection(lastSyncedProjectionRef.current, result.delta);
+          mode === 'replace'
+            ? currentProj
+            : mergeDeltaIntoProjection(lastSyncedProjectionRef.current, result.delta, currentProj, applied.deletedIds);
         const engine = engineRef.current;
         if (engine !== null && statusRef.current === 'connected') {
           void engine.trackProjection(currentProj).catch(() => undefined);
@@ -173,6 +192,7 @@ export function useOstisSync(
   const kbOps = useOstisKbOperations({
     engineRef,
     mountedRef,
+    sessionEpochRef,
     statusRef,
     endpointUrlRef,
     workspaceIdtfRef,
@@ -181,54 +201,10 @@ export function useOstisSync(
     setLastError,
     commitPulledResult,
   });
+  const resetExplorerRef = useRef(kbOps.resetExplorerState);
+  resetExplorerRef.current = kbOps.resetExplorerState;
 
-  const pushNow = useCallback(async (): Promise<boolean> => {
-    const engine = engineRef.current;
-    if (engine === null || statusRef.current !== 'connected' || pushingRef.current) return false;
-    clearLivePushTimer();
-    pushingRef.current = true;
-    if (mountedRef.current) {
-      setBusyAction('push');
-      setLastError(null);
-    }
-    try {
-      const projection = projectDocumentSemantics(controller.getDocument());
-      const baseline = lastSyncedProjectionRef.current;
-      const report =
-        baseline.elements.size === 0
-          ? await engine.pushProjection(projection, { workspaceIdtf: workspaceIdtfRef.current })
-          : await engine.applyDelta(computeSemanticDelta(baseline, projection, { ignoreScAddr: true }), {
-              projection,
-              previousProjection: baseline,
-              workspaceIdtf: workspaceIdtfRef.current,
-            });
-      if (!mountedRef.current) return false;
-      if (report.assignedAddrs.size > 0) {
-        applyingRemoteRef.current = true;
-        try {
-          controller.bindScAddrs(report.assignedAddrs);
-        } finally {
-          applyingRemoteRef.current = false;
-        }
-      }
-      lastSyncedProjectionRef.current = projectDocumentSemantics(controller.getDocument());
-      setLastSyncedAt(Date.now());
-      recomputePendingDelta();
-      const warnNote = report.warnings.length > 0 ? ` (предупреждений: ${report.warnings.length})` : '';
-      showToastRef.current(`Отправлено в sc-memory: ${report.syncedCount}${warnNote}`);
-      return true;
-    } catch (err) {
-      if (mountedRef.current) {
-        setLastError(formatOstisErrorHint(err, endpointUrlRef.current));
-        showToastRef.current('Не удалось отправить изменения в sc-server');
-      }
-      return false;
-    } finally {
-      pushingRef.current = false;
-      if (mountedRef.current) setBusyAction((cur) => (cur === 'push' ? null : cur));
-    }
-  }, [clearLivePushTimer, controller, recomputePendingDelta]);
-
+  const pushNowRef = useRef<() => Promise<boolean>>(async () => false);
   const scheduleLivePushIfNeeded = useCallback((): void => {
     if (
       syncModeRef.current !== 'live' ||
@@ -245,10 +221,33 @@ export function useOstisSync(
     livePushTimerRef.current = setTimeout(() => {
       livePushTimerRef.current = null;
       if (mountedRef.current && syncModeRef.current === 'live' && statusRef.current === 'connected') {
-        void pushNow();
+        void pushNowRef.current();
       }
     }, LIVE_PUSH_DEBOUNCE_MS);
-  }, [clearLivePushTimer, controller, pushNow, recomputePendingDelta]);
+  }, [clearLivePushTimer, controller, recomputePendingDelta]);
+
+  const pushNow = useOstisPushOperation({
+    controller,
+    engineRef,
+    mountedRef,
+    sessionEpochRef,
+    statusRef,
+    syncModeRef,
+    endpointUrlRef,
+    workspaceIdtfRef,
+    showToastRef,
+    lastSyncedProjectionRef,
+    midPushRemoteDeltasRef,
+    applyingRemoteRef,
+    pushingRef,
+    clearLivePushTimer,
+    recomputePendingDelta,
+    scheduleLivePushIfNeeded,
+    setBusyAction,
+    setLastError,
+    setLastSyncedAt,
+  });
+  pushNowRef.current = pushNow;
 
   // Instantiate engine once, wire status/delta/reset listeners, controller listener, and pagehide cleanup.
   useEffect(() => {
@@ -272,6 +271,7 @@ export function useOstisSync(
         clearLivePushTimer();
         deferredDeltasRef.current.length = 0;
         setPendingDelta(EMPTY_DELTA_SUMMARY);
+        resetExplorerRef.current();
       } else if (next === 'connected') {
         recomputePendingDelta();
       }
@@ -288,6 +288,9 @@ export function useOstisSync(
 
     const unsubReset = engine.subscribeSessionReset((event) => {
       if (!mountedRef.current) return;
+      sessionEpochRef.current++;
+      clearLivePushTimer();
+      deferredDeltasRef.current.length = 0;
       applyingRemoteRef.current = true;
       try {
         controller.unbindScAddrs();
@@ -295,6 +298,7 @@ export function useOstisSync(
       } finally {
         applyingRemoteRef.current = false;
       }
+      resetExplorerRef.current();
       recomputePendingDelta();
       showToastRef.current(
         event.reason === 'server_restarted'
@@ -305,6 +309,25 @@ export function useOstisSync(
 
     const unsubCtrl = controller.subscribe(() => {
       if (!mountedRef.current) return;
+      const curDoc = controller.getDocument();
+      if (curDoc !== lastDocRef.current) {
+        lastDocRef.current = curDoc;
+        if (!applyingRemoteRef.current) {
+          sessionEpochRef.current++;
+          clearLivePushTimer();
+          deferredDeltasRef.current.length = 0;
+          const nextBaseline = extractBoundProjection(projectDocumentSemantics(curDoc));
+          lastSyncedProjectionRef.current = nextBaseline;
+          if (statusRef.current === 'connected') {
+            void engine.trackProjection(nextBaseline).catch(() => undefined);
+            if (syncModeRef.current === 'live') {
+              syncModeRef.current = 'manual';
+              setSyncModeState('manual');
+              showToastRef.current('Открыт другой документ — Live Sync переключён в ручной режим');
+            }
+          }
+        }
+      }
       flushDeferredDeltas();
       if (applyingRemoteRef.current) return;
       recomputePendingDelta();
@@ -383,22 +406,24 @@ export function useOstisSync(
       return false;
     }
 
+    const connectEpoch = ++sessionEpochRef.current;
     if (mountedRef.current) {
       setBusyAction('connect');
       setLastError(null);
     }
     try {
       await engine.connect(normalizedUrl);
-      if (!mountedRef.current) return false;
-      const currentProj = projectDocumentSemantics(controller.getDocument());
-      lastSyncedProjectionRef.current = countBoundElements(controller) > 0 ? currentProj : createEmptyProjection();
-      await engine.trackProjection(currentProj);
-      if (!mountedRef.current) return false;
+      if (!mountedRef.current || connectEpoch !== sessionEpochRef.current) return false;
+      lastDocRef.current = controller.getDocument();
+      const currentProj = projectDocumentSemantics(lastDocRef.current);
+      lastSyncedProjectionRef.current = extractBoundProjection(currentProj);
+      await engine.trackProjection(lastSyncedProjectionRef.current);
+      if (!mountedRef.current || connectEpoch !== sessionEpochRef.current) return false;
       recomputePendingDelta();
       showToastRef.current(`Подключено к ${normalizedUrl}`);
       return true;
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && connectEpoch === sessionEpochRef.current) {
         setLastError(formatOstisErrorHint(err, normalizedUrl));
         showToastRef.current('Не удалось подключиться к sc-server');
       }
@@ -411,7 +436,9 @@ export function useOstisSync(
   const disconnect = useCallback(async (): Promise<void> => {
     const engine = engineRef.current;
     if (engine === null) return;
+    sessionEpochRef.current++;
     clearLivePushTimer();
+    deferredDeltasRef.current.length = 0;
     if (mountedRef.current) setBusyAction('disconnect');
     try {
       await engine.disconnect();

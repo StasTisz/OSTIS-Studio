@@ -6,9 +6,13 @@
 
 import { useState } from 'react';
 import { getDisplayIdtf, type ScgElement } from '../core/model.ts';
-import type { ScAddr } from '../core/ostisBoundary.ts';
 import { PlayIcon, RefreshIcon } from './icons.tsx';
-import { formatActionStatusMeta, getHitDisplayLabel } from './ostisHelpers.ts';
+import {
+  formatActionStatusMeta,
+  getHitDisplayLabel,
+  parseActionArgsDraft,
+  parseActionTargetInput,
+} from './ostisHelpers.ts';
 import type { OstisSyncController } from './useOstisSync.ts';
 
 interface OstisActionRunnerProps {
@@ -21,26 +25,13 @@ interface ActionArgDraft {
   readonly label?: string;
 }
 
-function parseActionArg(raw: string): ScAddr | string | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  if (trimmed.startsWith('@')) {
-    const num = Number(trimmed.slice(1));
-    if (Number.isInteger(num) && num > 0) return num;
-  }
-  if (/^\d+$/.test(trimmed)) {
-    const num = Number(trimmed);
-    if (Number.isInteger(num) && num > 0) return num;
-  }
-  return trimmed;
-}
-
 /** Interactive UI to select an OSTIS action class, pass `rrel_1..rrel_3` arguments, and inspect/load `nrel_result`. */
 export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerProps) {
   const [actionClassInput, setActionClassInput] = useState('');
   const [args, setArgs] = useState<readonly ActionArgDraft[]>([{ raw: '' }]);
   const [timeoutSec, setTimeoutSec] = useState('30');
   const [autoApplyResult, setAutoApplyResult] = useState(true);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const isConnected = ostis.status === 'connected';
   const isBusy = ostis.busyAction !== null;
@@ -50,6 +41,7 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
     (selectedElement.scAddr !== undefined || selectedElement.systemIdtf.trim().length > 0);
 
   const updateArg = (index: number, raw: string, label?: string): void => {
+    setValidationError(null);
     setArgs((prev) => prev.map((item, i) => (i === index ? { raw, ...(label !== undefined ? { label } : {}) } : item)));
   };
 
@@ -62,16 +54,24 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
 
   const handleRun = (e: React.FormEvent): void => {
     e.preventDefault();
-    const target = parseActionArg(actionClassInput);
-    if (!isConnected || target === null) return;
-    const parsedArgs: (ScAddr | string)[] = [];
-    for (const draft of args) {
-      const parsed = parseActionArg(draft.raw);
-      if (parsed !== null) parsedArgs.push(parsed);
+    if (!isConnected) return;
+    const targetRes = parseActionTargetInput(actionClassInput, 'класс действия');
+    if (!targetRes.ok) {
+      setValidationError(targetRes.error);
+      return;
+    }
+    const argsRes = parseActionArgsDraft(args);
+    if (!argsRes.ok) {
+      setValidationError(argsRes.error);
+      return;
     }
     const parsedSec = Number(timeoutSec);
-    const timeoutMs = Number.isFinite(parsedSec) && parsedSec > 0 ? Math.round(parsedSec * 1000) : 30_000;
-    void ostis.runAction(target, parsedArgs, timeoutMs, autoApplyResult);
+    if (!Number.isFinite(parsedSec) || parsedSec < 1 || parsedSec > 300) {
+      setValidationError('Таймаут должен быть числом от 1 до 300 секунд');
+      return;
+    }
+    setValidationError(null);
+    void ostis.runAction(targetRes.value, argsRes.args, Math.round(parsedSec * 1000), autoApplyResult);
   };
 
   const lastResult = ostis.lastActionResult;
@@ -138,7 +138,10 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
             value={actionClassInput}
             disabled={!isConnected}
             placeholder="Например: action_search_..."
-            onChange={(e) => setActionClassInput(e.target.value)}
+            onChange={(e) => {
+              setValidationError(null);
+              setActionClassInput(e.target.value);
+            }}
           />
         </label>
 
@@ -213,6 +216,15 @@ export function OstisActionRunner({ ostis, selectedElement }: OstisActionRunnerP
             />
           </label>
         </div>
+
+        {validationError !== null && (
+          <div className="ostis-error-box" role="alert">
+            <div className="ostis-error-head">
+              <strong>Проверьте параметры агента</strong>
+            </div>
+            <div className="ostis-error-details">{validationError}</div>
+          </div>
+        )}
 
         <button
           type="submit"
